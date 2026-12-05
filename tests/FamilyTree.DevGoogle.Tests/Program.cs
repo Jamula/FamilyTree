@@ -68,6 +68,9 @@ try
     File.WriteAllText(machineRuntime, "");
     AddFrameworks(Path.GetDirectoryName(machineRuntime)!, "11.0.1");
     Check(ApiLauncher.FindDotnet(machineRoot, userRoot) == userRuntime, "per-user runtime preferred");
+    Directory.CreateDirectory(Path.Combine(Path.GetDirectoryName(userRuntime)!, "shared", "Microsoft.AspNetCore.App", "11.0.1"));
+    Check(ApiLauncher.FindDotnet(machineRoot, userRoot) == machineRuntime, "incompatible user framework patches rejected");
+    Directory.Delete(Path.Combine(Path.GetDirectoryName(userRuntime)!, "shared", "Microsoft.AspNetCore.App", "11.0.1"));
     Directory.Delete(Path.Combine(Path.GetDirectoryName(userRuntime)!, "shared", "Microsoft.AspNetCore.App", "11.0.0"));
     Check(ApiLauncher.FindDotnet(machineRoot, userRoot) == machineRuntime, "compatible machine runtime selected");
 }

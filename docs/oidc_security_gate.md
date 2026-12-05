@@ -42,14 +42,17 @@ gates pass, the following is a source-build procedure, not a release:
 
 ```powershell
 $devRoot = Join-Path $env:LOCALAPPDATA 'FamilyTreeDev'
-dotnet publish src/FamilyTree.Api/FamilyTree.Api.csproj -c Release -o (Join-Path $devRoot 'FamilyTree.Api')
-dotnet publish src/FamilyTree.DevGoogle/FamilyTree.DevGoogle.csproj -c Release -o (Join-Path $devRoot 'FamilyTree.DevGoogle')
-dotnet dev-certs https --trust
-& (Join-Path $devRoot 'FamilyTree.DevGoogle/FamilyTree.DevGoogle.exe') setup
-& (Join-Path $devRoot 'FamilyTree.DevGoogle/FamilyTree.DevGoogle.exe') start
+$dotnet = Join-Path $env:LOCALAPPDATA 'Microsoft\dotnet\dotnet.exe'
+& $dotnet publish src/FamilyTree.Api/FamilyTree.Api.csproj -c Release -o (Join-Path $devRoot 'FamilyTree.Api')
+& $dotnet publish src/FamilyTree.DevGoogle/FamilyTree.DevGoogle.csproj -c Release -o (Join-Path $devRoot 'FamilyTree.DevGoogle')
+& $dotnet dev-certs https --trust
+& $dotnet (Join-Path $devRoot 'FamilyTree.DevGoogle/FamilyTree.DevGoogle.dll') setup
+& $dotnet (Join-Path $devRoot 'FamilyTree.DevGoogle/FamilyTree.DevGoogle.dll') start
 ```
 
-Install the .NET 11 SDK/runtime for the current Windows user first. The launcher
+Install the .NET 11 SDK and ASP.NET Core runtime for the current Windows user
+first. For a machine-wide install, set `$dotnet` to
+`$env:ProgramFiles\dotnet\dotnet.exe` instead. The launcher
 looks for `dotnet.exe` in `%LOCALAPPDATA%\Microsoft\dotnet` and then
 `%ProgramFiles%\dotnet`, choosing the first with both .NET 11 and ASP.NET Core
 11 shared runtimes; other installation locations are not discovered.

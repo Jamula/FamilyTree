@@ -56,19 +56,23 @@ internal static class ApiLauncher
         foreach (var root in roots)
         {
             var dotnet = Path.Combine(root, "dotnet.exe");
-            if (File.Exists(dotnet) && HasRuntime(root, "Microsoft.NETCore.App") &&
-                HasRuntime(root, "Microsoft.AspNetCore.App"))
+            var core = LatestRuntime(root, "Microsoft.NETCore.App");
+            var aspnet = LatestRuntime(root, "Microsoft.AspNetCore.App");
+            if (File.Exists(dotnet) && core is not null && aspnet is not null && core >= aspnet)
                 return dotnet;
         }
         throw new InvalidOperationException();
     }
 
-    private static bool HasRuntime(string root, string framework)
+    private static Version? LatestRuntime(string root, string framework)
     {
         var path = Path.Combine(root, "shared", framework);
-        return Directory.Exists(path) && Directory.EnumerateDirectories(path)
+        if (!Directory.Exists(path)) return null;
+        return Directory.EnumerateDirectories(path)
             .Select(Path.GetFileName)
-            .Any(name => Version.TryParse(name, out var version) && version.Major == 11);
+            .Select(name => Version.TryParse(name, out var version) ? version : null)
+            .Where(version => version is { Major: 11, Build: >= 0 })
+            .Max();
     }
 
     [SupportedOSPlatform("windows")]
