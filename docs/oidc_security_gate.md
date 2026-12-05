@@ -53,9 +53,9 @@ $dotnet = Join-Path $env:LOCALAPPDATA 'Microsoft\dotnet\dotnet.exe'
 Install the .NET 11 SDK and ASP.NET Core runtime for the current Windows user
 first. For a machine-wide install, set `$dotnet` to
 `$env:ProgramFiles\dotnet\dotnet.exe` instead. The launcher
-looks for `dotnet.exe` in `%LOCALAPPDATA%\Microsoft\dotnet` and then
-`%ProgramFiles%\dotnet`, choosing the first with both .NET 11 and ASP.NET Core
-11 shared runtimes; other installation locations are not discovered.
+looks for `dotnet.exe` in `%LOCALAPPDATA%\Microsoft\dotnet` and
+`%ProgramFiles%\dotnet`, choosing the newest compatible .NET 11 and ASP.NET
+Core 11 shared runtimes; other installation locations are not discovered.
 `setup` prompts without echo and stores both Google values in Windows Credential
 Manager; never paste them into arguments, source files, screenshots or logs.
 Use `status`, `update`, or `remove` in place of `setup` as needed. Do not

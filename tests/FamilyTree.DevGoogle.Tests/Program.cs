@@ -64,13 +64,14 @@ try
     ExpectFailure(() => ApiLauncher.FindDotnet(machineRoot, userRoot), "old user runtime rejected");
     AddFrameworks(Path.GetDirectoryName(userRuntime)!, "11.0.0");
     Check(ApiLauncher.FindDotnet(machineRoot, userRoot) == userRuntime, "per-user runtime selected");
+    Directory.CreateDirectory(Path.Combine(Path.GetDirectoryName(userRuntime)!, "shared", "Microsoft.AspNetCore.App", "11.0.1"));
+    ExpectFailure(() => ApiLauncher.FindDotnet(machineRoot, userRoot), "incompatible user framework patches rejected");
     Directory.CreateDirectory(Path.GetDirectoryName(machineRuntime)!);
     File.WriteAllText(machineRuntime, "");
     AddFrameworks(Path.GetDirectoryName(machineRuntime)!, "11.0.1");
-    Check(ApiLauncher.FindDotnet(machineRoot, userRoot) == userRuntime, "per-user runtime preferred");
-    Directory.CreateDirectory(Path.Combine(Path.GetDirectoryName(userRuntime)!, "shared", "Microsoft.AspNetCore.App", "11.0.1"));
-    Check(ApiLauncher.FindDotnet(machineRoot, userRoot) == machineRuntime, "incompatible user framework patches rejected");
+    Check(ApiLauncher.FindDotnet(machineRoot, userRoot) == machineRuntime, "newest compatible runtime selected");
     Directory.Delete(Path.Combine(Path.GetDirectoryName(userRuntime)!, "shared", "Microsoft.AspNetCore.App", "11.0.1"));
+    Check(ApiLauncher.FindDotnet(machineRoot, userRoot) == machineRuntime, "newer machine runtime preferred");
     Directory.Delete(Path.Combine(Path.GetDirectoryName(userRuntime)!, "shared", "Microsoft.AspNetCore.App", "11.0.0"));
     Check(ApiLauncher.FindDotnet(machineRoot, userRoot) == machineRuntime, "compatible machine runtime selected");
 }

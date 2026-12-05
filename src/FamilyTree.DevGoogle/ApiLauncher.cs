@@ -53,15 +53,24 @@ internal static class ApiLauncher
             Path.Combine(local, "Microsoft", "dotnet"),
             Path.Combine(programFiles, "dotnet")
         };
+        string? selected = null;
+        Version? selectedCore = null;
+        Version? selectedAspnet = null;
         foreach (var root in roots)
         {
             var dotnet = Path.Combine(root, "dotnet.exe");
             var core = LatestRuntime(root, "Microsoft.NETCore.App");
             var aspnet = LatestRuntime(root, "Microsoft.AspNetCore.App");
-            if (File.Exists(dotnet) && core is not null && aspnet is not null && core >= aspnet)
-                return dotnet;
+            if (File.Exists(dotnet) && core is not null && aspnet is not null && core >= aspnet &&
+                (selectedAspnet is null || aspnet > selectedAspnet ||
+                 (aspnet == selectedAspnet && core > selectedCore)))
+            {
+                selected = dotnet;
+                selectedCore = core;
+                selectedAspnet = aspnet;
+            }
         }
-        throw new InvalidOperationException();
+        return selected ?? throw new InvalidOperationException();
     }
 
     private static Version? LatestRuntime(string root, string framework)
