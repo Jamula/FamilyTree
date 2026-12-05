@@ -48,12 +48,27 @@ internal static class ApiLauncher
 
     internal static string FindDotnet(string programFiles, string local)
     {
-        var candidates = new[]
+        var roots = new[]
         {
-            Path.Combine(local, "Microsoft", "dotnet", "dotnet.exe"),
-            Path.Combine(programFiles, "dotnet", "dotnet.exe")
+            Path.Combine(local, "Microsoft", "dotnet"),
+            Path.Combine(programFiles, "dotnet")
         };
-        return candidates.FirstOrDefault(File.Exists) ?? throw new InvalidOperationException();
+        foreach (var root in roots)
+        {
+            var dotnet = Path.Combine(root, "dotnet.exe");
+            if (File.Exists(dotnet) && HasRuntime(root, "Microsoft.NETCore.App") &&
+                HasRuntime(root, "Microsoft.AspNetCore.App"))
+                return dotnet;
+        }
+        throw new InvalidOperationException();
+    }
+
+    private static bool HasRuntime(string root, string framework)
+    {
+        var path = Path.Combine(root, "shared", framework);
+        return Directory.Exists(path) && Directory.EnumerateDirectories(path)
+            .Select(Path.GetFileName)
+            .Any(name => Version.TryParse(name, out var version) && version.Major == 11);
     }
 
     [SupportedOSPlatform("windows")]

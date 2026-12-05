@@ -51,7 +51,8 @@ dotnet dev-certs https --trust
 
 Install the .NET 11 SDK/runtime for the current Windows user first. The launcher
 looks for `dotnet.exe` in `%LOCALAPPDATA%\Microsoft\dotnet` and then
-`%ProgramFiles%\dotnet`; other installation locations are not discovered.
+`%ProgramFiles%\dotnet`, choosing the first with both .NET 11 and ASP.NET Core
+11 shared runtimes; other installation locations are not discovered.
 `setup` prompts without echo and stores both Google values in Windows Credential
 Manager; never paste them into arguments, source files, screenshots or logs.
 Use `status`, `update`, or `remove` in place of `setup` as needed. Do not

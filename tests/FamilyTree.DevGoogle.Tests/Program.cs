@@ -59,12 +59,17 @@ try
     ExpectFailure(() => ApiLauncher.FindDotnet(machineRoot, userRoot), "missing runtime rejected");
     Directory.CreateDirectory(Path.GetDirectoryName(userRuntime)!);
     File.WriteAllText(userRuntime, "");
+    ExpectFailure(() => ApiLauncher.FindDotnet(machineRoot, userRoot), "incomplete user runtime rejected");
+    AddFrameworks(Path.GetDirectoryName(userRuntime)!, "10.0.0");
+    ExpectFailure(() => ApiLauncher.FindDotnet(machineRoot, userRoot), "old user runtime rejected");
+    AddFrameworks(Path.GetDirectoryName(userRuntime)!, "11.0.0");
     Check(ApiLauncher.FindDotnet(machineRoot, userRoot) == userRuntime, "per-user runtime selected");
     Directory.CreateDirectory(Path.GetDirectoryName(machineRuntime)!);
     File.WriteAllText(machineRuntime, "");
+    AddFrameworks(Path.GetDirectoryName(machineRuntime)!, "11.0.1");
     Check(ApiLauncher.FindDotnet(machineRoot, userRoot) == userRuntime, "per-user runtime preferred");
-    File.Delete(userRuntime);
-    Check(ApiLauncher.FindDotnet(machineRoot, userRoot) == machineRuntime, "machine-only runtime selected");
+    Directory.Delete(Path.Combine(Path.GetDirectoryName(userRuntime)!, "shared", "Microsoft.AspNetCore.App", "11.0.0"));
+    Check(ApiLauncher.FindDotnet(machineRoot, userRoot) == machineRuntime, "compatible machine runtime selected");
 }
 finally { if (Directory.Exists(runtimeTestRoot)) Directory.Delete(runtimeTestRoot, recursive: true); }
 
@@ -112,6 +117,12 @@ return 0;
 static void Check(bool condition, string message)
 {
     if (!condition) throw new Exception(message);
+}
+
+static void AddFrameworks(string root, string version)
+{
+    foreach (var framework in new[] { "Microsoft.NETCore.App", "Microsoft.AspNetCore.App" })
+        Directory.CreateDirectory(Path.Combine(root, "shared", framework, version));
 }
 
 static void ExpectFailure(Action action, string message)
