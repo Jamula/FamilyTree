@@ -49,6 +49,25 @@ Check(start.Environment["Logging__LogLevel__Default"] == "None", "logging disabl
 Check(start.Environment["AllowedHosts"] == "localhost", "host filtering");
 Check(start.Environment["FAMILYTREE_OTLP_ENABLED"] == "false", "telemetry disabled");
 
+var runtimeTestRoot = Path.Combine(Path.GetTempPath(), "FamilyTree.DevGoogle.Tests-" + Guid.NewGuid().ToString("N"));
+var machineRoot = Path.Combine(runtimeTestRoot, "program-files");
+var userRoot = Path.Combine(runtimeTestRoot, "local");
+var machineRuntime = Path.Combine(machineRoot, "dotnet", "dotnet.exe");
+var userRuntime = Path.Combine(userRoot, "Microsoft", "dotnet", "dotnet.exe");
+try
+{
+    ExpectFailure(() => ApiLauncher.FindDotnet(machineRoot, userRoot), "missing runtime rejected");
+    Directory.CreateDirectory(Path.GetDirectoryName(userRuntime)!);
+    File.WriteAllText(userRuntime, "");
+    Check(ApiLauncher.FindDotnet(machineRoot, userRoot) == userRuntime, "per-user runtime selected");
+    Directory.CreateDirectory(Path.GetDirectoryName(machineRuntime)!);
+    File.WriteAllText(machineRuntime, "");
+    Check(ApiLauncher.FindDotnet(machineRoot, userRoot) == userRuntime, "per-user runtime preferred");
+    File.Delete(userRuntime);
+    Check(ApiLauncher.FindDotnet(machineRoot, userRoot) == machineRuntime, "machine-only runtime selected");
+}
+finally { if (Directory.Exists(runtimeTestRoot)) Directory.Delete(runtimeTestRoot, recursive: true); }
+
 var dotnet = Environment.ProcessPath ?? throw new Exception("No runtime executable.");
 if (Path.GetFileNameWithoutExtension(dotnet).Equals("dotnet", StringComparison.OrdinalIgnoreCase))
 {

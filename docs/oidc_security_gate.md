@@ -49,8 +49,10 @@ dotnet dev-certs https --trust
 & (Join-Path $devRoot 'FamilyTree.DevGoogle/FamilyTree.DevGoogle.exe') start
 ```
 
-Install the .NET 11 SDK/runtime for the current Windows user first. `setup`
-prompts without echo and stores both Google values in Windows Credential
+Install the .NET 11 SDK/runtime for the current Windows user first. The launcher
+looks for `dotnet.exe` in `%LOCALAPPDATA%\Microsoft\dotnet` and then
+`%ProgramFiles%\dotnet`; other installation locations are not discovered.
+`setup` prompts without echo and stores both Google values in Windows Credential
 Manager; never paste them into arguments, source files, screenshots or logs.
 Use `status`, `update`, or `remove` in place of `setup` as needed. Do not
 record the screen or use a terminal that records keystrokes during intake.

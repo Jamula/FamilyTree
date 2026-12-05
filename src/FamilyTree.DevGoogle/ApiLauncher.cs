@@ -46,6 +46,16 @@ internal static class ApiLauncher
         return start;
     }
 
+    internal static string FindDotnet(string programFiles, string local)
+    {
+        var candidates = new[]
+        {
+            Path.Combine(local, "Microsoft", "dotnet", "dotnet.exe"),
+            Path.Combine(programFiles, "dotnet", "dotnet.exe")
+        };
+        return candidates.FirstOrDefault(File.Exists) ?? throw new InvalidOperationException();
+    }
+
     [SupportedOSPlatform("windows")]
     internal static async Task<int> RunAsync(Credentials credentials)
     {
@@ -56,9 +66,9 @@ internal static class ApiLauncher
         var programFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
         if (new[] { windows, profile, roaming, local, programFiles }.Any(string.IsNullOrWhiteSpace))
             throw new InvalidOperationException();
-        var dotnet = Path.Combine(programFiles, "dotnet", "dotnet.exe");
+        var dotnet = FindDotnet(programFiles, local);
         var api = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "FamilyTree.Api", "FamilyTree.Api.dll"));
-        if (!File.Exists(dotnet) || !File.Exists(api)) throw new InvalidOperationException();
+        if (!File.Exists(api)) throw new InvalidOperationException();
 
         var directory = Path.Combine(local, "FamilyTree.DevGoogle-" + Guid.NewGuid().ToString("N"));
         var identity = WindowsIdentity.GetCurrent().User ?? throw new InvalidOperationException();
