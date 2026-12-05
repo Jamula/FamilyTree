@@ -34,6 +34,9 @@ public sealed class VerifiedFamilyMembership(
 
     public Task<Guid?> ResolvePrincipalIdAsync(HttpContext context) => FindPrincipalAsync(context);
 
+    public Task<Guid?> FindRegisteredPrincipalAsync(HttpContext context) =>
+        FindPrincipalAsync(context);
+
     public async Task<Guid> IssueInvitationAsync(HttpContext context, Guid familyId,
         Guid intendedPrincipalId, DateTimeOffset expiry)
     {
