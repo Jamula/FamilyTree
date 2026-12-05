@@ -1,8 +1,10 @@
 using FamilyTree.Web.Components;
 using FamilyTree.Web;
 using Microsoft.AspNetCore.Http;
+using FamilyTree.ServiceDefaults;
 
 var builder = WebApplication.CreateBuilder(args);
+builder.Services.AddFamilyTreeObservability(builder.Configuration);
 builder.Services.AddRazorComponents();
 builder.Services.AddAntiforgery(options =>
 {
@@ -25,6 +27,7 @@ builder.Services.AddSingleton(new HttpClient(new SocketsHttpHandler
 });
 builder.Services.AddSingleton<PrivateTreeApiClient>();
 var app = builder.Build();
+app.UseFamilyTreeRequestTelemetry();
 app.MapGet("/", () => new Microsoft.AspNetCore.Http.HttpResults.RazorComponentResult<App>());
 app.MapGet("/demo", (Delegate)(Func<HttpContext, Task<IResult>>)SyntheticTreeExplorer.ShowAsync);
 PrivateTreeRoutes.Map(app);
