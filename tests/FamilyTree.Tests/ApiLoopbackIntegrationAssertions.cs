@@ -102,13 +102,18 @@ internal static class ApiLoopbackIntegrationAssertions
         var privatePaths = new[]
         {
             "/api/v1/people/hidden-person", "/api/v1/people/unknown-person",
-            "/api/v1/tree/hidden", "/api/v1/families/fake",
+            "/api/v1/tree/hidden", "/api/v1/families",
+            "/api/v1/families/fake", "/api/v1/families/00000000-0000-0000-0000-000000000001/branches",
+            "/api/v1/families/00000000-0000-0000-0000-000000000001/members",
             "/api/v1/memberships/active", "/api/v1/me", "/api/v1/admin",
             "/api/v1/invitations", "/api/v1/profile-claims",
             "/api/v1/search?name=Fictional", "/api/v1/relationships/hidden",
             "/api/v1/media/private", "/api/v1/stories/private",
             "/api/v1/gratitude", "/api/v1/exports/gedcom",
-            "/api/v1/imports", "/api/v1/ai", "/api/v1/mcp",
+            "/api/v1/imports", "/api/v1/imports/gedcom/preview",
+            "/api/v1/imports/gedcom/proposals",
+            "/api/v1/imports/gedcom/proposals/fictional/approve",
+            "/api/v1/ai", "/api/v1/mcp",
             "/api/v1/private/unknown"
         };
         var methods = new[] {
@@ -153,7 +158,7 @@ internal static class ApiLoopbackIntegrationAssertions
             Check(response.StatusCode == HttpStatusCode.NotFound,
                 $"path segment comparison must not block unrelated route: {publicUnknown}");
         }
-        Console.WriteLine("PASS HTTP private route matrix: 133 verb/path pairs and malicious cookie/headers");
+        Console.WriteLine($"PASS HTTP private route matrix: {privatePaths.Length * methods.Length} verb/path pairs and malicious cookie/headers");
 
         using (var unknown = await client.GetAsync("/nothing-public-here"))
             Check(unknown.StatusCode == HttpStatusCode.NotFound,
