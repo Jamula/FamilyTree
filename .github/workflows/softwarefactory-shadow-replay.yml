@@ -1,0 +1,9 @@
+name: SoftwareFactory synthetic replay
+on:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  replay:
+    uses: Jamula/SoftwareFactory/.github/workflows/shadow-tests.yml@e4f970140a047d2231da93d0417f4841b87ea589

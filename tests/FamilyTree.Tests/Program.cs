@@ -42,10 +42,13 @@ await ApiLoopbackIntegrationAssertions.RunAsync();
 PrivateApiLoopbackAssertions.AssertWindowsConfiguration();
 await PrivateApiLoopbackAssertions.RunAsync();
 
-await VerifiedCookieHandlerAssertions.RunAsync();
+var verifiedSessionCookie = await VerifiedCookieHandlerAssertions.RunAsync();
+await PrivateTreeModeAssertions.RunAsync(verifiedSessionCookie);
+await PrivateTreeApiClientAssertions.RunAsync();
 
 await SqliteRelationshipConcurrencyAssertions.RunAsync();
 await SqliteSchemaMigrationConcurrencyAssertions.RunAsync();
 await SqliteInvitationRaceAssertions.RunAsync();
 await VerifiedFamilyMembershipAssertions.RunAsync();
 await ProfileClaimPersistenceAssertions.RunAsync();
+await RecoverySuiteAssertions.RunAsync();
