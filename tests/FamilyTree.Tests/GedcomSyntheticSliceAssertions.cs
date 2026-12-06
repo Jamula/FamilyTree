@@ -132,7 +132,7 @@ internal static class GedcomSyntheticSliceAssertions
         Check(GedcomSyntheticSlice.Preview([0xc3, 0x28]).Proposal is null, "strict UTF-8");
         Check(GedcomSyntheticSlice.Preview(null).Proposal is null &&
             GedcomSyntheticSlice.Preview(new byte[256_001]).Proposal is null, "byte bounds");
-        Check(Parse(Fixture.Replace("\n", "\r\n", StringComparison.Ordinal)).Proposal is not null,
+        Check(Parse(Fixture.Replace("\r\n", "\n", StringComparison.Ordinal).Replace("\n", "\r\n", StringComparison.Ordinal)).Proposal is not null,
             "CRLF accepted");
         Check(Parse("\uFEFF" + Fixture).Proposal is not null, "UTF-8 BOM accepted");
         Check(Parse(Fixture, [new("same", "Fictional", null), new("same", "Other", null)]).Proposal is null,
