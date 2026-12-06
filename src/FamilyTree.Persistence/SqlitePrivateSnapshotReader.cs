@@ -202,11 +202,10 @@ public sealed partial class SqliteFamilyStore
         {
             if (HasRelationshipVisibilitySchema(con, tx))
             {
-                foreach (var provenance in ReadVisibleScopedPublicationsInTx(con, tx, family, branch, viewer, cancellationToken))
+                foreach (var provenance in ReadVisibleScopedPublicationsInTx(con, tx, family, branch, viewer, cancellationToken)
+                    .Where(p => authorizedPersonIds.Contains(p.Link.FromPersonId) &&
+                                authorizedPersonIds.Contains(p.Link.ToPersonId)))
                 {
-                    if (!authorizedPersonIds.Contains(provenance.Link.FromPersonId) ||
-                        !authorizedPersonIds.Contains(provenance.Link.ToPersonId))
-                        continue;
                     var pedigree = pedigreeByRelId.GetValueOrDefault(provenance.Link.Id, GedcomPedigree.Birth);
                     authorizedLinkIds.Add(provenance.Link.Id);
                     exportLinks.Add(new GedcomExportRelationship(provenance.Link, pedigree, provenance));
@@ -215,11 +214,10 @@ public sealed partial class SqliteFamilyStore
         }
         else
         {
-            foreach (var link in ReadBranchGedcomLegacyLinksInTx(con, tx, family, branch, pedigreeByRelId, cancellationToken))
+            foreach (var link in ReadBranchGedcomLegacyLinksInTx(con, tx, family, branch, pedigreeByRelId, cancellationToken)
+                .Where(l => authorizedPersonIds.Contains(l.FromPersonId) &&
+                            authorizedPersonIds.Contains(l.ToPersonId)))
             {
-                if (!authorizedPersonIds.Contains(link.FromPersonId) ||
-                    !authorizedPersonIds.Contains(link.ToPersonId))
-                    continue;
                 var pedigree = pedigreeByRelId.GetValueOrDefault(link.Id, GedcomPedigree.Birth);
                 authorizedLinkIds.Add(link.Id);
                 exportLinks.Add(new GedcomExportRelationship(link, pedigree));
@@ -382,18 +380,16 @@ public sealed partial class SqliteFamilyStore
             RequireScopedPersonPermission(con, tx, familyId, branchId, submitterId, ScopedPersonPermission.CreatePerson);
             RequireScopedPersonPermission(con, tx, familyId, branchId, reviewerId, ScopedPersonPermission.ReviewPerson);
         }
-        if (plan.RelationshipsToAdd.Count > 0)
-        {
-            if (Scalar<long>(con, tx, """
+        if (plan.RelationshipsToAdd.Count > 0 &&
+            (Scalar<long>(con, tx, """
                 SELECT COUNT(*) FROM scoped_relationship_grants
                 WHERE family_id=$f AND branch_id=$b AND principal_id=$p AND permission='Propose';
                 """, ("$f", familyId.ToString("D")), ("$b", branchId.ToString("D")), ("$p", submitterId.ToString("D"))) != 1 ||
-                Scalar<long>(con, tx, """
+             Scalar<long>(con, tx, """
                 SELECT COUNT(*) FROM scoped_relationship_grants
                 WHERE family_id=$f AND branch_id=$b AND principal_id=$p AND permission='Review';
-                """, ("$f", familyId.ToString("D")), ("$b", branchId.ToString("D")), ("$p", reviewerId.ToString("D"))) != 1)
-                throw new UnauthorizedAccessException("Access denied.");
-        }
+                """, ("$f", familyId.ToString("D")), ("$b", branchId.ToString("D")), ("$p", reviewerId.ToString("D"))) != 1))
+            throw new UnauthorizedAccessException("Access denied.");
 
         // Verify reviewer visibility on merge targets
         foreach (var merge in plan.PeopleToMerge)

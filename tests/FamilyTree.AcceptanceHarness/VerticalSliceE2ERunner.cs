@@ -989,13 +989,14 @@ internal static class VerticalSliceE2ERunner
         {
             if (process.HasExited)
             {
+                var exitCode = process.ExitCode;
                 var err = await stderrTask;
                 var stdout = await stdoutTask;
                 client.Dispose();
                 handler.Dispose();
                 process.Dispose();
                 throw new InvalidOperationException(
-                    $"Private API exited early (code {process.ExitCode}): {stdout} {err}");
+                    $"Private API exited early (code {exitCode}): {stdout} {err}");
             }
             try
             {
