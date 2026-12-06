@@ -194,9 +194,36 @@ finally
     if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true);
 }
 
+await GraphKeyRegistrationTests.RunAsync(Check);
+
 var helpProcess = Invoke("--help");
 Check(helpProcess.ExitCode == 0 && helpProcess.Output.Contains("FamilyTree developer signing certificate", StringComparison.Ordinal),
     "process --help exits 0");
+
+var graphDryRunProcess = Invoke("graph-register", "--bad-flag");
+Check(graphDryRunProcess.ExitCode == 2 && graphDryRunProcess.Error.Contains("graph-register", StringComparison.Ordinal),
+    "process graph-register invalid flag exits 2");
+
+var procTempDir = Path.Join(Path.GetTempPath(), "FamilyTree.DevCert.Proc-" + Guid.NewGuid().ToString("N"));
+Directory.CreateDirectory(procTempDir);
+try
+{
+    var procCer = Path.Join(procTempDir, "proc.cer");
+    File.WriteAllBytes(procCer, valid.Export(X509ContentType.Cert));
+    var tid = Guid.NewGuid().ToString("D");
+    var aid = Guid.NewGuid().ToString("D");
+    var oid = Guid.NewGuid().ToString("D");
+    var offlineProc = Invoke("graph-register", "--tenant-id", tid, "--app-id", aid, "--object-id", oid, "--cer", procCer);
+    Check(offlineProc.ExitCode == 0 && offlineProc.Output.Contains("DRY RUN (offline)", StringComparison.Ordinal),
+        "process graph-register offline dry-run exits 0");
+    var applyRedirectedProc = Invoke("graph-register", "--tenant-id", tid, "--app-id", aid, "--object-id", oid, "--cer", procCer, "--apply");
+    Check(applyRedirectedProc.ExitCode == 1 && applyRedirectedProc.Error.Contains("Manual fallback", StringComparison.Ordinal),
+        "process graph-register --apply under redirected console fails closed");
+}
+finally
+{
+    if (Directory.Exists(procTempDir)) Directory.Delete(procTempDir, recursive: true);
+}
 
 var unsupported = Invoke("status", hash);
 if (!OperatingSystem.IsWindows())

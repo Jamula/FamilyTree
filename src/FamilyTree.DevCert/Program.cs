@@ -2,6 +2,7 @@ using System.Runtime.Versioning;
 using System.Security;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
+using System.Text;
 
 namespace FamilyTree.DevCert;
 
@@ -32,18 +33,38 @@ internal sealed class OwnedCertificates(X509Certificate2Collection certificates)
 internal static class Program
 {
     private const string Usage = """
-        FamilyTree developer signing certificate (Windows CurrentUser/My only)
+        FamilyTree developer signing certificate (Windows CurrentUser/My + optional Graph helper)
           setup <new-public-certificate.cer>
           status <exact-40-hex-thumbprint>
           renew <exact-40-hex-thumbprint> <new-public-certificate.cer>
+          graph-register --tenant-id <guid> --app-id <guid> --object-id <guid> --cer <public.cer> [--dry-run | --apply]
+          graph-retire --tenant-id <guid> --app-id <guid> --object-id <guid> --retire-thumbprint <40-hex> --confirm-login-validated [--dry-run | --apply]
 
         Specify a new destination explicitly; existing files are never overwritten.
-        Renew keeps the old certificate. Upload the public .cer manually if needed.
-        Microsoft login and Graph registration are not integrated by this utility.
+        Renew keeps the old certificate. Graph commands dry-run by default and never persist tokens.
+        Upload the public .cer manually if tenant policy or consent blocks Microsoft Graph.
         """;
 
-    private static int Main(string[] args) =>
-        Run(
+    private static async Task<int> Main(string[] args)
+    {
+        if (args.Length > 0 && args[0] is "graph-register" or "graph-retire")
+        {
+            using var handler = new SocketsHttpHandler { UseProxy = true };
+            return await RunGraphAsync(
+                args,
+                handler,
+                async (apply, _) => apply
+                    ? ReadHiddenToken(
+                        () => Console.IsInputRedirected || Console.IsOutputRedirected || Console.IsErrorRedirected,
+                        () => Console.ReadKey(intercept: true),
+                        Console.Out)
+                    : await Task.FromResult<string?>(null),
+                Console.Out,
+                Console.Error,
+                DateTimeOffset.UtcNow);
+        }
+
+        return Run(
             args,
             OperatingSystem.IsWindows(),
             (command, thumbprint, destination) => OperatingSystem.IsWindows()
@@ -51,6 +72,60 @@ internal static class Program
                 : throw new PlatformNotSupportedException(),
             Console.Out,
             Console.Error);
+    }
+
+    internal static async Task<int> RunGraphAsync(
+        string[] args,
+        HttpMessageHandler httpHandler,
+        Func<bool, CancellationToken, Task<string?>> readAccessTokenAsync,
+        TextWriter stdout,
+        TextWriter stderr,
+        DateTimeOffset now,
+        CancellationToken cancellationToken = default)
+    {
+        if (!GraphKeyRegistration.TryParseArgs(args, out var options) || options is null)
+        {
+            stderr.WriteLine(Usage);
+            return 2;
+        }
+
+        return await GraphKeyRegistration.ExecuteAsync(
+            options,
+            httpHandler,
+            ct => readAccessTokenAsync(options.Apply, ct),
+            stdout,
+            stderr,
+            now,
+            cancellationToken);
+    }
+
+    internal static string ReadHiddenToken(
+        Func<bool> isConsoleRedirected,
+        Func<ConsoleKeyInfo> readKey,
+        TextWriter stdout)
+    {
+        if (isConsoleRedirected())
+            throw new InvalidOperationException("Interactive console required for delegated Graph token input.");
+
+        stdout.Write("Short-lived delegated Microsoft Graph access token (hidden, never persisted): ");
+        var builder = new StringBuilder();
+        while (true)
+        {
+            var key = readKey();
+            if (key.Key == ConsoleKey.Enter)
+            {
+                stdout.WriteLine();
+                return builder.ToString();
+            }
+            if (key.Key == ConsoleKey.Backspace)
+            {
+                if (builder.Length > 0) builder.Length--;
+                continue;
+            }
+            if (key.KeyChar != '\0' && !char.IsControl(key.KeyChar))
+                builder.Append(key.KeyChar);
+        }
+    }
 
     internal static int Run(
         string[] args,

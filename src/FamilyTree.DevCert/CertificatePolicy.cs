@@ -30,13 +30,29 @@ internal static class CertificatePolicy
 
     internal static void ValidateCertificate(X509Certificate2 cert, DateTimeOffset now)
     {
+        ValidateCertificateMetadata(cert, now);
+        if (!cert.HasPrivateKey)
+            throw new InvalidOperationException("Certificate is not a valid dedicated signing certificate.");
+    }
+
+    internal static void ValidatePublicCertificate(X509Certificate2 cert, DateTimeOffset now)
+    {
+        ValidateCertificateMetadata(cert, now);
+        if (cert.HasPrivateKey)
+            throw new InvalidOperationException("Public certificate file must not contain a private key.");
+    }
+
+    private static void ValidateCertificateMetadata(X509Certificate2 cert, DateTimeOffset now)
+    {
         var marker = cert.Extensions.Cast<X509Extension>().Where(e => e.Oid?.Value == MarkerOid).ToArray();
         var usage = cert.Extensions.OfType<X509KeyUsageExtension>().ToArray();
         var constraints = cert.Extensions.OfType<X509BasicConstraintsExtension>().ToArray();
+        using var publicKey = cert.GetRSAPublicKey();
         if (cert.Subject != Subject || marker.Length != 1 || !marker[0].RawData.AsSpan().SequenceEqual(Marker) ||
             usage.Length != 1 || usage[0].KeyUsages != X509KeyUsageFlags.DigitalSignature ||
             constraints.Length != 1 || constraints[0].CertificateAuthority ||
-            now < cert.NotBefore.ToUniversalTime() || now >= cert.NotAfter.ToUniversalTime() || !cert.HasPrivateKey)
+            publicKey is null || publicKey.KeySize < 2048 ||
+            now < cert.NotBefore.ToUniversalTime() || now >= cert.NotAfter.ToUniversalTime())
             throw new InvalidOperationException("Certificate is not a valid dedicated signing certificate.");
     }
 
