@@ -45,15 +45,15 @@ Component-level source coverage comparison on `90d7753` (Method A vs. Method B):
 | `FamilyTree.ServiceDefaults` | 130 | 100.0% / 97.2% (72 cond.) | 100.0% / 97.2% (72 cond.) | Yes |
 | `FamilyTree.SyntheticDemo` | 72 | 100.0% / 100.0% (20 cond.) | 100.0% / 100.0% (20 cond.) | Yes |
 
-### Observed `ubuntu-latest` CI before/after comparison (`main` `90d7753` vs. PR `#138` `a3fdc93`)
+### Observed `ubuntu-latest` CI before/after comparison (`main` `90d7753` vs. PR `#138`)
 
-| Metric (`ubuntu-latest` `build-test`) | Before (`main` Run `47596036251` on `90d7753`) | After (PR `#138` Run `47597172101` on `a3fdc93`) | Observed delta |
-|---|---:|---:|---:|
-| Total job execution (`started_at` → `completed_at`) | 118s (152s end-to-end) | 108s (108s end-to-end) | -10s job / -44s end-to-end (vs. post-`#115`/`#127` median `122.0s`: -14s / -11.5%) |
-| `Process-level private API acceptance baseline` | 13s | 8s | -5s (-38.5%) |
-| `Validate engineering-factory shadow controller tests` (Node `v24.22.3`) | Not run | 3s (66/66 tests in 725ms) | +3s (closes `#128` CI gate) |
-| Cobertura overall source coverage (7 components) | `96.1%` (`7,101` lines) / `86.4%` (`4,715` cond.) | `96.1%` (`7,101` lines) / `86.4%` (`4,715` cond.) | Exact match (`0.0%` diff) |
-| Cobertura all instrumented assemblies | `95.9%` lines / `77.4%` branches | `95.9%` lines / `77.4%` branches | Exact match (`0.0%` diff) |
+| Metric (`ubuntu-latest` `build-test`) | Before (`main` Run `47596036251` on `90d7753`) | After Run 1 (PR `#138` Run `47597172101` on `a3fdc93`) | After Run 2 with Node LCOV gate (PR `#138` Run `47597771353` on `f8a4e17`) | Observed delta vs. before / post-`#115` median (`122.0s`) |
+|---|---:|---:|---:|---|
+| Total job execution (`started_at` → `completed_at`) | 118s (152s end-to-end) | 108s | 91s | -10s to -27s vs. `90d7753` (-14s to -31s / -11.5% to -25.4% vs. `122.0s` median) |
+| `Process-level private API acceptance baseline` | 13s | 8s | 6s | -5s to -7s (-38.5% to -53.8%) |
+| `Validate engineering-factory shadow controller tests and coverage` (Node `v24.22.3`) | Not run | 3s (tests only) | 2s (66/66 tests + fail-closed LCOV 95%/90% gate) | +2s (closes `#128` CI gate) |
+| Cobertura overall source coverage (7 components) | `96.1%` (`7,101` lines) / `86.4%` (`4,715` cond.) | `96.1%` (`7,101` lines) / `86.4%` (`4,715` cond.) | `96.1%` (`7,101` lines) / `86.4%` (`4,715` cond.) | Exact match (`0.0%` diff) |
+| Cobertura all instrumented assemblies | `95.9%` lines / `77.4%` branches | `95.9%` lines / `77.4%` branches | `95.9%` lines / `77.4%` branches | Exact match (`0.0%` diff) |
 
 ## 3. Observed GitHub Actions and PR velocity metrics
 
