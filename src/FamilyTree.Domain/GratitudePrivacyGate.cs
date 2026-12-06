@@ -29,4 +29,18 @@ public static class GratitudePrivacyGate
         bool guardianConsentVerified) =>
         subjectConsentVerified && mediaOwnerConsentVerified && moderatorApproved &&
         viewerHasFieldPermission && (!subjectIsMinor || guardianConsentVerified);
+
+    /// <summary>Never publish a non-media story or life event without subject consent, moderation, and minor protection.</summary>
+    public static bool CanPublishContribution(bool subjectConsentVerified,
+        bool moderatorApproved, bool viewerHasFieldPermission,
+        bool subjectIsMinor, bool guardianConsentVerified) =>
+        subjectConsentVerified && moderatorApproved && viewerHasFieldPermission &&
+        (!subjectIsMinor || guardianConsentVerified);
+
+    /// <summary>Broader gratitude display requires explicit recipient and sender consent, independent moderation, and no revocation.</summary>
+    public static bool CanDisplayGratitudeBroadly(bool senderConsentVerified,
+        bool recipientConsentVerified, bool independentModeratorApproved,
+        bool viewerBranchAuthorized, bool revoked) =>
+        !revoked && senderConsentVerified && recipientConsentVerified &&
+        independentModeratorApproved && viewerBranchAuthorized;
 }
