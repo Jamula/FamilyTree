@@ -615,28 +615,36 @@ static void TestSymlinkRejection(
     try
     {
         File.CreateSymbolicLink(linkPath, databasePath);
-        Expect<IOException>(() => SqliteRecovery.CreateBackup(
-            linkPath, Path.Combine(directory, "symlink-source.backup"), key),
-            "symlinked database sources are rejected");
-
-        var backupLink = Path.Combine(directory, "backup-link.backup");
-        File.CreateSymbolicLink(backupLink, backupPath);
-        Expect<IOException>(() => SqliteRecovery.CreateBackup(databasePath, backupLink, key),
-            "symlinked backup destinations are rejected");
-
-        var restoreLink = Path.Combine(restoreDirectory, "restore-link.sqlite");
-        File.CreateSymbolicLink(restoreLink, databasePath);
-        Expect<IOException>(() => SqliteRecovery.Restore(backupPath, restoreLink, key),
-            "symlinked restore destinations are rejected");
     }
     catch (UnauthorizedAccessException)
     {
         Console.WriteLine("SKIP symlink assertions: filesystem does not permit symbolic links");
+        return;
     }
     catch (PlatformNotSupportedException)
     {
         Console.WriteLine("SKIP symlink assertions: platform does not support symbolic links");
+        return;
     }
+    catch (IOException ex) when (OperatingSystem.IsWindows() && ex.HResult == unchecked((int)0x80070522))
+    {
+        Console.WriteLine("SKIP symlink assertions: Windows symbolic link privilege is not held");
+        return;
+    }
+
+    Expect<IOException>(() => SqliteRecovery.CreateBackup(
+        linkPath, Path.Combine(directory, "symlink-source.backup"), key),
+        "symlinked database sources are rejected");
+
+    var backupLink = Path.Combine(directory, "backup-link.backup");
+    File.CreateSymbolicLink(backupLink, backupPath);
+    Expect<IOException>(() => SqliteRecovery.CreateBackup(databasePath, backupLink, key),
+        "symlinked backup destinations are rejected");
+
+    var restoreLink = Path.Combine(restoreDirectory, "restore-link.sqlite");
+    File.CreateSymbolicLink(restoreLink, databasePath);
+    Expect<IOException>(() => SqliteRecovery.Restore(backupPath, restoreLink, key),
+        "symlinked restore destinations are rejected");
 }
 
 static void TestCliIntegration(
