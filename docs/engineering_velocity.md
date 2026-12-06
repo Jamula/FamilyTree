@@ -12,7 +12,7 @@ Every change to `.github/workflows/ci.yml` keeps all binding FamilyTree quality 
 - **Security and policy checks preserved:** Full 40-character SHA-pinned Actions, `actions/dependency-review-action` (`fail-on-severity: high`), `.NET 11` SDK/TFM enforcement, `0.1.0` version freeze, Markdown case-sensitive link validator + negative tests, `$0` workflow policy check, process-level private API acceptance baseline, HTTP smoke, Aspire AppHost smoke, and local fictional MCP stdio handshake.
 - **Fail-closed coverage gates preserved:** Missing-report check (`test -s coverage.cobertura.xml`), parser regression tests, `report-coverage.py` (repo-wide instrumented 90% line floor), and `report-component-coverage.py` (7-component distinct source-line 90% floor + complete branch measurements + staged 95%/90% reporting). The two coverage scripts were deliberately **not** consolidated because they measure distinct scopes (all instrumented assemblies vs. the 7 `src/FamilyTree.*` source components) and run in under 1 second combined.
 - **Zero extra artifacts or paid services:** No artifact uploads, no paid Code Quality uploads, and no third-party CI dependencies.
-- **Shadow delivery controller CI wiring (`#128`):** `build-test` now runs `node --test tests/engineering-factory/*.test.mjs` using the preinstalled `ubuntu-latest` Node.js runtime (`66` tests, ~2.3s locally, `$0` cost, zero added packages).
+- **Shadow delivery controller CI wiring (`#128`):** `build-test` now runs `node --test --experimental-test-coverage` across `tests/engineering-factory/*.test.mjs` using the preinstalled `ubuntu-latest` Node.js runtime (`66` tests, `$0` cost, zero added packages) and fails closed on missing, partial, or test-contaminated LCOV reports or any module / aggregate coverage below `95%` lines or `90%` branches across `tools/engineering-factory/**/*.mjs`.
 
 ## 2. Measured CI optimizations and exact-head equivalence
 
@@ -21,7 +21,7 @@ Every change to `.github/workflows/ci.yml` keeps all binding FamilyTree quality 
 1. **Single restore + Release build for `FamilyTree.AcceptanceHarness`:** Restored in `Restore` and built with `--no-restore --configuration Release` in `Build`, eliminating the redundant implicit restore and separate build inside `Process-level private API acceptance baseline`.
 2. **Direct Release binary execution for `AcceptanceHarness`, `FamilyTree.Tests`, and `FamilyTree.DevCert.Tests`:** Replaced `dotnet run --project ... --no-build` in the 4-prefix hostile environment acceptance loop and in `dotnet-coverage collect` with direct `dotnet <bin/Release/net11.0/*.dll>` invocation (matching `FamilyTree.DevGoogle.Tests.dll`). This removes repeated MSBuild project evaluations and prevents `dotnet-coverage` from instrumenting `dotnet` CLI wrapper processes.
 3. **Job-level .NET CLI hygiene (`DOTNET_NOLOGO`, `DOTNET_CLI_TELEMETRY_OPTOUT`, `DOTNET_SKIP_FIRST_TIME_EXPERIENCE`):** Eliminates repeated first-time SDK banners and throwaway dev-cert initialization inside isolated `AcceptanceHarness` temporary `HOME` directories.
-4. **Engineering-factory Node.js validation gate:** Runs `node --test tests/engineering-factory/*.test.mjs` on every PR and `main` push.
+4. **Engineering-factory Node.js validation and fail-closed coverage gate:** Runs `node --test --experimental-test-coverage` on `tests/engineering-factory/*.test.mjs` with `--test-coverage-include='tools/engineering-factory/**/*.mjs'` and `--test-coverage-exclude='tests/**'`, enforcing `>=95%` lines and `>=90%` branches overall and for every discovered controller `.mjs` module (rejecting missing, empty, duplicate, or partial LCOV records).
 
 ### Local exact-head equivalence verification (`main` head `90d7753`, .NET `11.0.100`)
 
@@ -31,7 +31,7 @@ Measured back-to-back on the exact same commit (`90d7753`) before editing `.gith
 |---|---:|---:|---:|---|
 | `dotnet-coverage collect` (`Tests` + `DevCert.Tests` + `DevGoogle.Tests` + merge) | 53.89s | 42.79s | -11.10s (-20.6%) | Identical across all 7 source components: `96.4%` lines (`7101` lines), `86.6%` branches (`4715` conditions); `FamilyTree.Domain` `98.4%` (`1418` observations) |
 | `FamilyTree.AcceptanceHarness` (single prefix invocation) | 5.82s | 1.87s | -3.95s (-67.9%) | Identical `PASS` / `UNACCEPTED` stdout; eliminates 4× MSBuild evaluation across hostile-env prefixes |
-| `node --test tests/engineering-factory/*.test.mjs` | — | 2.29s | +2.29s | 66/66 shadow controller, replay CLI, metrics, and adversarial tests pass |
+| `node --test --experimental-test-coverage` (`tools/engineering-factory/**/*.mjs`, excluding `tests/**`) | — | 0.65s – 2.29s | +0.65s – 2.29s | 66/66 tests pass; `100.00%` lines (`1,918/1,918`) and `96.70%` branches (`704/728`), every module `100.00%` lines / `92.59%–100.00%` branches |
 
 Component-level source coverage comparison on `90d7753` (Method A vs. Method B):
 
@@ -45,7 +45,15 @@ Component-level source coverage comparison on `90d7753` (Method A vs. Method B):
 | `FamilyTree.ServiceDefaults` | 130 | 100.0% / 97.2% (72 cond.) | 100.0% / 97.2% (72 cond.) | Yes |
 | `FamilyTree.SyntheticDemo` | 72 | 100.0% / 100.0% (20 cond.) | 100.0% / 100.0% (20 cond.) | Yes |
 
-*(See Section 3 for observed `ubuntu-latest` GitHub Actions timings; post-change `ubuntu-latest` CI deltas are recorded on the linked PR and `#120`.)*
+### Observed `ubuntu-latest` CI before/after comparison (`main` `90d7753` vs. PR `#138` `a3fdc93`)
+
+| Metric (`ubuntu-latest` `build-test`) | Before (`main` Run `47596036251` on `90d7753`) | After (PR `#138` Run `47597172101` on `a3fdc93`) | Observed delta |
+|---|---:|---:|---:|
+| Total job execution (`started_at` → `completed_at`) | 118s (152s end-to-end) | 108s (108s end-to-end) | -10s job / -44s end-to-end (vs. post-`#115`/`#127` median `122.0s`: -14s / -11.5%) |
+| `Process-level private API acceptance baseline` | 13s | 8s | -5s (-38.5%) |
+| `Validate engineering-factory shadow controller tests` (Node `v24.22.3`) | Not run | 3s (66/66 tests in 725ms) | +3s (closes `#128` CI gate) |
+| Cobertura overall source coverage (7 components) | `96.1%` (`7,101` lines) / `86.4%` (`4,715` cond.) | `96.1%` (`7,101` lines) / `86.4%` (`4,715` cond.) | Exact match (`0.0%` diff) |
+| Cobertura all instrumented assemblies | `95.9%` lines / `77.4%` branches | `95.9%` lines / `77.4%` branches | Exact match (`0.0%` diff) |
 
 ## 3. Observed GitHub Actions and PR velocity metrics
 

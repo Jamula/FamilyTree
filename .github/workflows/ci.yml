@@ -42,10 +42,122 @@ jobs:
         run: python3 scripts/check-doc-links.py
       - name: Check zero-cost GitHub workflow policy
         run: python3 scripts/verify-zero-cost.py
-      - name: Validate engineering-factory shadow controller tests
+      - name: Validate engineering-factory shadow controller tests and coverage
+        shell: bash
         run: |
           node --version
-          node --test tests/engineering-factory/*.test.mjs
+          lcov_file="$(mktemp)"
+          trap 'rm -f "$lcov_file"' EXIT
+          node --test \
+            --experimental-test-coverage \
+            --test-coverage-include='tools/engineering-factory/**/*.mjs' \
+            --test-coverage-exclude='tests/**' \
+            --test-coverage-lines=95 \
+            --test-coverage-branches=90 \
+            --test-reporter=spec \
+            --test-reporter-destination=stdout \
+            --test-reporter=lcov \
+            --test-reporter-destination="$lcov_file" \
+            tests/engineering-factory/*.test.mjs
+          test -s "$lcov_file"
+          LCOV_FILE="$lcov_file" node <<'NODE'
+          const fs = require('node:fs');
+          const path = require('node:path');
+
+          const lcovPath = process.env.LCOV_FILE;
+          if (!lcovPath || !fs.existsSync(lcovPath)) {
+            throw new Error('Missing Node LCOV coverage report');
+          }
+          const raw = fs.readFileSync(lcovPath, 'utf8').trim();
+          if (!raw) throw new Error('Empty Node LCOV coverage report');
+
+          const rootDir = process.cwd();
+          const sourceRoot = path.join(rootDir, 'tools', 'engineering-factory');
+          function listMjs(dir) {
+            const out = [];
+            for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+              const full = path.join(dir, entry.name);
+              if (entry.isDirectory()) out.push(...listMjs(full));
+              else if (entry.isFile() && entry.name.endsWith('.mjs')) {
+                out.push(path.relative(rootDir, full).replace(/\\/g, '/'));
+              }
+            }
+            return out.sort();
+          }
+
+          const expectedFiles = listMjs(sourceRoot);
+          if (expectedFiles.length === 0) {
+            throw new Error('No controller .mjs source files discovered under tools/engineering-factory');
+          }
+
+          const records = new Map();
+          let current = null;
+          for (const line of raw.split(/\r?\n/)) {
+            if (line.startsWith('SF:')) {
+              if (current) throw new Error('Malformed LCOV: nested SF record');
+              const sfRaw = line.slice(3).trim();
+              if (!sfRaw) throw new Error('Malformed LCOV: empty SF path');
+              const rel = path.relative(rootDir, path.resolve(rootDir, sfRaw)).replace(/\\/g, '/');
+              current = { file: rel, lf: null, lh: null, brf: null, brh: null };
+            } else if (line === 'end_of_record') {
+              if (!current) throw new Error('Malformed LCOV: unexpected end_of_record');
+              if (records.has(current.file)) throw new Error(`Duplicate LCOV record for ${current.file}`);
+              records.set(current.file, current);
+              current = null;
+            } else if (current) {
+              const match = /^(LF|LH|BRF|BRH):(\d+)$/.exec(line);
+              if (match) {
+                const key = match[1].toLowerCase();
+                if (current[key] !== null) throw new Error(`Duplicate ${match[1]} for ${current.file}`);
+                current[key] = Number(match[2]);
+              }
+            }
+          }
+          if (current) throw new Error('Malformed LCOV: unterminated record');
+
+          for (const file of records.keys()) {
+            if (!file.startsWith('tools/engineering-factory/') || file.startsWith('tests/')) {
+              throw new Error(`Unexpected file in controller coverage report: ${file}`);
+            }
+          }
+
+          let totalLf = 0, totalLh = 0, totalBrf = 0, totalBrh = 0;
+          const failures = [];
+          for (const file of expectedFiles) {
+            const rec = records.get(file);
+            if (!rec) {
+              failures.push(`${file}: missing from LCOV coverage report`);
+              continue;
+            }
+            const { lf, lh, brf, brh } = rec;
+            if ([lf, lh, brf, brh].some(v => !Number.isInteger(v) || v < 0) || lf === 0 || brf === 0 || lh > lf || brh > brf) {
+              failures.push(`${file}: incomplete or invalid coverage counts (LF=${lf}, LH=${lh}, BRF=${brf}, BRH=${brh})`);
+              continue;
+            }
+            const linePct = (lh / lf) * 100;
+            const branchPct = (brh / brf) * 100;
+            totalLf += lf; totalLh += lh; totalBrf += brf; totalBrh += brh;
+            console.log(`  ${file}: lines=${linePct.toFixed(2)}% (${lh}/${lf}), branches=${branchPct.toFixed(2)}% (${brh}/${brf})`);
+            if (linePct < 95) failures.push(`${file}: line coverage ${linePct.toFixed(2)}% < 95.00%`);
+            if (branchPct < 90) failures.push(`${file}: branch coverage ${branchPct.toFixed(2)}% < 90.00%`);
+          }
+
+          if (totalLf === 0 || totalBrf === 0) {
+            failures.push('Overall controller coverage has zero measured lines or branches');
+          } else {
+            const overallLine = (totalLh / totalLf) * 100;
+            const overallBranch = (totalBrh / totalBrf) * 100;
+            console.log(`  Overall engineering-factory: lines=${overallLine.toFixed(2)}% (${totalLh}/${totalLf}), branches=${overallBranch.toFixed(2)}% (${totalBrh}/${totalBrf})`);
+            if (overallLine < 95) failures.push(`Overall line coverage ${overallLine.toFixed(2)}% < 95.00%`);
+            if (overallBranch < 90) failures.push(`Overall branch coverage ${overallBranch.toFixed(2)}% < 90.00%`);
+          }
+
+          if (failures.length > 0) {
+            for (const f of failures) console.error(`FAIL: ${f}`);
+            process.exit(1);
+          }
+          console.log('PASS: engineering-factory controller coverage meets >=95% lines and >=90% branches overall and per module');
+          NODE
       - name: Restore
         run: |
           dotnet restore FamilyTree.slnx
