@@ -1,0 +1,16 @@
+name: SoftwareFactory Live Board static bundle
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+  issues: read
+  pull-requests: read
+  checks: read
+  statuses: read
+jobs:
+  board-pages:
+    uses: Jamula/SoftwareFactory/.github/workflows/reusable-board-pages.yml@e4f970140a047d2231da93d0417f4841b87ea589
+    with:
+      factory_ref: e4f970140a047d2231da93d0417f4841b87ea589
+      policy_path: .github/softwarefactory-policy.json
+      enabled: false
