@@ -259,13 +259,17 @@ public sealed class AiCopilotService
                 Array.Empty<StagedAiModerationProposal>());
 
         // 6. Execute provider under bounded timeout + caller cancellation.
+        // WaitAsync enforces the deadline at the service boundary even if a
+        // provider or hosted transport ignores the supplied cancellation token.
         AiModelResponse? response;
         using var timeoutCts = new CancellationTokenSource(_policy.EffectiveTimeout());
         using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(
             cancellationToken, timeoutCts.Token);
         try
         {
-            response = await _provider.GenerateSuggestionsAsync(structuredPrompt, linkedCts.Token);
+            response = await _provider
+                .GenerateSuggestionsAsync(structuredPrompt, linkedCts.Token)
+                .WaitAsync(linkedCts.Token);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -277,7 +281,8 @@ public sealed class AiCopilotService
             return new(AiCopilotOutcomeStatus.TimedOut,
                 Array.Empty<StagedAiModerationProposal>());
         }
-        catch (Exception)
+        catch (Exception exception) when (exception is not
+            (OutOfMemoryException or AccessViolationException))
         {
             // Never leak raw provider exception details or credentials to callers.
             return new(AiCopilotOutcomeStatus.ProviderFailed,

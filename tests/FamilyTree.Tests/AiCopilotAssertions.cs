@@ -256,11 +256,11 @@ internal static class AiCopilotAssertions
         var snapshot = await AiCopilotRetrieval.RetrieveAsync(
             f.ViewerId, f.FamilyA, f.BranchA, f.Alice.Id,
             withNullAndInvalidProfiles, f.Relationships, withExtraProvenance,
-            new TreeOptions(SocialConnections: true), f.BranchGrants, f.FieldPolicy);
-        Check(snapshot is not null, "authorized retrieval should succeed");
+            new TreeOptions(SocialConnections: true), f.BranchGrants, f.FieldPolicy)
+            ?? throw new InvalidOperationException("authorized retrieval should succeed");
 
         // Alice and Bob are authorized adults in FamilyA/BranchA.
-        Check(snapshot!.ContainsPerson(f.Alice.Id) && snapshot.ContainsPerson(f.Bob.Id),
+        Check(snapshot.ContainsPerson(f.Alice.Id) && snapshot.ContainsPerson(f.Bob.Id),
             "authorized people included");
         // Hidden adult, cross-branch adult, cross-family adult, and minor MUST NEVER appear.
         Check(!snapshot.ContainsPerson(f.HiddenAdult.Id) &&
@@ -281,17 +281,18 @@ internal static class AiCopilotAssertions
         // and viewer has grants for BirthDate, LifeEvent, Contact, Photograph, MinorDetails.
         // Retrieval MUST still strip Contact, Photograph, and MinorDetails!
         var aliceRec = snapshot.Records.Single(r => r.PersonId == f.Alice.Id);
-        Check(aliceRec.AuthorizedFields.ContainsKey(ProfileField.BirthDate) &&
-              aliceRec.AuthorizedFields[ProfileField.BirthDate] == "1952-04-10" &&
-              aliceRec.AuthorizedFields.ContainsKey(ProfileField.LifeEvent) &&
+        if (!aliceRec.AuthorizedFields.TryGetValue(ProfileField.BirthDate, out var aliceBirthDate) ||
+            !aliceRec.AuthorizedFields.TryGetValue(ProfileField.LifeEvent, out var aliceLifeEvent))
+            throw new InvalidOperationException("authorized BirthDate and LifeEvent should be projected");
+        Check(aliceBirthDate == "1952-04-10" &&
               !aliceRec.AuthorizedFields.ContainsKey(ProfileField.Contact) &&
               !aliceRec.AuthorizedFields.ContainsKey(ProfileField.Photograph) &&
               !aliceRec.AuthorizedFields.ContainsKey(ProfileField.MinorDetails),
               "Contact, Photograph/media, and MinorDetails must never enter AI context");
 
         // Indirect prompt-injection markers inside Alice's LifeEvent must be sanitized.
-        Check(!aliceRec.AuthorizedFields[ProfileField.LifeEvent].Contains("<|", StringComparison.Ordinal) &&
-              !aliceRec.AuthorizedFields[ProfileField.LifeEvent].Contains("<tool_call>", StringComparison.OrdinalIgnoreCase),
+        Check(!aliceLifeEvent.Contains("<|", StringComparison.Ordinal) &&
+              !aliceLifeEvent.Contains("<tool_call>", StringComparison.OrdinalIgnoreCase),
               "untrusted profile fields must neutralize control and role/tool delimiters");
 
         // Bob lacks BirthDate and LifeEvent grants -> Bob's sensitive dates/events MUST NOT appear.
@@ -316,10 +317,10 @@ internal static class AiCopilotAssertions
         // Deterministic citation IDs exist for every node and edge.
         var aliceCite = AiCopilotRetrieval.FormatPersonCitationId(f.Alice.Id);
         var relCite = AiCopilotRetrieval.FormatRelationshipCitationId(f.AliceBobParentLink.Id);
-        Check(snapshot.CitationsById.ContainsKey(aliceCite) &&
-              snapshot.CitationsById.ContainsKey(relCite) &&
-              snapshot.CitationsById[aliceCite].TargetId == f.Alice.Id &&
-              snapshot.CitationsById[relCite].TargetId == f.AliceBobParentLink.Id,
+        Check(snapshot.CitationsById.TryGetValue(aliceCite, out var aliceCitation) &&
+              snapshot.CitationsById.TryGetValue(relCite, out var relCitation) &&
+              aliceCitation.TargetId == f.Alice.Id &&
+              relCitation.TargetId == f.AliceBobParentLink.Id,
               "deterministic provenance citations attached");
 
         // When both endpoints have LifeEvent grant, link provenance dates ARE included.
@@ -630,11 +631,10 @@ internal static class AiCopilotAssertions
             f.BiographyRequest with { UserPrompt = "   " },
             f.BiographyRequest with { UserPrompt = new string('q', AiCopilotService.MaxUserPromptLength + 1) }
         };
-        foreach (var badReq in invalidRequests)
+        foreach (var res in invalidRequests.Select(badReq => spySvc.SuggestAsync(
+            badReq, f.Profiles, f.Relationships, f.Provenances, f.BranchGrants, f.FieldPolicy)
+            .GetAwaiter().GetResult()))
         {
-            var res = spySvc.SuggestAsync(
-                badReq, f.Profiles, f.Relationships, f.Provenances, f.BranchGrants, f.FieldPolicy)
-                .GetAwaiter().GetResult();
             Check(res.Status == AiCopilotOutcomeStatus.RejectedInvalidInput && spy.CallCount == 0,
                 "invalid or oversized user input rejected before provider call");
         }
@@ -675,28 +675,30 @@ internal static class AiCopilotAssertions
         Check(oversizedBudgetRes.Status == AiCopilotOutcomeStatus.RejectedInvalidInput && spy.CallCount == 0,
             "oversized total prompt context rejected before provider call");
 
-        // Timeout handling (uses CoreLib WaitAsync so no FamilyTree.Tests continuation runs under module init lock).
-        var slowProvider = new DelegateLocalProvider((_, ct) =>
-            new TaskCompletionSource<AiModelResponse>().Task.WaitAsync(ct));
+        // Timeout handling: provider completely ignores CancellationToken;
+        // AiCopilotService must still enforce InferenceTimeout independently.
+        var unresponsiveProvider = new DelegateLocalProvider((_, _) =>
+            new TaskCompletionSource<AiModelResponse>().Task);
         var shortTimeoutPolicy = f.LocalPolicy with { InferenceTimeout = TimeSpan.FromMilliseconds(40) };
-        var timeoutRes = new AiCopilotService(slowProvider, shortTimeoutPolicy).SuggestAsync(
+        var timeoutRes = new AiCopilotService(unresponsiveProvider, shortTimeoutPolicy).SuggestAsync(
             f.BiographyRequest, f.Profiles, f.Relationships, f.Provenances, f.BranchGrants, f.FieldPolicy)
             .GetAwaiter().GetResult();
         Check(timeoutRes.Status == AiCopilotOutcomeStatus.TimedOut && timeoutRes.Proposals.Count == 0,
-            "slow provider must fail closed as TimedOut");
+            "unresponsive provider ignoring cancellation token must still fail closed as TimedOut");
 
-        // Caller cancellation handling.
+        // Caller cancellation handling: even if provider ignores CancellationToken,
+        // service boundary returns Cancelled immediately.
         using var callerCts = new CancellationTokenSource();
-        var cancelProvider = new DelegateLocalProvider((_, ct) =>
+        var cancelProvider = new DelegateLocalProvider((_, _) =>
         {
             callerCts.Cancel();
-            return Task.FromCanceled<AiModelResponse>(ct);
+            return new TaskCompletionSource<AiModelResponse>().Task;
         });
         var cancelRes = new AiCopilotService(cancelProvider, f.LocalPolicy).SuggestAsync(
             f.BiographyRequest, f.Profiles, f.Relationships, f.Provenances, f.BranchGrants, f.FieldPolicy,
             callerCts.Token).GetAwaiter().GetResult();
         Check(cancelRes.Status == AiCopilotOutcomeStatus.Cancelled && cancelRes.Proposals.Count == 0,
-            "caller cancellation must return Cancelled");
+            "caller cancellation must return Cancelled even when provider ignores token");
 
         // Provider exception isolation (never leaks secret/exception text).
         var throwingProvider = new DelegateLocalProvider((_, _) =>
@@ -816,17 +818,17 @@ internal static class AiCopilotAssertions
             "dangling relationship citation denied");
 
         // Person suggestion validation edges (name blank, oversize, control chars, smuggling).
-        foreach (var badName in new[]
+        var badPersonSuggestions = new[]
         {
             null,
             "  ",
             new string('N', AiProposalGate.MaxSuggestedNameLength + 1),
             "Bad\nName",
             "Name <tool_call>"
-        })
+        }.Select(badName => new AiModelCandidateSuggestion(AiSuggestionKind.Person, "Draft person",
+            f.Alice.Id, badName, null, null, null, new[] { aliceCite }));
+        foreach (var badPerson in badPersonSuggestions)
         {
-            var badPerson = new AiModelCandidateSuggestion(AiSuggestionKind.Person, "Draft person",
-                f.Alice.Id, badName, null, null, null, new[] { aliceCite });
             Check(await AiProposalGate.TryStageCopilotProposalAsync(
                 badPerson, snapshot, "local", AiProviderLocality.Local, branchAuth, true) is null,
                 "invalid suggested person name denied");

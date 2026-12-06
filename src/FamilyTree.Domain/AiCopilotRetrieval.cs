@@ -158,12 +158,10 @@ public static class AiCopilotRetrieval
         var provenanceByLink = new Dictionary<Guid, RelationshipProvenance>();
         if (provenances is not null)
         {
-            foreach (var prov in provenances)
+            foreach (var prov in provenances.Where(p =>
+                p is not null && p.FamilyId == familyId && p.BranchId == branchId))
             {
-                if (prov is not null &&
-                    prov.FamilyId == familyId &&
-                    prov.BranchId == branchId)
-                    provenanceByLink.TryAdd(prov.Link.Id, prov);
+                provenanceByLink.TryAdd(prov.Link.Id, prov);
             }
         }
 
@@ -231,10 +229,10 @@ public static class AiCopilotRetrieval
         if (sensitiveFields is null)
             return projected;
 
-        foreach (var field in AllowedAiProfileFields)
+        foreach (var field in AllowedAiProfileFields.Where(f =>
+            fieldPolicy.CanRead(viewerPrincipalId, personId, f)))
         {
-            if (fieldPolicy.CanRead(viewerPrincipalId, personId, field) &&
-                sensitiveFields.TryGetValue(field, out var rawValue) &&
+            if (sensitiveFields.TryGetValue(field, out var rawValue) &&
                 !string.IsNullOrWhiteSpace(rawValue))
             {
                 var sanitized = AiPromptSecurity.SanitizeUntrustedData(rawValue, MaxFieldValueLength);
