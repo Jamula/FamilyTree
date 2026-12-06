@@ -248,18 +248,61 @@ internal static class PrivateApiGedcomAndTreeParamsAssertions
                 "scoped approve with links requires Review");
             store.GrantScopedRelationshipPermission(fam, branch, admin, admin, SqliteFamilyStore.ScopedRelationshipPermission.Review);
 
-            // Approve succeeds, then replay fails as non-pending
+            // Approve succeeds, then replay fails as non-pending; verify scoped person audit allows UndoScopedPerson!
             store.ApproveScopedGedcomImport(fam, branch, admin, propId, material.PayloadBinding);
             Expect<InvalidOperationException>(() => store.ApproveScopedGedcomImport(fam, branch, admin, propId, material.PayloadBinding),
                 "replayed scoped approve rejected");
+            store.GrantScopedPersonPermission(fam, branch, admin, admin, SqliteFamilyStore.ScopedPersonPermission.UndoPerson);
+            store.GrantScopedRelationshipPermission(fam, branch, admin, admin, SqliteFamilyStore.ScopedRelationshipPermission.Undo);
+            // Verify UndoScopedPerson succeeds on a scoped GEDCOM-imported person (requires proposed+approved audit rows)
+            var soloGedcom = Encoding.UTF8.GetBytes("0 HEAD\n1 GEDC\n2 VERS 7.0\n0 @I1@ INDI\n1 NAME Fictional Solo /Undo/\n0 TRLR\n");
+            var soloProp = store.StageScopedGedcomImport(fam, branch, member, soloGedcom, []);
+            var soloMat = gedcomProv.ReadForReviewAsync(soloProp).GetAwaiter().GetResult();
+            store.ApproveScopedGedcomImport(fam, branch, admin, soloProp, soloMat.PayloadBinding);
+            Guid soloSpId;
+            using (var con = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={dbPath};Pooling=False"))
+            {
+                con.Open();
+                using var cmd = con.CreateCommand();
+                cmd.CommandText = "SELECT id FROM scoped_person_proposals WHERE family_id=$f AND state='Approved' ORDER BY rowid DESC LIMIT 1;";
+                cmd.Parameters.AddWithValue("$f", fam.ToString("D"));
+                soloSpId = Guid.Parse((string)cmd.ExecuteScalar()!);
+            }
+            store.UndoScopedPerson(fam, branch, admin, soloSpId);
 
-            // Merge into existing deceased person + stale candidate digest check
+            // Verify spouse -> social 2-hop expansion at above=0&below=0&siblings=false&spouses=true&social=true
             var grants = new SqliteGraphGrantStore(dbPath);
             var existingP = store.ProposeScopedPerson(fam, branch, member, "Fictional Merge Target", isLiving: true);
             var existingPersonId = store.ListScopedPendingPeoplePage(fam, branch, admin).Entries.Single(e => e.ProposalId == existingP).Person.Id;
             store.ReviewScopedPerson(fam, branch, admin, existingP, approve: true);
-            grants.GrantPerson(fam, branch, admin, member, existingPersonId);
-            grants.GrantDisplayName(fam, branch, admin, member, existingPersonId);
+            var spouseP = store.ProposeScopedPerson(fam, branch, member, "Fictional Hop Spouse", isLiving: true);
+            var spouseHopId = store.ListScopedPendingPeoplePage(fam, branch, admin).Entries.Single(e => e.ProposalId == spouseP).Person.Id;
+            store.ReviewScopedPerson(fam, branch, admin, spouseP, approve: true);
+            var socialP = store.ProposeScopedPerson(fam, branch, member, "Fictional Spouse Friend", isLiving: true);
+            var socialHopId = store.ListScopedPendingPeoplePage(fam, branch, admin).Entries.Single(e => e.ProposalId == socialP).Person.Id;
+            store.ReviewScopedPerson(fam, branch, admin, socialP, approve: true);
+            foreach (var p in new[] { existingPersonId, spouseHopId, socialHopId })
+            {
+                grants.GrantPerson(fam, branch, admin, member, p);
+                grants.GrantDisplayName(fam, branch, admin, member, p);
+                grants.GrantPerson(fam, branch, admin, admin, p);
+                grants.GrantDisplayName(fam, branch, admin, admin, p);
+            }
+            var relSp = store.ProposeScopedRelationship(fam, branch, member, existingPersonId, spouseHopId, RelationKind.Spouse, AssociationCategory.Genealogical, "Archive");
+            store.ReviewScopedRelationship(fam, branch, admin, relSp, approve: true);
+            var relSpId = store.ListScopedRelationshipsForUndo(fam, branch, admin).Entries.Single(e => e.ProposalId == relSp).Provenance!.Link.Id;
+            store.GrantScopedRelationshipVisibility(fam, branch, admin, member, relSpId);
+            var relFr = store.ProposeScopedRelationship(fam, branch, member, spouseHopId, socialHopId, RelationKind.Friend, AssociationCategory.Social, "Letters");
+            store.ReviewScopedRelationship(fam, branch, admin, relFr, approve: true);
+            var relFrId = store.ListScopedRelationshipsForUndo(fam, branch, admin).Entries.Single(e => e.ProposalId == relFr).Provenance!.Link.Id;
+            store.GrantScopedRelationshipVisibility(fam, branch, admin, member, relFrId);
+            var twoHopOpts = new TreeOptions(0, 0, Spouses: true, SiblingBranches: false, SocialConnections: true);
+            var twoHopSnap = store.LoadAuthorizedTreeSnapshot(member, fam, branch, existingPersonId, twoHopOpts);
+            Check(twoHopSnap is not null && twoHopSnap.People.Any(p => p.Id == socialHopId),
+                "spouse+social snapshot includes 2-hop social neighbor of spouse at depth 0/0");
+
+            // Revoke admin visibility on existingPersonId before merge-visibility test below
+            grants.RevokePerson(fam, branch, admin, admin, existingPersonId);
 
             var mergeGedcom = Encoding.UTF8.GetBytes("0 HEAD\n1 GEDC\n2 VERS 7.0\n0 @I1@ INDI\n1 NAME Fictional Merge /Target/\n1 DEAT Y\n0 TRLR\n");
             var mergeProp = store.StageScopedGedcomImport(fam, branch, member, mergeGedcom,

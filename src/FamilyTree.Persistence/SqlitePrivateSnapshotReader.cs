@@ -80,7 +80,8 @@ public sealed partial class SqliteFamilyStore
         // Bound hop distance by requested tree reach so narrow projections never materialize distant nodes.
         var maxHops = Math.Max(options.GenerationsAbove, options.GenerationsBelow) +
             (options.SiblingBranches ? 2 : 0) +
-            (options.Spouses || options.SocialConnections ? 1 : 0);
+            (options.Spouses ? 1 : 0) +
+            (options.SocialConnections ? 1 : 0);
         var adjacency = new Dictionary<Guid, List<Guid>>();
         foreach (var link in candidateLinks)
         {
@@ -177,7 +178,7 @@ public sealed partial class SqliteFamilyStore
             LIMIT $limit;
             """,
             ("$f", family.ToString("D")), ("$b", branch.ToString("D")),
-            ("$p", viewer.ToString("D")), ("$limit", GedcomInteroperability.MaxRecords)))
+            ("$p", viewer.ToString("D")), ("$limit", GedcomInteroperability.MaxRecords + 1)))
         using (var reader = cmd.ExecuteReader())
         {
             while (reader.Read())
@@ -430,6 +431,8 @@ public sealed partial class SqliteFamilyStore
                 ("$payload", personPayload), ("$reviewer", reviewerId.ToString("D")), ("$seal", approvedSeal));
             PersonEvent(con, tx, familyId, branchId, spId, submitterId, person, personPayload, pendingSeal, "Pending", null);
             PersonEvent(con, tx, familyId, branchId, spId, submitterId, person, personPayload, approvedSeal, "Approved", reviewerId);
+            Audit(con, tx, familyId, spId, submitterId, "scoped-person-proposed");
+            Audit(con, tx, familyId, spId, reviewerId, "scoped-person-approved");
         }
 
         // Commit planned relationships as full sealed scoped_relationship_proposals + publications (default-hidden!)
