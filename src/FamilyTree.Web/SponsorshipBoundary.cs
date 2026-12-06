@@ -214,10 +214,10 @@ public static class SponsorshipBoundary
                 kind: SponsorshipChannelKind.GitHubSponsors,
                 displayName: "GitHub Sponsors",
                 hostedUrl: new Uri("https://github.com/sponsors/cyrusjamula"),
-                enabled: true,
-                requiresOwnerApproval: false,
+                enabled: false,
+                requiresOwnerApproval: true,
                 receiptIssuer: "GitHub (hosted platform receipt)",
-                disclosureSummary: "Optional one-time or recurring open-source sponsorship configured in .github/FUNDING.yml; non-tax-deductible unless independently stated by your jurisdiction"),
+                disclosureSummary: "Optional one-time or recurring open-source sponsorship metadata in .github/FUNDING.yml; in-product activation stays disabled until M02/M03 and explicit owner approval; non-tax-deductible unless independently stated by your jurisdiction"),
             SponsorshipChannel.Create(
                 kind: SponsorshipChannelKind.DirectDonation,
                 displayName: "Direct donations",

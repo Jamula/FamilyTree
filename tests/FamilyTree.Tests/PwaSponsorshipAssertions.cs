@@ -48,7 +48,9 @@ internal static class PwaSponsorshipAssertions
             "parsedUrl.origin !== expectedOrigin",
             "parsedUrl.search !== ''",
             "response.status !== 200",
+            "response.redirected === true",
             "response.type !== 'basic'",
+            "redirect: 'error'",
             "'set-cookie'",
             "'www-authenticate'",
             "'no-store'",
@@ -116,9 +118,10 @@ internal static class PwaSponsorshipAssertions
         Check(markup.Contains("skip-link", StringComparison.Ordinal)
             && markup.Contains("aria-label=\"Primary\"", StringComparison.Ordinal)
             && markup.Contains("aria-labelledby=\"sponsorship-heading\"", StringComparison.Ordinal)
+            && markup.Contains("@sponsorship.Disclosure.Recipient", StringComparison.Ordinal)
             && markup.Contains(":focus-visible", StringComparison.Ordinal)
             && markup.Contains("prefers-reduced-motion: reduce", StringComparison.Ordinal),
-            "App.razor includes WCAG 2.1 AA landmarks, skip link, focus-visible ring, and reduced-motion styles");
+            "App.razor includes WCAG 2.1 AA landmarks, recipient disclosure, skip link, focus-visible ring, and reduced-motion styles");
         Check(!markup.Contains("<form", StringComparison.OrdinalIgnoreCase)
             && !markup.Contains("<script", StringComparison.OrdinalIgnoreCase),
             "App.razor contains no embedded payment form or inline script");
@@ -133,6 +136,7 @@ internal static class PwaSponsorshipAssertions
         foreach (var section in new[]
         {
             "Zero-private-cache threat model",
+            "Fetch Standard browser limitation",
             "WCAG 2.1 AA",
             ">=44px",
             "Trusted Web Activity",
@@ -165,19 +169,32 @@ internal static class PwaSponsorshipAssertions
         Check(!policy.HasEnabledDirectDonation, "direct donations remain disabled by default");
 
         var enabledChannels = policy.EnabledChannels;
-        Check(enabledChannels.Count == 1
-            && enabledChannels[0].Kind == SponsorshipChannelKind.GitHubSponsors
-            && enabledChannels[0].HostedUrl == new Uri("https://github.com/sponsors/cyrusjamula")
-            && enabledChannels[0].ActiveHostedUrl == enabledChannels[0].HostedUrl
-            && !enabledChannels[0].RequiresOwnerApproval,
-            "only GitHub Sponsors external hosted link is enabled by default");
+        Check(enabledChannels.Count == 0,
+            "all in-product sponsorship channels remain disabled by default until M02/M03 and explicit owner approval");
+
+        var githubChannel = policy.Channels.Single(c => c.Kind == SponsorshipChannelKind.GitHubSponsors);
+        Check(!githubChannel.Enabled && githubChannel.RequiresOwnerApproval
+            && githubChannel.HostedUrl == new Uri("https://github.com/sponsors/cyrusjamula")
+            && githubChannel.ActiveHostedUrl is null,
+            "GitHub Sponsors channel stays disabled and pending owner approval by default");
 
         var directChannel = policy.Channels.Single(c => c.Kind == SponsorshipChannelKind.DirectDonation);
         Check(!directChannel.Enabled && directChannel.RequiresOwnerApproval
             && directChannel.HostedUrl is null && directChannel.ActiveHostedUrl is null,
             "direct donation channel stays fail-closed until explicit owner approval");
 
-        // Validate custom approved direct donation channel and disabled URL validation.
+        // Validate explicitly approved GitHub Sponsors & direct donation channels.
+        var approvedGitHub = SponsorshipChannel.Create(
+            SponsorshipChannelKind.GitHubSponsors,
+            "GitHub Sponsors",
+            new Uri("https://github.com/sponsors/cyrusjamula"),
+            enabled: true,
+            requiresOwnerApproval: false,
+            "GitHub (hosted platform receipt)",
+            "Owner-approved sponsorship channel");
+        Check(approvedGitHub.ActiveHostedUrl == new Uri("https://github.com/sponsors/cyrusjamula"),
+            "approved GitHub Sponsors channel exposes active HTTPS URL");
+
         var approvedDirect = SponsorshipChannel.Create(
             SponsorshipChannelKind.DirectDonation,
             "Approved Hosted Direct Donation",
@@ -188,9 +205,9 @@ internal static class PwaSponsorshipAssertions
             "Voluntary support only");
         Check(approvedDirect.ActiveHostedUrl == new Uri("https://donate.example.org/familytree"),
             "approved direct donation exposes active HTTPS URL");
-        var customPolicy = new SponsorshipPolicy(policy.Disclosure, [approvedDirect]);
-        Check(customPolicy.HasEnabledDirectDonation && customPolicy.EnabledChannels.Count == 1,
-            "policy reflects explicitly approved direct donation channel");
+        var customPolicy = new SponsorshipPolicy(policy.Disclosure, [approvedGitHub, approvedDirect]);
+        Check(customPolicy.HasEnabledDirectDonation && customPolicy.EnabledChannels.Count == 2,
+            "policy reflects explicitly approved GitHub Sponsors and direct donation channels");
 
         var disabledWithValidUrl = SponsorshipChannel.Create(
             SponsorshipChannelKind.DirectDonation,

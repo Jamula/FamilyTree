@@ -158,13 +158,35 @@ function isCacheableRequest(request, expectedOrigin) {
   return PUBLIC_SHELL_ASSETS.includes(parsedUrl.pathname);
 }
 
-function isCacheableResponse(response) {
+function isCacheableResponse(response, expectedOrigin, expectedPathname) {
   if (!response || response.status !== 200 || response.ok !== true) {
+    return false;
+  }
+  if (response.redirected === true) {
     return false;
   }
   if (response.type !== 'basic') {
     return false;
   }
+  if (response.url) {
+    let responseUrl;
+    try {
+      responseUrl = new URL(response.url, expectedOrigin);
+    } catch {
+      return false;
+    }
+    if (
+      (expectedOrigin && responseUrl.origin !== expectedOrigin) ||
+      (expectedPathname && responseUrl.pathname !== expectedPathname) ||
+      responseUrl.search !== ''
+    ) {
+      return false;
+    }
+  }
+  // Note: Per the Fetch Standard, Set-Cookie is a forbidden response-header name
+  // hidden from browser Service Worker JS on `basic` responses. Checking it here
+  // is defense-in-depth for non-browser harnesses only; primary enforcement relies
+  // on `credentials: 'omit'` and a server-side cookie-free static-asset contract.
   if (
     hasHeader(response.headers, 'set-cookie') ||
     hasHeader(response.headers, 'www-authenticate')
@@ -211,9 +233,10 @@ async function precachePublicShell(cacheStorage, fetchImpl, origin) {
       method: 'GET',
       credentials: 'omit',
       cache: 'no-store',
+      redirect: 'error',
     });
     const response = await fetchImpl(assetRequest);
-    if (isCacheableResponse(response)) {
+    if (isCacheableResponse(response, origin, assetPath)) {
       await cache.put(assetPath, response.clone());
     }
   }
@@ -224,7 +247,7 @@ async function handlePublicShellFetch(request, cacheStorage, fetchImpl, origin) 
   const cache = await cacheStorage.open(SHELL_CACHE_NAME);
   const cached = await cache.match(parsedUrl.pathname);
   if (cached) {
-    if (isCacheableResponse(cached)) {
+    if (isCacheableResponse(cached, origin, parsedUrl.pathname)) {
       return cached;
     }
     await cache.delete(parsedUrl.pathname);
@@ -233,9 +256,10 @@ async function handlePublicShellFetch(request, cacheStorage, fetchImpl, origin) 
   const networkRequest = new Request(parsedUrl.toString(), {
     method: 'GET',
     credentials: 'omit',
+    redirect: 'error',
   });
   const response = await fetchImpl(networkRequest);
-  if (isCacheableResponse(response)) {
+  if (isCacheableResponse(response, origin, parsedUrl.pathname)) {
     await cache.put(parsedUrl.pathname, response.clone());
   }
   return response;

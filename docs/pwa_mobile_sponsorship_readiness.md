@@ -21,7 +21,7 @@ and explicit owner approval.
 | Landing-page manifest & mobile metadata | Linked declaratively in [`App.razor`](../src/FamilyTree.Web/Components/App.razor) (`manifest`, `theme-color`, `apple-mobile-web-app-*`, accessible `viewport`, `apple-touch-icon`) | Verify live HTTPS origin delivery after static-file serving is enabled |
 | Audited zero-private-cache service worker | Implemented in [`sw.js`](../src/FamilyTree.Web/wwwroot/sw.js) with static allowlist and invariant tests | Live browser registration remains off until M02 MVP acceptance and owner approval |
 | Mobile touch (>=44px) & WCAG 2.1 AA landing markup | Verified via automated markup and HTTP assertions in [`PwaSponsorshipAssertions.cs`](../tests/FamilyTree.Tests/PwaSponsorshipAssertions.cs) and [`PwaManifestAssertions.cs`](../tests/FamilyTree.Tests/PwaManifestAssertions.cs) | Manual assistive-technology and multi-viewport browser audit once authenticated tree UI lands |
-| Non-gating optional sponsorship boundary | Enforced in [`SponsorshipBoundary.cs`](../src/FamilyTree.Web/SponsorshipBoundary.cs) and rendered in [`App.razor`](../src/FamilyTree.Web/Components/App.razor) | Direct donation channel remains disabled (`RequiresOwnerApproval = true`) until owner approves hosted provider, fees, and legal/tax review |
+| Non-gating optional sponsorship boundary | Enforced in [`SponsorshipBoundary.cs`](../src/FamilyTree.Web/SponsorshipBoundary.cs) and rendered in [`App.razor`](../src/FamilyTree.Web/Components/App.razor) (all channels disabled by default) | Both GitHub Sponsors in-product links and direct donations remain disabled (`RequiresOwnerApproval = true`) until M02 MVP acceptance (`#90`), M03 alignment (`#16`), and explicit owner approval |
 
 ## Zero-private-cache threat model
 
@@ -35,8 +35,9 @@ if any private response is persisted on-device.
 | Threat scenario | Attack or failure vector | Control enforced in `sw.js` | Residual risk / manual gate |
 |---|---|---|---|
 | Shared-device data leak after sign-out | Private HTML, `/api/*`, or `/private*` JSON stays in Cache Storage after a user leaves a shared device | Strict static allowlist (`['/manifest.webmanifest', '/icons/familytree.svg']`) only; dynamic HTML (`/`), `/api/*`, `/auth/*`, `/private*`, and `/demo/workbench` are network-only and never cached | Browser HTTP disk cache must also honor `Cache-Control: no-store` from private endpoints (already verified in `smoke-http.sh` and private route tests) |
+| Redirected asset cache poisoning | A followed same-origin redirect on an allowlisted shell path returns a `200` `basic` response from an API or query-bearing URL | `precachePublicShell()` and `handlePublicShellFetch()` set `redirect: 'error'`, and `isCacheableResponse()` rejects `response.redirected === true` or any `response.url` whose origin/pathname differs or contains a query string | Verify web server static-asset routes return direct `200` responses without redirect chains |
 | Stale access after membership revocation or family switch | Revoked member or switched family views previously cached records offline | `purgeAllCaches()` clears every cache entry on `FAMILYTREE_PURGE_CACHES`, `FAMILYTREE_SIGN_OUT`, `FAMILYTREE_REVOKE_SESSION`, `FAMILYTREE_SWITCH_FAMILY` same-origin messages and on sign-out fetch paths (`/auth/logout`, `/auth/signout`, `/private/signout`, `/signout`, `/logout`) | Client sign-out handler must post `FAMILYTREE_SIGN_OUT` once live SW registration is enabled |
-| Authenticated response poisoning | Response carrying `Set-Cookie`, `WWW-Authenticate`, `Cache-Control: private` / `no-store` / `no-cache` / `must-revalidate`, `Pragma: no-cache`, or `Vary: Cookie` / `Authorization` / `*` gets cached | `isCacheableResponse()` rejects any non-`200`, non-`basic` (opaque/CORS/redirect), sensitive-header, forbidden cache-directive, or non-allowlisted MIME response before `cache.put()` | Verify reverse proxies do not strip `Cache-Control: no-store` on private endpoints |
+| Authenticated or cookie-bearing response poisoning | Response carrying `WWW-Authenticate`, `Cache-Control: private` / `no-store` / `no-cache` / `must-revalidate`, `Pragma: no-cache`, `Vary: Cookie` / `Authorization` / `*`, or `Set-Cookie` gets cached | `isCacheableResponse()` rejects non-`200`, redirected, non-`basic` (opaque/CORS/redirect), forbidden cache-directive, `WWW-Authenticate`, sensitive `Vary`, or non-allowlisted MIME responses before `cache.put()`; shell fetches force `credentials: 'omit'` | **Fetch Standard browser limitation:** browser `basic` responses strip `Set-Cookie` from Service Worker JS (`headers.has('set-cookie')` is always `false` in browsers). Therefore, primary protection is enforcing a cookie-free, non-personal static-asset HTTP contract server-side (verified in `PwaManifestAssertions.cs`) plus `credentials: 'omit'`, and ensuring reverse proxies never attach `Set-Cookie` or strip `Cache-Control: no-store` |
 | Credentialed or tokenized URL caching | Requests carrying `Cookie`, `Authorization`, `Proxy-Authorization`, `X-CSRF-TOKEN`, `credentials: 'include'`, or query strings (`?token=...`, `?q=...`) enter Cache Storage | `isCacheableRequest()` rejects non-`GET`, cross-origin, query-bearing, credentialed, or sensitive-header requests; shell fetches force `credentials: 'omit'` | Do not put secrets or personal identifiers in static asset paths |
 | Offline mutation replay after revocation | Queued `POST`/`PUT`/`DELETE` mutations replay when connectivity returns after membership is revoked | Non-`GET` requests bypass the cache entirely; `sw.js` contains zero `BackgroundSync`, `PeriodicSync`, `IndexedDB`, `localStorage`, or `sessionStorage` usage | Maintain prohibition in security reviews for any future offline proposal |
 | Version drift / stale shell | Old cache buckets remain after app upgrades | `activate` event calls `purgeStaleCaches()` deleting every cache other than `familytree-public-shell-v0.1.0` | Bump cache key suffix whenever static shell assets change |
@@ -128,11 +129,17 @@ architecturally isolated from family privacy and authorization.
 
 ### Channel policy, disclosures, and hosted billing rules
 
-1. **GitHub Sponsors (configured in [`.github/FUNDING.yml`](../.github/FUNDING.yml)):**
-   External link (`https://github.com/sponsors/cyrusjamula`) with
-   `rel="noopener noreferrer"`. Validated by `SponsorshipChannel.Create` to
-   require HTTPS on `github.com/sponsors/*`, no embedded credentials, and no
-   family/identity/credential query or fragment parameters.
+1. **GitHub Sponsors (disabled in-product by default; metadata in [`.github/FUNDING.yml`](../.github/FUNDING.yml)):**
+   `SponsorshipBoundary.DefaultPolicy` keeps in-product GitHub Sponsors links
+   disabled (`Enabled = false`, `RequiresOwnerApproval = true`) until M02
+   acceptance (`#90`), M03 alignment (`#16`), and explicit owner approval;
+   repository funding metadata alone does not activate in-product links. Its
+   configured target (`https://github.com/sponsors/cyrusjamula`) is validated
+   by `SponsorshipChannel.Create` to require HTTPS on `github.com/sponsors/*`
+   (default port, non-empty account), no embedded credentials, and no
+   family/identity/credential query or fragment parameters. When explicitly
+   approved and enabled, `App.razor` renders the external link with
+   `rel="noopener noreferrer"`.
 2. **Direct donations (disabled by default):**
    `SponsorshipBoundary.DefaultPolicy` keeps `DirectDonation` disabled
    (`Enabled = false`, `RequiresOwnerApproval = true`, `HostedUrl = null`).

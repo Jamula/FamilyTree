@@ -1,6 +1,6 @@
 @inject FamilyTree.Web.PrivateTreeModeOptions PrivateTreeMode
 @{
-  var sponsorship = FamilyTree.Web.SponsorshipBoundary.DefaultPolicy;
+  var sponsorship = Policy ?? FamilyTree.Web.SponsorshipBoundary.DefaultPolicy;
 }
 <!DOCTYPE html>
 <html lang="en">
@@ -100,6 +100,7 @@
     </nav>
     <section class="sponsorship-boundary" aria-labelledby="sponsorship-heading">
       <h2 id="sponsorship-heading">Optional open-source support</h2>
+      <p><strong>Recipient:</strong> @sponsorship.Disclosure.Recipient</p>
       <p>@sponsorship.Disclosure.Purpose</p>
       <p><strong>Privacy guarantee:</strong> @sponsorship.Disclosure.NonGatingGuarantee</p>
       <p>@sponsorship.Disclosure.ReceiptPolicy</p>
@@ -124,3 +125,7 @@
   </main>
 </body>
 </html>
+@code {
+  [Microsoft.AspNetCore.Components.Parameter]
+  public FamilyTree.Web.SponsorshipPolicy? Policy { get; set; }
+}

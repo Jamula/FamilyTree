@@ -86,6 +86,8 @@ internal static class PwaManifestAssertions
         {
             Check(manifestResponse.StatusCode == HttpStatusCode.OK,
                 "manifest.webmanifest served with HTTP 200");
+            Check(!manifestResponse.Headers.Contains("Set-Cookie"),
+                "manifest.webmanifest static shell response is strictly cookie-free");
             Check(string.Equals(manifestResponse.Content.Headers.ContentType?.MediaType,
                 "application/manifest+json", StringComparison.OrdinalIgnoreCase),
                 "manifest.webmanifest served with application/manifest+json media type");
@@ -97,6 +99,8 @@ internal static class PwaManifestAssertions
         using (var iconResponse = await publicClient.GetAsync("/icons/familytree.svg"))
         {
             Check(iconResponse.StatusCode == HttpStatusCode.OK, "SVG icon served with HTTP 200");
+            Check(!iconResponse.Headers.Contains("Set-Cookie"),
+                "SVG icon static shell response is strictly cookie-free");
             Check(string.Equals(iconResponse.Content.Headers.ContentType?.MediaType,
                 "image/svg+xml", StringComparison.OrdinalIgnoreCase),
                 "SVG icon served with image/svg+xml media type");
@@ -108,14 +112,17 @@ internal static class PwaManifestAssertions
         using (var swResponse = await publicClient.GetAsync("/sw.js"))
         {
             Check(swResponse.StatusCode == HttpStatusCode.OK, "sw.js served with HTTP 200");
+            Check(!swResponse.Headers.Contains("Set-Cookie"),
+                "sw.js static shell response is strictly cookie-free");
             var swMediaType = swResponse.Content.Headers.ContentType?.MediaType ?? "";
             Check(swMediaType is "text/javascript" or "application/javascript",
                 "sw.js served with JavaScript media type");
             var swBody = await swResponse.Content.ReadAsStringAsync();
             Check(swBody.Contains("familytree-public-shell-v0.1.0", StringComparison.Ordinal)
                 && swBody.Contains("isCacheableRequest", StringComparison.Ordinal)
+                && swBody.Contains("response.redirected === true", StringComparison.Ordinal)
                 && swBody.Contains("purgeAllCaches", StringComparison.Ordinal),
-                "sw.js HTTP payload includes versioned zero-private-cache shell rules");
+                "sw.js HTTP payload includes versioned zero-private-cache and redirect-rejection shell rules");
         }
 
         using (var landingResponse = await publicClient.GetAsync("/"))
@@ -144,11 +151,12 @@ internal static class PwaManifestAssertions
                 && html.Contains(":focus-visible", StringComparison.Ordinal),
                 "landing page renders WCAG 2.1 AA skip link, landmarks, >=44px touch targets, focus ring, and reduced motion");
             Check(html.Contains("Optional open-source support", StringComparison.Ordinal)
-                && html.Contains("https://github.com/sponsors/cyrusjamula", StringComparison.Ordinal)
-                && html.Contains("rel=\"noopener noreferrer\"", StringComparison.Ordinal)
+                && html.Contains("<strong>Recipient:</strong> FamilyTree open-source maintainers (Jamula)", StringComparison.Ordinal)
                 && html.Contains("never grant, expand, or unlock private family records", StringComparison.Ordinal)
                 && html.Contains("disabled; requires explicit owner approval", StringComparison.Ordinal),
-                "landing page renders transparent non-gating sponsorship disclosures and disabled direct donation boundary");
+                "landing page renders recipient disclosure, non-gating guarantee, and disabled approval-gated channels by default");
+            Check(!html.Contains("href=\"https://github.com/sponsors/", StringComparison.Ordinal),
+                "default landing page does not activate live sponsorship links prior to explicit owner approval");
             Check(!html.Contains("href=\"/private\"", StringComparison.Ordinal),
                 "default-off private mode omits /private link on landing page");
             Check(!html.Contains("<form", StringComparison.OrdinalIgnoreCase)
@@ -156,18 +164,42 @@ internal static class PwaManifestAssertions
                 "landing page embeds no payment form or inline service-worker registration script");
         }
 
-        await using var privateModeApp = await StartLandingAppAsync(webWwwroot, privateTreeModeEnabled: true);
-        using var privateClient = privateModeApp.GetTestClient();
-        using (var privateLanding = await privateClient.GetAsync("/"))
+        var approvedPolicy = new SponsorshipPolicy(
+            SponsorshipBoundary.DefaultPolicy.Disclosure,
+            [
+                SponsorshipChannel.Create(
+                    SponsorshipChannelKind.GitHubSponsors,
+                    "GitHub Sponsors",
+                    new Uri("https://github.com/sponsors/cyrusjamula"),
+                    enabled: true,
+                    requiresOwnerApproval: false,
+                    "GitHub (hosted platform receipt)",
+                    "Owner-approved external sponsorship channel"),
+                SponsorshipBoundary.DefaultPolicy.Channels.Single(c => c.Kind == SponsorshipChannelKind.DirectDonation)
+            ]);
+
+        await using var approvedPrivateModeApp = await StartLandingAppAsync(
+            webWwwroot,
+            privateTreeModeEnabled: true,
+            sponsorshipPolicy: approvedPolicy);
+        using var approvedPrivateClient = approvedPrivateModeApp.GetTestClient();
+        using (var privateLanding = await approvedPrivateClient.GetAsync("/"))
         {
             Check(privateLanding.StatusCode == HttpStatusCode.OK, "private-mode landing page renders HTTP 200");
             var html = await privateLanding.Content.ReadAsStringAsync();
             Check(html.Contains("href=\"/private\">Sign in to your private family space</a>", StringComparison.Ordinal),
                 "opt-in private mode renders accessible /private link");
+            Check(html.Contains("<strong>Recipient:</strong> FamilyTree open-source maintainers (Jamula)", StringComparison.Ordinal)
+                && html.Contains("href=\"https://github.com/sponsors/cyrusjamula\" rel=\"noopener noreferrer\"", StringComparison.Ordinal)
+                && html.Contains("disabled; requires explicit owner approval", StringComparison.Ordinal),
+                "explicitly approved sponsorship policy renders recipient disclosure and external rel=noopener noreferrer link while keeping direct donations disabled");
         }
     }
 
-    private static async Task<WebApplication> StartLandingAppAsync(string webWwwroot, bool privateTreeModeEnabled)
+    private static async Task<WebApplication> StartLandingAppAsync(
+        string webWwwroot,
+        bool privateTreeModeEnabled,
+        SponsorshipPolicy? sponsorshipPolicy = null)
     {
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions
         {
@@ -187,7 +219,9 @@ internal static class PwaManifestAssertions
             FileProvider = new PhysicalFileProvider(webWwwroot),
             ContentTypeProvider = contentTypes
         });
-        app.MapGet("/", () => new RazorComponentResult<App>());
+        app.MapGet("/", () => sponsorshipPolicy is null
+            ? new RazorComponentResult<App>()
+            : new RazorComponentResult<App>(new { Policy = sponsorshipPolicy }));
         await app.StartAsync();
         return app;
     }
