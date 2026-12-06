@@ -170,7 +170,7 @@ internal static class PrivateApiComposition
     internal static string ResolvePrivateChildPath(string parent, string child)
     {
         if (string.IsNullOrWhiteSpace(parent) || !Path.IsPathFullyQualified(parent) ||
-            string.IsNullOrWhiteSpace(child) || Path.IsPathFullyQualified(child))
+            string.IsNullOrWhiteSpace(child) || Path.IsPathRooted(child))
             throw new ArgumentException("A private child path is required.");
 
         var normalizedParent = Path.GetFullPath(parent);
