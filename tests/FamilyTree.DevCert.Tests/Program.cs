@@ -319,11 +319,8 @@ sealed class FakeCertificateBackend : ICertificateBackend
     public X509Certificate2Collection GetCertificates()
     {
         var collection = new X509Certificate2Collection();
-        foreach (var cert in Stored)
-        {
-            var pfx = cert.Export(X509ContentType.Pfx);
+        foreach (var pfx in Stored.Select(cert => cert.Export(X509ContentType.Pfx)))
             collection.Add(X509CertificateLoader.LoadPkcs12(pfx, null, X509KeyStorageFlags.Exportable));
-        }
         return collection;
     }
 

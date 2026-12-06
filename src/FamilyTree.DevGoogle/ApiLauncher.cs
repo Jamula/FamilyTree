@@ -20,8 +20,8 @@ internal static class ApiLauncher
                 segment is "." or ".." ||
                 Path.IsPathRooted(segment) ||
                 Path.IsPathFullyQualified(segment) ||
-                segment.Contains(Path.DirectorySeparatorChar) ||
-                segment.Contains(Path.AltDirectorySeparatorChar))
+                segment.Contains('/') ||
+                segment.Contains('\\'))
                 throw new InvalidOperationException();
 
             path = Path.Join(path, segment);
