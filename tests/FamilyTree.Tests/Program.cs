@@ -49,6 +49,8 @@ await PrivateTreeApiClientAssertions.RunAsync();
 await SqliteRelationshipConcurrencyAssertions.RunAsync();
 await SqliteSchemaMigrationConcurrencyAssertions.RunAsync();
 await SqliteInvitationRaceAssertions.RunAsync();
+await SqliteScopedPersonRaceAssertions.RunAsync();
+SqliteScopedRelationshipAssertions.Run();
 await VerifiedFamilyMembershipAssertions.RunAsync();
 await ProfileClaimPersistenceAssertions.RunAsync();
 await RecoverySuiteAssertions.RunAsync();
