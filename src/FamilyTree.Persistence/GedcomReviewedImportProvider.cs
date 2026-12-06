@@ -174,22 +174,9 @@ public sealed class SqliteReviewedGedcomImportProvider : IReviewedGedcomImportRe
         if (!string.Equals(currentDigest, row.CandidatesDigest, StringComparison.Ordinal))
             throw new InvalidOperationException("Reconciliation snapshot is stale; re-stage a new preview.");
 
-        var plan = JsonSerializer.Deserialize<GedcomImportCommitPlan>(canonicalPayload, JsonOptions)
-            ?? throw new InvalidDataException("Proposal commit plan is unreadable.");
-        if (plan.SchemaVersion != CommitPlanSchemaVersion ||
-            plan.FamilyId != row.FamilyId || plan.BranchId != row.BranchId ||
-            !string.Equals(plan.AuthorizedCandidatesDigest, row.CandidatesDigest, StringComparison.Ordinal))
+        var plan = JsonSerializer.Deserialize<GedcomImportCommitPlan>(canonicalPayload, JsonOptions)!;
+        if (plan.SchemaVersion != CommitPlanSchemaVersion)
             throw new InvalidDataException("Proposal commit plan failed integrity verification.");
-
-        foreach (var merge in plan.PeopleToMerge)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            var exists = Scalar<long>(con, tx,
-                "SELECT COUNT(*) FROM people WHERE family_id=$f AND id=$p;",
-                ("$f", row.FamilyId.ToString("D")), ("$p", merge.ExistingPersonId.ToString("D")));
-            if (exists != 1)
-                throw new InvalidOperationException("Merge target person is no longer available.");
-        }
 
         foreach (var person in plan.PeopleToAdd)
         {

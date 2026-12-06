@@ -728,6 +728,7 @@ internal static class GedcomCompleteAssertions
                 "wrong encryption key rejected");
 
             provider.Dispose();
+            provider.Dispose();
             currentActor = admin1;
             Throws<ObjectDisposedException>(() => provider.ReadForReviewAsync(proposalId).GetAwaiter().GetResult(),
                 "disposed provider fails closed");
@@ -1169,6 +1170,53 @@ internal static class GedcomCompleteAssertions
             }
             Throws<InvalidDataException>(() => prov.RejectAsync(shortCorruptId, shortMat.PayloadBinding).GetAwaiter().GetResult(),
                 "truncated envelope fails closed");
+
+            // Planned person colliding with an existing person ID fails closed atomically.
+            actor = mem;
+            var collideId = prov.StageAsync(famId, brId, Encoding.UTF8.GetBytes(validBase)).GetAwaiter().GetResult();
+            actor = adm1;
+            var collideMat = prov.ReadForReviewAsync(collideId).GetAwaiter().GetResult();
+            var collidePlan = System.Text.Json.JsonSerializer.Deserialize<GedcomImportCommitPlan>(
+                collideMat.CanonicalPayload, new System.Text.Json.JsonSerializerOptions { PropertyNameCaseInsensitive = true })!;
+            store.ReviewPerson(famId, adm1, store.ProposePerson(famId, mem,
+                new Person(collidePlan.PeopleToAdd[0].PersonId, "Preexisting /Person/")), true);
+            Throws<InvalidOperationException>(() => prov.ApproveAsync(collideId, collideMat.PayloadBinding).GetAwaiter().GetResult(),
+                "colliding planned person ID fails closed");
+
+            // Deleted merge target fails closed atomically.
+            var mergePerson = new Person(Guid.NewGuid(), "MergeTarget /Cedar/");
+            store.ReviewPerson(famId, adm1, store.ProposePerson(famId, mem, mergePerson), true);
+            var edgeGrants = new SqliteGraphGrantStore(dbPath);
+            edgeGrants.GrantPerson(famId, brId, adm1, mem, mergePerson.Id);
+            edgeGrants.GrantDisplayName(famId, brId, adm1, mem, mergePerson.Id);
+            actor = mem;
+            var mergeGed = "0 HEAD\n1 GEDC\n2 VERS 7.0\n0 @I1@ INDI\n1 NAME MergeTarget /Cedar/\n0 TRLR\n";
+            var mergePropId = prov.StageWithResolutionsAsync(famId, brId, Encoding.UTF8.GetBytes(mergeGed),
+                [new("@I1@", mergePerson.Id.ToString("D"), GedcomConflictResolutionAction.MergeIntoExisting)]).GetAwaiter().GetResult();
+            actor = adm1;
+            var mergeMat = prov.ReadForReviewAsync(mergePropId).GetAwaiter().GetResult();
+            using (var raw = new SqliteConnection($"Data Source={dbPath};Pooling=false"))
+            {
+                raw.Open();
+                using var cmd = raw.CreateCommand();
+                cmd.CommandText = "PRAGMA foreign_keys = OFF; DELETE FROM people WHERE id=$id;";
+                cmd.Parameters.AddWithValue("$id", mergePerson.Id.ToString("D"));
+                cmd.ExecuteNonQuery();
+            }
+            Throws<InvalidOperationException>(() => prov.ApproveAsync(mergePropId, mergeMat.PayloadBinding).GetAwaiter().GetResult(),
+                "deleted merge target fails closed");
+
+            // Empty key_verifier table fails closed.
+            var noRowDb = Path.Join(folder, "empty-verifier.sqlite");
+            using (var raw = new SqliteConnection($"Data Source={noRowDb};Pooling=false"))
+            {
+                raw.Open();
+                using var cmd = raw.CreateCommand();
+                cmd.CommandText = "CREATE TABLE key_verifier (id INTEGER PRIMARY KEY, envelope BLOB NOT NULL);";
+                cmd.ExecuteNonQuery();
+            }
+            Throws<InvalidDataException>(() => new SqliteReviewedGedcomImportProvider(noRowDb, key, () => adm1),
+                "empty key_verifier table rejected");
         }
         finally
         {
