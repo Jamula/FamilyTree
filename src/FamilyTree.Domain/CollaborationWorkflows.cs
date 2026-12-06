@@ -779,8 +779,8 @@ public static class FeedbackPiiSanitizer
         RegexOptions.Compiled, RegexTimeout);
 
     private static readonly Regex FamilyPhrasePattern = new(
-        @"\b[A-Z][a-z]{2,}\s+(?:family|branch|household|clan)\b",
-        RegexOptions.Compiled, RegexTimeout);
+        @"\b(?!(?:the|this|that|our|your|his|her|its|one|any|each|every|same|other|main|local|private|public|sample|test)\b)[A-Za-z]{3,}\s+(?:family|branch|household|clan)\b",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase, RegexTimeout);
 
     private static readonly Regex PhonePattern = new(
         @"(?<!\w)(?:\+?\d{1,3}[\s.\-]?)?(?:\(\d{2,4}\)|\d{2,4})[\s.\-]?\d{3,4}[\s.\-]?\d{3,4}(?!\w)|\b\d{3}[\s.\-]\d{4}\b",

@@ -607,7 +607,12 @@ internal static class CollaborationWorkflowAssertions
         Check(FeedbackPiiSanitizer.ContainsSensitiveLeak("lives at 42 Example Lane"), "address leak detected");
         Check(FeedbackPiiSanitizer.ContainsSensitiveLeak("zip 98101"), "zip leak detected");
         Check(FeedbackPiiSanitizer.ContainsSensitiveLeak("DOB 12 May 1984"), "day-first date leak detected");
-        Check(FeedbackPiiSanitizer.ContainsSensitiveLeak("Alderwick family notes"), "family phrase leak detected");
+        Check(FeedbackPiiSanitizer.ContainsSensitiveLeak("Alderwick family notes"), "title-case family phrase leak detected");
+        Check(FeedbackPiiSanitizer.ContainsSensitiveLeak("Zoom clips in the alderwick family tree"), "lowercase family phrase leak detected");
+        Check(FeedbackPiiSanitizer.ContainsSensitiveLeak("Zoom clips in ALDERWICK FAMILY view"), "uppercase family phrase leak detected");
+        Check(!FeedbackPiiSanitizer.StripSensitiveData("Zoom clips in the alderwick family tree and ALDERWICK FAMILY view", ["Oakridge"]).RedactedText
+            .Contains("alderwick", StringComparison.OrdinalIgnoreCase),
+            "lowercase and uppercase family phrases are scrubbed");
         Check(FeedbackPiiSanitizer.ContainsSensitiveLeak("id " + leakedId.ToString("D"), null, [Guid.Empty, leakedId]), "guid leak detected");
         Check(FeedbackPiiSanitizer.ContainsSensitiveLeak("id " + dottedGuid, null, [leakedId]), "separator-obfuscated guid leak detected");
         Check(FeedbackPiiSanitizer.ContainsSensitiveLeak("token Oakridge", ["Oakridge"]), "term leak detected");
