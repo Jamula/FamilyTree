@@ -321,10 +321,17 @@ public sealed class AiCopilotService
                 return new(AiCopilotOutcomeStatus.RejectedProviderOutput,
                     Array.Empty<StagedAiModerationProposal>());
 
-            // 7. Re-verify every candidate output & citation through AiProposalGate.
+            // 7. Re-read trusted branch grants after inference and revalidate the entire
+            // snapshot before staging any candidate, catching mid-inference revocation.
+            var postInferenceGrants = trustedBranchGrants.ToArray();
+            var postInferenceAuth = new BranchScopedAuthorization(
+                request.ViewerPrincipalId, request.FamilyId, request.BranchId, postInferenceGrants);
+            if (!await IsSnapshotStillAuthorizedAsync(
+                    snapshot, postInferenceAuth, trustedFieldPolicy, cancellationToken))
+                return new(AiCopilotOutcomeStatus.DeniedByAuthorization,
+                    Array.Empty<StagedAiModerationProposal>());
+
             // Fail closed on the entire response if any candidate is hostile or invalid.
-            var branchAuth = new BranchScopedAuthorization(
-                request.ViewerPrincipalId, request.FamilyId, request.BranchId, branchGrantsArray);
             var staged = new List<StagedAiModerationProposal>(response.Suggestions.Count);
             foreach (var candidate in response.Suggestions)
             {
@@ -337,7 +344,7 @@ public sealed class AiCopilotService
                     snapshot,
                     _provider.Capabilities.ProviderId,
                     _provider.Capabilities.Locality,
-                    branchAuth,
+                    postInferenceAuth,
                     aiEnabled: true,
                     cancellationToken);
 
@@ -357,6 +364,27 @@ public sealed class AiCopilotService
         }
     }
 
+    private static async Task<bool> IsSnapshotStillAuthorizedAsync(
+        AiAuthorizedRetrievalSnapshot snapshot,
+        IFamilyAuthorization authorization,
+        FieldPrivacyPolicy fieldPolicy,
+        CancellationToken cancellationToken)
+    {
+        foreach (var record in snapshot.Records)
+        {
+            if (!await authorization.CanSeePersonAsync(snapshot.ViewerPrincipalId, record.PersonId, cancellationToken) ||
+                !fieldPolicy.CanRead(snapshot.ViewerPrincipalId, record.PersonId, ProfileField.DisplayName))
+                return false;
+        }
+        foreach (var link in snapshot.Links)
+        {
+            var rel = new Relationship(link.RelationshipId, link.FromPersonId, link.ToPersonId, link.Kind);
+            if (!await authorization.CanSeeRelationshipAsync(snapshot.ViewerPrincipalId, rel, cancellationToken))
+                return false;
+        }
+        return true;
+    }
+
     private static int EstimatePromptSize(AiStructuredPrompt prompt)
     {
         var total = prompt.SystemBoundary.Length + prompt.UserIntent.Length;
@@ -368,7 +396,7 @@ public sealed class AiCopilotService
         }
         foreach (var link in prompt.AuthorizedLinks)
         {
-            total += link.CitationId.Length + (link.SourceCitation?.Length ?? 0) + 32;
+            total += link.CitationId.Length + 32;
         }
         return total;
     }

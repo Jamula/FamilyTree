@@ -309,13 +309,13 @@ internal static class AiCopilotAssertions
         Check(bobRec.AuthorizedFields.Count == 0,
             "unauthorized BirthDate/LifeEvent must never leak into AI context");
 
-        // Relationship provenance dates must be redacted because Bob lacks LifeEvent grant,
-        // while provenance source citation is preserved deterministically.
+        // Relationship provenance dates AND free-text provenance strings must be redacted
+        // so unredacted free-text citations (e.g. birth certificate dates) cannot leak hidden fields.
         var parentLinkCtx = snapshot.Links.Single(l => l.RelationshipId == f.AliceBobParentLink.Id);
         Check(parentLinkCtx.StartDate is null && parentLinkCtx.EndDate is null &&
-              parentLinkCtx.SourceCitation == "Synthetic town register 1980" &&
+              parentLinkCtx.SourceCitation is null &&
               parentLinkCtx.Category == AssociationCategory.Genealogical,
-              "link provenance dates require LifeEvent permission on both endpoints");
+              "link provenance dates and free-text provenance strings must not leak hidden fields");
 
         // Social link without explicit provenance infers Social category and has null SourceCitation.
         var mentorLinkCtx = snapshot.Links.Single(l => l.RelationshipId == f.AliceBobMentorLink.Id);
@@ -323,14 +323,16 @@ internal static class AiCopilotAssertions
               mentorLinkCtx.SourceCitation is null,
               "unprovenanced social link keeps Social category");
 
-        // Deterministic citation IDs exist for every node and edge.
+        // Deterministic citation IDs exist for every node and edge, without free-text provenance leakage.
         var aliceCite = AiCopilotRetrieval.FormatPersonCitationId(f.Alice.Id);
         var relCite = AiCopilotRetrieval.FormatRelationshipCitationId(f.AliceBobParentLink.Id);
         Check(snapshot.CitationsById.TryGetValue(aliceCite, out var aliceCitation) &&
               snapshot.CitationsById.TryGetValue(relCite, out var relCitation) &&
               aliceCitation.TargetId == f.Alice.Id &&
-              relCitation.TargetId == f.AliceBobParentLink.Id,
-              "deterministic provenance citations attached");
+              relCitation.TargetId == f.AliceBobParentLink.Id &&
+              !relCitation.SourceSummary.Contains("1980", StringComparison.Ordinal) &&
+              !relCitation.SourceSummary.Contains("register", StringComparison.OrdinalIgnoreCase),
+              "deterministic provenance citations attached without exposing free-text provenance");
 
         // When both endpoints have LifeEvent grant, link provenance dates ARE included.
         var fullEventPolicy = new FieldPrivacyPolicy(f.FamilyA, new[]
@@ -656,6 +658,32 @@ internal static class AiCopilotAssertions
             f.Profiles, f.Relationships, f.Provenances, f.BranchGrants, f.FieldPolicy);
         Check(mutateRes.Status == AiCopilotOutcomeStatus.RejectedProviderOutput && mutateRes.Proposals.Count == 0,
             "provider cannot inject a minor into validation snapshot");
+
+        // Mid-inference revocation: replacing Active branch grant with Paused while the provider
+        // is running must fail closed on post-inference revalidation (person or relationship revoked).
+        var livePersonGrants = new List<BranchVisibilityGrant>(f.BranchGrants);
+        var revokingPersonProvider = new DelegateLocalProvider(_ =>
+        {
+            livePersonGrants[0] = livePersonGrants[0] with { State = MembershipState.Paused };
+            return Task.FromResult(f.BuildValidBiographyResponse("local-delegate", AiProviderLocality.Local));
+        });
+        var revokedPersonRes = await new AiCopilotService(revokingPersonProvider, f.LocalPolicy).SuggestAsync(
+            f.BiographyRequest, f.Profiles, f.Relationships, f.Provenances, livePersonGrants, f.FieldPolicy);
+        Check(revokedPersonRes.Status == AiCopilotOutcomeStatus.DeniedByAuthorization &&
+              revokedPersonRes.Proposals.Count == 0,
+              "mid-inference membership pause must deny proposals on post-inference revalidation");
+
+        var liveLinkGrants = new List<BranchVisibilityGrant>(f.BranchGrants);
+        var revokingLinkProvider = new DelegateLocalProvider(_ =>
+        {
+            liveLinkGrants[0] = liveLinkGrants[0] with { VisibleRelationships = new HashSet<Guid>() };
+            return Task.FromResult(f.BuildValidBiographyResponse("local-delegate", AiProviderLocality.Local));
+        });
+        var revokedLinkRes = await new AiCopilotService(revokingLinkProvider, f.LocalPolicy).SuggestAsync(
+            f.BiographyRequest, f.Profiles, f.Relationships, f.Provenances, liveLinkGrants, f.FieldPolicy);
+        Check(revokedLinkRes.Status == AiCopilotOutcomeStatus.DeniedByAuthorization &&
+              revokedLinkRes.Proposals.Count == 0,
+              "mid-inference relationship grant revocation must deny proposals even if only person is cited");
 
         // Duplicate citation IDs in a valid suggestion are safely deduplicated.
         var dupCiteProvider = new DelegateLocalProvider(_ => Task.FromResult(

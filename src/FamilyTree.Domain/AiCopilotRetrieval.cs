@@ -182,12 +182,12 @@ public static class AiCopilotRetrieval
             var canReadLinkDates =
                 trustedFieldPolicy.CanRead(viewerPrincipalId, edge.FromPersonId, ProfileField.LifeEvent) &&
                 trustedFieldPolicy.CanRead(viewerPrincipalId, edge.ToPersonId, ProfileField.LifeEvent);
-            var safeSource = prov is not null
-                ? AiPromptSecurity.SanitizeUntrustedData(prov.Citation, MaxFieldValueLength)
-                : null;
             DateOnly? startDate = canReadLinkDates ? prov?.StartDate : null;
             DateOnly? endDate = canReadLinkDates ? prov?.EndDate : null;
 
+            // Omit free-text provenance strings from AI context and summaries because
+            // RelationshipProvenance.Citation is not field-scoped and could disclose
+            // hidden dates or notes; retain the opaque deterministic citation ID only.
             links.Add(new AiContextLink(
                 edge.RelationshipId,
                 edge.FromPersonId,
@@ -195,20 +195,17 @@ public static class AiCopilotRetrieval
                 edge.Kind,
                 citationId,
                 category,
-                safeSource,
+                SourceCitation: null,
                 startDate,
                 endDate));
 
-            var summary = safeSource is not null
-                ? $"Authorized {edge.Kind} relationship ({safeSource})"
-                : $"Authorized {edge.Kind} relationship {edge.RelationshipId:N}";
             citations[citationId] = new AiProvenanceCitation(
                 citationId,
                 AiCitationTargetKind.Relationship,
                 edge.RelationshipId,
                 familyId,
                 branchId,
-                summary);
+                $"Authorized {edge.Kind} relationship {edge.RelationshipId:N}");
         }
 
         return new AiAuthorizedRetrievalSnapshot(
