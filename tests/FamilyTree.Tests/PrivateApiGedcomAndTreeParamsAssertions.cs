@@ -444,6 +444,14 @@ internal static class PrivateApiGedcomAndTreeParamsAssertions
                             "scoped GEDCOM export produces valid GEDCOM 7 + sidecar with zero hidden data");
                     }
 
+                    // Scoped-mode family GEDCOM staging fails closed cleanly (per #141 FailClosedIfScopedFamilyMode)
+                    Check(await SendWriteStatusAsync(client, origin, HttpMethod.Post, $"{branchPath}/gedcom/authority",
+                        ownerCsrf, ownerCookie, JsonContent.Create(new { recipientPrincipalId = authorId, canSubmit = true, canReview = false }))
+                        == HttpStatusCode.NoContent, "grant GEDCOM authority on scoped family");
+                    await AssertEmptyNotFoundAsync(await SendWriteAsync(client, origin, HttpMethod.Post, $"{branchPath}/gedcom/import/proposals",
+                        authorCsrf, authorCookie, JsonContent.Create(new { gedcomText = "0 HEAD\n1 GEDC\n2 VERS 7.0\n0 @I1@ INDI\n1 NAME Fictional /Scoped/\n0 TRLR\n" })),
+                        "scoped-mode family GEDCOM staging fails closed cleanly without partial writes");
+
                     // Clean Family B for GEDCOM preview -> stage -> review -> approve & reject -> export
                     var gedcomFamilyId = Guid.NewGuid();
                     var gedcomBranchId = Guid.Parse("00000000-0000-0000-0000-000000000404");
@@ -606,6 +614,18 @@ internal static class PrivateApiGedcomAndTreeParamsAssertions
                     Check(await SendWriteStatusAsync(client, origin, HttpMethod.Post, $"{gedcomBranchPath}/people/{partnerId:D}/visibility",
                         ownerCsrf, ownerCookie, JsonContent.Create(new { recipientPrincipalId = authorId, displayName = true }))
                         == HttpStatusCode.NoContent, "grant visibility to imported partner");
+
+                    // Verify approved GEDCOM relationship flows into authorized tree endpoint too
+                    using (var gedcomTree = await SendGetAsync(client,
+                        $"{gedcomBranchPath}/tree/{existingVisible.Id:D}?above=4&below=4&spouses=true&siblings=true&social=false",
+                        authorCookie))
+                    {
+                        var tree = (await gedcomTree.Content.ReadFromJsonAsync<AuthorizedTreeProjection>())!;
+                        Check(gedcomTree.StatusCode == HttpStatusCode.OK &&
+                            tree.Nodes.Count == 2 && tree.Edges.Count == 1,
+                            "approved GEDCOM relationship appears in authorized tree when endpoints are visible");
+                    }
+
                     using (var gedcomExport = await SendGetAsync(client, $"{gedcomBranchPath}/gedcom/export", authorCookie))
                     {
                         var json = await gedcomExport.Content.ReadFromJsonAsync<JsonElement>();

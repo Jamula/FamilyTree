@@ -28,17 +28,17 @@ internal static class VerticalSliceE2ERunner
 
     internal static async Task RunAsync(string repositoryRoot)
     {
-        var apiDll = Path.Combine(repositoryRoot, "src", "FamilyTree.Api",
+        var apiDll = Path.Join(repositoryRoot, "src", "FamilyTree.Api",
             "bin", "Release", "net11.0", "FamilyTree.Api.dll");
         if (!File.Exists(apiDll))
             throw new FileNotFoundException(
                 "Build FamilyTree.Api in Release configuration before running --vertical-slice.", apiDll);
 
-        var rootDir = Path.Combine(Path.GetTempPath(), "familytree-e2e-" + Guid.NewGuid().ToString("N"));
-        var dataDir = Path.Combine(rootDir, "private-data");
-        var restoredDataDir = Path.Combine(rootDir, "restored-data");
-        var backupDir = Path.Combine(rootDir, "backups");
-        var isolatedHome = Path.Combine(rootDir, "home");
+        var rootDir = Path.Join(Path.GetTempPath(), "familytree-e2e-" + Guid.NewGuid().ToString("N"));
+        var dataDir = Path.Join(rootDir, "private-data");
+        var restoredDataDir = Path.Join(rootDir, "restored-data");
+        var backupDir = Path.Join(rootDir, "backups");
+        var isolatedHome = Path.Join(rootDir, "home");
 
         var encryptionKey = RandomNumberGenerator.GetBytes(32);
         var identityKey = RandomNumberGenerator.GetBytes(32);
@@ -51,11 +51,11 @@ internal static class VerticalSliceE2ERunner
         EnsurePrivateDirectory(backupDir);
         EnsurePrivateDirectory(isolatedHome);
 
-        var certPath = Path.Combine(dataDir, "data-protection.pfx");
-        var restoredCertPath = Path.Combine(restoredDataDir, "data-protection.pfx");
-        var dbPath = Path.Combine(dataDir, "familytree.sqlite");
-        var backupPath = Path.Combine(backupDir, "familytree.backup");
-        var restoredDbPath = Path.Combine(restoredDataDir, "familytree.sqlite");
+        var certPath = Path.Join(dataDir, "data-protection.pfx");
+        var restoredCertPath = Path.Join(restoredDataDir, "data-protection.pfx");
+        var dbPath = Path.Join(dataDir, "familytree.sqlite");
+        var backupPath = Path.Join(backupDir, "familytree.backup");
+        var restoredDbPath = Path.Join(restoredDataDir, "familytree.sqlite");
 
         try
         {
@@ -93,7 +93,7 @@ internal static class VerticalSliceE2ERunner
                 }
 
                 // Mint genuine DataProtection-encrypted cookies using the isolated synthetic keyring
-                var keyDir = Path.Combine(dataDir, "data-protection");
+                var keyDir = Path.Join(dataDir, "data-protection");
                 using var cert = X509CertificateLoader.LoadPkcs12FromFile(
                     certPath, certPassword, X509KeyStorageFlags.EphemeralKeySet);
                 ownerCookie = CreateVerifiedSessionCookie(keyDir, cert, OwnerSubject, TimeSpan.FromHours(1));
@@ -521,6 +521,19 @@ internal static class VerticalSliceE2ERunner
                     await GrantPersonVisibilityAsync(proc3.Client, proc3.Origin, gedcomBranchPath,
                         ownerCsrf, ownerCookie, pid, authorId, displayName: true);
 
+                // Verify imported GEDCOM relationships flow into the authorized tree endpoint too
+                using (var importedTree = await SendGetAsync(proc3.Client,
+                    $"{gedcomBranchPath}/tree/{existingVisibleGedcomPersonId:D}?above=4&below=4&spouses=true&siblings=true&social=true",
+                    authorCookie))
+                {
+                    var tree = await importedTree.Content.ReadFromJsonAsync<AuthorizedTreeProjection>();
+                    Require(importedTree.StatusCode == HttpStatusCode.OK &&
+                        tree!.Nodes.Count == 3 &&
+                        tree.Edges.Count == 2 &&
+                        !tree.Nodes.Any(n => n.PersonId == existingHiddenGedcomPersonId),
+                        "approved GEDCOM relationships appear in authorized tree without leaking hidden person");
+                }
+
                 // Export authorized GEDCOM 7.0 + sidecar from GEDCOM family & verify zero hidden data!
                 await VerifyAuthorizedGedcomExportAsync(proc3.Client, gedcomBranchPath, authorCookie,
                     expectedNames: ["Fictional Avery Cedar", "Fictional Morgan Cedar", "Fictional Riley Birch"],
@@ -544,7 +557,7 @@ internal static class VerticalSliceE2ERunner
             SqliteRecovery.Restore(backupPath, restoredDbPath, backupKey);
             SetPrivateFilePermissions(restoredDbPath);
             // Copy DataProtection keyring into restored directory so existing verified session cookies validate against the fresh process
-            CopyDirectory(Path.Combine(dataDir, "data-protection"), Path.Combine(restoredDataDir, "data-protection"));
+            CopyDirectory(Path.Join(dataDir, "data-protection"), Path.Join(restoredDataDir, "data-protection"));
 
             using (var proc4 = await StartPrivateApiProcessAsync(
                 repositoryRoot, apiDll, isolatedHome, restoredDataDir, restoredCertPath, certPassword,
@@ -948,8 +961,8 @@ internal static class VerticalSliceE2ERunner
         startInfo.Environment["Kestrel__Certificates__Default__Password"] = certPassword;
         startInfo.Environment["HOME"] = isolatedHome;
         startInfo.Environment["USERPROFILE"] = isolatedHome;
-        startInfo.Environment["APPDATA"] = Path.Combine(isolatedHome, "AppData", "Roaming");
-        startInfo.Environment["LOCALAPPDATA"] = Path.Combine(isolatedHome, "AppData", "Local");
+        startInfo.Environment["APPDATA"] = Path.Join(isolatedHome, "AppData", "Roaming");
+        startInfo.Environment["LOCALAPPDATA"] = Path.Join(isolatedHome, "AppData", "Local");
 
         var process = Process.Start(startInfo)
             ?? throw new InvalidOperationException("Failed to start private FamilyTree.Api process.");
@@ -971,6 +984,7 @@ internal static class VerticalSliceE2ERunner
         };
 
         var deadline = DateTime.UtcNow.AddSeconds(25);
+        string? lastProbeError = null;
         while (DateTime.UtcNow < deadline)
         {
             if (process.HasExited)
@@ -988,9 +1002,16 @@ internal static class VerticalSliceE2ERunner
                 using var health = await client.GetAsync("/health");
                 if (health.StatusCode == HttpStatusCode.OK)
                     return new RunningPrivateApi(process, client, handler, origin);
+                lastProbeError = $"HTTP {(int)health.StatusCode}";
             }
-            catch (HttpRequestException) { }
-            catch (TaskCanceledException) when (!process.HasExited) { }
+            catch (HttpRequestException ex)
+            {
+                lastProbeError = ex.GetType().Name;
+            }
+            catch (TaskCanceledException ex) when (!process.HasExited)
+            {
+                lastProbeError = ex.GetType().Name;
+            }
             await Task.Delay(200);
         }
 
@@ -999,7 +1020,8 @@ internal static class VerticalSliceE2ERunner
         client.Dispose();
         handler.Dispose();
         process.Dispose();
-        throw new TimeoutException("Private API did not become healthy within 25 seconds.");
+        throw new TimeoutException(
+            $"Private API did not become healthy within 25 seconds (last probe: {lastProbeError ?? "none"}).");
     }
 
     private static void CreateSyntheticCertificate(string path, string password)
@@ -1073,7 +1095,7 @@ internal static class VerticalSliceE2ERunner
         EnsurePrivateDirectory(destination);
         foreach (var file in Directory.GetFiles(source))
         {
-            var target = Path.Combine(destination, Path.GetFileName(file));
+            var target = Path.Join(destination, Path.GetFileName(file));
             File.Copy(file, target, overwrite: true);
             SetPrivateFilePermissions(target);
         }

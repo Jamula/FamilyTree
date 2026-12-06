@@ -851,6 +851,26 @@ internal sealed class PrivateApiTreeReadSource(
         }
 
         if (allVisibleLinks.Count == 0)
+        {
+            // Non-scoped families (including #141 GEDCOM-imported families) store approved
+            // links in `relationships`; scoped families fail closed with UnauthorizedAccessException.
+            try
+            {
+                var legacyLinks = familyStore.ReadRelationships(family, viewer);
+                foreach (var link in legacyLinks)
+                {
+                    if (allVisibleLinks.Count >= MaxRelationships)
+                        break;
+                    allVisibleLinks.Add(link);
+                }
+            }
+            catch (UnauthorizedAccessException)
+            {
+                return centerSnapshot;
+            }
+        }
+
+        if (allVisibleLinks.Count == 0)
             return centerSnapshot;
 
         var adjacency = new Dictionary<Guid, List<Guid>>();
@@ -885,10 +905,8 @@ internal sealed class PrivateApiTreeReadSource(
         {
             [center] = centerSnapshot.People[0]
         };
-        foreach (var personId in connectedIds)
+        foreach (var personId in connectedIds.Where(id => id != center))
         {
-            if (personId == center)
-                continue;
             var summary = await peopleService.GetAsync(
                 viewer, family, branch, personId, cancellationToken);
             if (summary is not null)
