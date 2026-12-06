@@ -881,6 +881,15 @@ public sealed class PrivateTreeApiClient(HttpClient http, PrivateTreeModeOptions
             NormalizeHost(_options.ApiBaseUri.Host),
             StringComparison.OrdinalIgnoreCase);
 
+    internal static string? GetSessionCookieFingerprint(HttpContext context)
+    {
+        var cookie = GetSessionCookie(context);
+        if (cookie is null)
+            return null;
+        return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+            Encoding.UTF8.GetBytes(cookie)));
+    }
+
     private static string? GetSessionCookie(HttpContext context)
     {
         var header = context.Request.Headers.Cookie.ToString();

@@ -440,8 +440,10 @@ internal static class WebPrivateEditingAndCoverageAssertions
             treeHtml.Contains("<option value='8' selected>8</option>", StringComparison.Ordinal) &&
             treeHtml.Contains("Requested depths up to 8 generations were forwarded to the API", StringComparison.Ordinal) &&
             handler.CallsWithQuery.Any(c => c.Contains("?above=8&below=0&spouses=true&siblings=true&social=true", StringComparison.Ordinal)) &&
-            !string.IsNullOrEmpty(viewCookie),
-            "tree navigation forwards depths 0-8 and toggles to API, uses unique IDs, and sets HttpOnly view cookie");
+            !string.IsNullOrEmpty(viewCookie) &&
+            !viewCookie.Contains(handler.FamilyId.ToString("D"), StringComparison.OrdinalIgnoreCase) &&
+            !viewCookie.Contains(handler.CenterId.ToString("D"), StringComparison.OrdinalIgnoreCase),
+            "tree navigation forwards depths 0-8 and toggles to API, uses unique IDs, and sets an opaque protected view cookie");
 
         // Reload GET /private with view cookie -> center & toggles survive reload!
         using (var reloaded = await GetAsync(client, "/private", SessionCookie + "; " + viewCookie))
@@ -452,6 +454,17 @@ internal static class WebPrivateEditingAndCoverageAssertions
                 reloadHtml.Contains("Synthetic Tree Friend", StringComparison.Ordinal) &&
                 reloadHtml.Contains("<option value='8' selected>8</option>", StringComparison.Ordinal),
                 "selected center and depth/toggle state survive GET /private reload");
+        }
+
+        // Cross-session replay of view cookie fails closed!
+        using (var crossSession = await GetAsync(client, "/private",
+            "__Host-FamilyTreeSession=different-verified-ticket; " + viewCookie))
+        {
+            var crossHtml = await crossSession.Content.ReadAsStringAsync();
+            Check(crossSession.StatusCode == HttpStatusCode.OK &&
+                !crossHtml.Contains("Synthetic Tree Center", StringComparison.Ordinal) &&
+                crossHtml.Contains("Select family and branch", StringComparison.Ordinal),
+                "view cookie bound to a different session is rejected fail-closed");
         }
 
         // Reload when access revoked -> clears view cookie and hides private data
@@ -1074,20 +1087,45 @@ internal static class WebPrivateEditingAndCoverageAssertions
             Check(st.Available == expAvail && st.Authenticated == expAuth, "status branch outcome matched");
         }
 
-        // Cookie parsing branches: oversized, non-ASCII/control, chunked valid, duplicate chunk, missing '='
-        var cookieTests = new[]
+        // Cookie parsing branches: rejected cookies make zero API calls; accepted chunked cookie forwards cleanly & registers
+        var rejectedCookies = new[]
         {
             new string('a', 17_000),
             "__Host-FamilyTreeSession=bad\u0001char",
-            "badsegment; __Host-FamilyTreeSession=a; __Host-FamilyTreeSessionC1=b",
             "__Host-FamilyTreeSession=a; __Host-FamilyTreeSession=b",
             "__Host-FamilyTreeSessionC=bad"
         };
-        foreach (var cookie in cookieTests)
+        foreach (var cookie in rejectedCookies)
         {
-            using var http = new HttpClient(new StubHandler((_, _) => Task.FromResult(Json(HttpStatusCode.OK, "{}"))));
+            var calls = 0;
+            using var http = new HttpClient(new StubHandler((_, _) =>
+            {
+                calls++;
+                return Task.FromResult(Json(HttpStatusCode.OK, "{}"));
+            }));
             var c = new PrivateTreeApiClient(http, enabled);
-            await c.EnsureRegisteredAsync(MakeContext(cookie: cookie), CancellationToken.None);
+            Check(!await c.EnsureRegisteredAsync(MakeContext(cookie: cookie), CancellationToken.None) &&
+                calls == 0,
+                "rejected session cookie fails closed before contacting API");
+        }
+        {
+            var forwardedCookies = new List<string>();
+            using var http = new HttpClient(new StubHandler((req, _) =>
+            {
+                if (req.Headers.TryGetValues("Cookie", out var vals))
+                    forwardedCookies.Add(string.Join("; ", vals));
+                return Task.FromResult(req.RequestUri!.AbsolutePath == "/api/v1/csrf"
+                    ? CsrfResponse("tok", "__Host-FamilyTreeAntiforgery=af; Path=/")
+                    : Json(HttpStatusCode.OK, """{"principalId":"11111111-1111-1111-1111-111111111111"}"""));
+            }));
+            var c = new PrivateTreeApiClient(http, enabled);
+            Check(await c.EnsureRegisteredAsync(
+                    MakeContext(cookie: "badsegment; __Host-FamilyTreeSession=a; __Host-FamilyTreeSessionC1=b"),
+                    CancellationToken.None) &&
+                forwardedCookies.Count == 2 &&
+                forwardedCookies[0] == "__Host-FamilyTreeSession=a; __Host-FamilyTreeSessionC1=b" &&
+                forwardedCookies[1] == "__Host-FamilyTreeSession=a; __Host-FamilyTreeSessionC1=b; __Host-FamilyTreeAntiforgery=af",
+                "accepted chunked session cookie strips unrelated segments and registers successfully");
         }
 
         // ReadJsonAsync edge cases: Content-Length > max, streaming > max, invalid JSON, IOException

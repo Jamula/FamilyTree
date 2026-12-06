@@ -1,8 +1,10 @@
 using System.Globalization;
 using System.Net;
+using System.Security.Cryptography;
 using System.Text;
 using FamilyTree.Domain;
 using Microsoft.AspNetCore.Antiforgery;
+using Microsoft.AspNetCore.DataProtection;
 
 namespace FamilyTree.Web;
 
@@ -77,6 +79,10 @@ public static class PrivateTreeRoutes
                     social: saved.Social), "text/html; charset=utf-8");
             }
             ClearViewCookie(context);
+        }
+        else
+        {
+            ClearViewCookieIfPresent(context);
         }
 
         return Results.Content(Render(options, status, token),
@@ -1635,9 +1641,18 @@ public static class PrivateTreeRoutes
         return Enum.TryParse(raw, ignoreCase: true, out value) && Enum.IsDefined(value);
     }
 
+    private const string ViewStateProtectorPurpose = "FamilyTree.Web.PrivateTreeView.v1";
+
     private static void SetViewCookie(HttpContext context, SavedTreeView view)
     {
+        var sessionFingerprint = PrivateTreeApiClient.GetSessionCookieFingerprint(context);
+        if (sessionFingerprint is null)
+            return;
+        var protector = context.RequestServices
+            .GetRequiredService<IDataProtectionProvider>()
+            .CreateProtector(ViewStateProtectorPurpose);
         var payload = string.Join('|',
+            sessionFingerprint,
             view.FamilyId.ToString("D"),
             view.BranchId.ToString("D"),
             view.CenterId.ToString("D"),
@@ -1646,7 +1661,7 @@ public static class PrivateTreeRoutes
             view.Spouses ? "1" : "0",
             view.Siblings ? "1" : "0",
             view.Social ? "1" : "0");
-        context.Response.Cookies.Append(ViewStateCookieName, payload, new CookieOptions
+        context.Response.Cookies.Append(ViewStateCookieName, protector.Protect(payload), new CookieOptions
         {
             HttpOnly = true,
             Secure = context.Request.IsHttps,
@@ -1659,24 +1674,40 @@ public static class PrivateTreeRoutes
     private static bool TryReadViewCookie(HttpContext context, out SavedTreeView view)
     {
         view = null!;
-        if (!context.Request.Cookies.TryGetValue(ViewStateCookieName, out var raw) ||
-            string.IsNullOrWhiteSpace(raw) || raw.Length > 256)
+        var sessionFingerprint = PrivateTreeApiClient.GetSessionCookieFingerprint(context);
+        if (sessionFingerprint is null ||
+            !context.Request.Cookies.TryGetValue(ViewStateCookieName, out var protectedValue) ||
+            string.IsNullOrWhiteSpace(protectedValue) || protectedValue.Length > 2048)
             return false;
+        string raw;
+        try
+        {
+            var protector = context.RequestServices
+                .GetRequiredService<IDataProtectionProvider>()
+                .CreateProtector(ViewStateProtectorPurpose);
+            raw = protector.Unprotect(protectedValue);
+        }
+        catch (CryptographicException)
+        {
+            return false;
+        }
         var parts = raw.Split('|');
-        if (parts.Length != 8 ||
-            !Guid.TryParseExact(parts[0], "D", out var familyId) || familyId == Guid.Empty ||
-            !Guid.TryParseExact(parts[1], "D", out var branchId) || branchId == Guid.Empty ||
-            !Guid.TryParseExact(parts[2], "D", out var centerId) || centerId == Guid.Empty ||
-            !int.TryParse(parts[3], NumberStyles.None, CultureInfo.InvariantCulture, out var above) ||
+        if (parts.Length != 9 ||
+            !CryptographicOperations.FixedTimeEquals(
+                Encoding.UTF8.GetBytes(parts[0]), Encoding.UTF8.GetBytes(sessionFingerprint)) ||
+            !Guid.TryParseExact(parts[1], "D", out var familyId) || familyId == Guid.Empty ||
+            !Guid.TryParseExact(parts[2], "D", out var branchId) || branchId == Guid.Empty ||
+            !Guid.TryParseExact(parts[3], "D", out var centerId) || centerId == Guid.Empty ||
+            !int.TryParse(parts[4], NumberStyles.None, CultureInfo.InvariantCulture, out var above) ||
             above is < 0 or > 8 ||
-            !int.TryParse(parts[4], NumberStyles.None, CultureInfo.InvariantCulture, out var below) ||
+            !int.TryParse(parts[5], NumberStyles.None, CultureInfo.InvariantCulture, out var below) ||
             below is < 0 or > 8 ||
-            parts[5] is not ("0" or "1") ||
             parts[6] is not ("0" or "1") ||
-            parts[7] is not ("0" or "1"))
+            parts[7] is not ("0" or "1") ||
+            parts[8] is not ("0" or "1"))
             return false;
         view = new SavedTreeView(familyId, branchId, centerId, above, below,
-            parts[5] == "1", parts[6] == "1", parts[7] == "1");
+            parts[6] == "1", parts[7] == "1", parts[8] == "1");
         return true;
     }
 
