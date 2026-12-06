@@ -1,3 +1,5 @@
+using System.Diagnostics;
+using System.Globalization;
 using System.Runtime.Versioning;
 using System.Security.AccessControl;
 using System.Security.Cryptography;
@@ -6,6 +8,7 @@ using System.Security.Principal;
 using System.Text.Json;
 using FamilyTree.Domain;
 using FamilyTree.Persistence;
+using FamilyTree.ServiceDefaults;
 using Microsoft.AspNetCore.Antiforgery;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.DataProtection;
@@ -47,6 +50,10 @@ internal static class PrivateApiComposition
             builder.Services.AddSingleton<ProfileClaimService>(_ =>
                 throw new InvalidOperationException("The private API is disabled."));
             builder.Services.AddSingleton<PrivateApiBootstrapOwner>(_ =>
+                throw new InvalidOperationException("The private API is disabled."));
+            builder.Services.AddSingleton<VerifiedGedcomActorContext>(_ =>
+                throw new InvalidOperationException("The private API is disabled."));
+            builder.Services.AddSingleton<SqliteReviewedGedcomImportProvider>(_ =>
                 throw new InvalidOperationException("The private API is disabled."));
             return false;
         }
@@ -111,6 +118,10 @@ internal static class PrivateApiComposition
                 new SqlitePrincipalRegistry(databasePath, identityKey));
             var readSource = resources.Track(
                 new SqliteTreeReadSource(databasePath, encryptionKey));
+            var gedcomActorContext = new VerifiedGedcomActorContext();
+            var gedcomImportProvider = resources.Track(
+                new SqliteReviewedGedcomImportProvider(
+                    databasePath, encryptionKey, () => gedcomActorContext.Current));
             var isLinux = OperatingSystem.IsLinux();
             var isWindows = OperatingSystem.IsWindows();
             if (isLinux)
@@ -128,6 +139,8 @@ internal static class PrivateApiComposition
             builder.Services.AddSingleton(new VerifiedFamilyMembership(
                 registry, familyStore, providers));
             builder.Services.AddSingleton<ProfileClaimService>();
+            builder.Services.AddSingleton(gedcomActorContext);
+            builder.Services.AddSingleton<SqliteReviewedGedcomImportProvider>(_ => gedcomImportProvider);
 
             var dataProtectionCertificate = resources.Track(
                 new X509Certificate2(certificate));
@@ -406,6 +419,7 @@ internal static class PrivateApiEndpoints
 
     internal sealed record InvitationRequest(Guid IntendedPrincipalId);
     internal sealed record ReviewDecisionRequest(bool? Approve);
+    internal sealed record PersonVisibilityRequest(Guid RecipientPrincipalId, bool DisplayName = true);
     internal const string FamilyBranchPath =
         "/api/v1/families/{familyId:guid}/branches/{branchId:guid}";
 
@@ -487,16 +501,78 @@ internal static class PrivateApiEndpoints
 
         app.MapGet($"{FamilyBranchPath}/tree/{{centerId:guid}}",
             async (Guid familyId, Guid branchId, Guid centerId, HttpContext context,
-                VerifiedFamilyMembership membership, PrivateTreeReadService trees) =>
+                VerifiedFamilyMembership membership, SqliteFamilyStore families) =>
             {
                 var viewer = await GetRegisteredViewerAsync(context, providers, membership);
                 if (viewer is null)
                     return Results.StatusCode(StatusCodes.Status404NotFound);
+                if (!TryReadTreeOptions(context, out var options))
+                    return Results.StatusCode(StatusCodes.Status404NotFound);
+                var timer = Stopwatch.StartNew();
+                using var activity = FamilyTelemetry.StartWorkflow(FamilyWorkload.GraphTraversal);
+                var trees = new PrivateTreeReadService(
+                    new SingleTransactionTreeReadSource(families, options));
                 var tree = await trees.GetAsync(viewer.Value, familyId, branchId, centerId,
-                    new TreeOptions(), context.RequestAborted);
+                    options, context.RequestAborted);
+                var outcome = tree is null ? FamilyOutcome.Denied : FamilyOutcome.Allowed;
+                FamilyTelemetry.CompleteWorkflowSpan(activity, outcome);
+                FamilyTelemetry.RecordWorkflow(FamilyWorkload.GraphTraversal, outcome, timer.Elapsed);
                 return tree is null ? Results.StatusCode(StatusCodes.Status404NotFound) :
                     Results.Ok(tree);
             }).WithMetadata(PrivateApiBoundary.EnabledPrivateEndpoint.Instance);
+
+        app.MapPost($"{FamilyBranchPath}/people/{{personId:guid}}/visibility",
+            async (Guid familyId, Guid branchId, Guid personId, HttpContext context,
+                VerifiedFamilyMembership membership, SqliteGraphGrantStore grants,
+                IAntiforgery antiforgery) =>
+                await ExecuteRegisteredWriteAsync(context, providers, membership, antiforgery,
+                    async principalId =>
+                    {
+                        var timer = Stopwatch.StartNew();
+                        var request = await TryReadJsonAsync<PersonVisibilityRequest>(context);
+                        if (request is null || request.RecipientPrincipalId == Guid.Empty)
+                        {
+                            FamilyTelemetry.RecordAuthorizationDecision(false, timer.Elapsed);
+                            return Results.StatusCode(StatusCodes.Status404NotFound);
+                        }
+                        try
+                        {
+                            grants.GrantPerson(familyId, branchId, principalId,
+                                request.RecipientPrincipalId, personId);
+                            if (request.DisplayName)
+                                grants.GrantDisplayName(familyId, branchId, principalId,
+                                    request.RecipientPrincipalId, personId);
+                            FamilyTelemetry.RecordAuthorizationDecision(true, timer.Elapsed);
+                            return Results.NoContent();
+                        }
+                        catch
+                        {
+                            FamilyTelemetry.RecordAuthorizationDecision(false, timer.Elapsed);
+                            throw;
+                        }
+                    })).WithMetadata(PrivateApiBoundary.EnabledPrivateEndpoint.Instance);
+
+        app.MapDelete($"{FamilyBranchPath}/people/{{personId:guid}}/visibility/{{recipientId:guid}}",
+            async (Guid familyId, Guid branchId, Guid personId, Guid recipientId,
+                HttpContext context, VerifiedFamilyMembership membership,
+                SqliteGraphGrantStore grants, IAntiforgery antiforgery) =>
+                await ExecuteRegisteredWriteAsync(context, providers, membership, antiforgery,
+                    principalId =>
+                    {
+                        var timer = Stopwatch.StartNew();
+                        try
+                        {
+                            grants.RevokePerson(familyId, branchId, principalId,
+                                recipientId, personId);
+                            FamilyTelemetry.RecordAuthorizationDecision(true, timer.Elapsed);
+                            return Task.FromResult(Results.NoContent());
+                        }
+                        catch
+                        {
+                            FamilyTelemetry.RecordAuthorizationDecision(false, timer.Elapsed);
+                            throw;
+                        }
+                    })).WithMetadata(PrivateApiBoundary.EnabledPrivateEndpoint.Instance);
 
         app.MapPost("/api/v1/me", async (HttpContext context,
             VerifiedFamilyMembership membership, IAntiforgery antiforgery) =>
@@ -567,6 +643,7 @@ internal static class PrivateApiEndpoints
 
         app.MapPrivateApiMutationEndpoints(providers);
         app.MapPrivateApiProfileClaimEndpoints(providers);
+        app.MapPrivateApiGedcomEndpoints(providers);
     }
 
     internal static async Task<IResult> ExecuteReadAsync(HttpContext context,
@@ -673,13 +750,60 @@ internal static class PrivateApiEndpoints
         return Enum.TryParse(raw, ignoreCase: true, out value) && Enum.IsDefined(value);
     }
 
+    internal static bool TryReadTreeOptions(HttpContext context, out TreeOptions options)
+    {
+        var defaults = new TreeOptions();
+        options = defaults;
+        if (!TryReadBoundedIntQuery(context, "above", 0, 8, defaults.GenerationsAbove, out var above) ||
+            !TryReadBoundedIntQuery(context, "below", 0, 8, defaults.GenerationsBelow, out var below) ||
+            !TryReadBoolQuery(context, "spouses", defaults.Spouses, out var spouses) ||
+            !TryReadBoolQuery(context, "siblings", defaults.SiblingBranches, out var siblings) ||
+            !TryReadBoolQuery(context, "social", defaults.SocialConnections, out var social))
+            return false;
+
+        options = new TreeOptions(above, below, spouses, siblings, social).Validate();
+        return true;
+    }
+
+    private static bool TryReadBoundedIntQuery(HttpContext context, string name,
+        int min, int max, int defaultValue, out int value)
+    {
+        value = defaultValue;
+        if (!context.Request.Query.TryGetValue(name, out var values))
+            return true;
+        if (values.Count != 1 ||
+            !int.TryParse(values[0], NumberStyles.None, CultureInfo.InvariantCulture, out var parsed) ||
+            parsed < min || parsed > max)
+            return false;
+        value = parsed;
+        return true;
+    }
+
+    private static bool TryReadBoolQuery(HttpContext context, string name,
+        bool defaultValue, out bool value)
+    {
+        value = defaultValue;
+        if (!context.Request.Query.TryGetValue(name, out var values))
+            return true;
+        if (values.Count != 1 || !bool.TryParse(values[0], out var parsed))
+            return false;
+        value = parsed;
+        return true;
+    }
+
     internal static async Task<Guid?> GetRegisteredViewerAsync(HttpContext context,
         IReadOnlyList<InteractiveOidc.Provider> providers,
         VerifiedFamilyMembership membership)
     {
+        var timer = Stopwatch.StartNew();
         if (!await VerifiedOidcSession.ReadAsync(context, providers))
+        {
+            FamilyTelemetry.RecordAuthorizationDecision(false, timer.Elapsed);
             return null;
-        return await membership.FindRegisteredPrincipalAsync(context);
+        }
+        var principalId = await membership.FindRegisteredPrincipalAsync(context);
+        FamilyTelemetry.RecordAuthorizationDecision(principalId.HasValue, timer.Elapsed);
+        return principalId;
     }
 
     internal static bool HasSameOrigin(HttpContext context)
@@ -691,5 +815,42 @@ internal static class PrivateApiEndpoints
             string.Equals(origin.Scheme, context.Request.Scheme, StringComparison.OrdinalIgnoreCase) &&
             string.Equals(origin.Authority, context.Request.Host.Value,
                 StringComparison.OrdinalIgnoreCase);
+    }
+}
+
+internal sealed class SingleTransactionTreeReadSource(
+    SqliteFamilyStore familyStore, TreeOptions options) : ITrustedTreeReadSource
+{
+    public Task<TrustedTreeReadSnapshot?> LoadAsync(Guid viewer, Guid family,
+        Guid branch, Guid center, CancellationToken cancellationToken) =>
+        Task.FromResult(familyStore.LoadAuthorizedTreeSnapshot(
+            viewer, family, branch, center, options, cancellationToken));
+}
+
+internal sealed class VerifiedGedcomActorContext
+{
+    private readonly AsyncLocal<Guid> _current = new();
+
+    internal Guid Current => _current.Value;
+
+    internal IDisposable Enter(Guid verifiedPrincipalId)
+    {
+        if (verifiedPrincipalId == Guid.Empty)
+            throw new UnauthorizedAccessException("Verified principal is required.");
+        var prior = _current.Value;
+        _current.Value = verifiedPrincipalId;
+        return new Scope(this, prior);
+    }
+
+    private sealed class Scope(VerifiedGedcomActorContext owner, Guid prior) : IDisposable
+    {
+        private bool _disposed;
+
+        public void Dispose()
+        {
+            if (_disposed) return;
+            _disposed = true;
+            owner._current.Value = prior;
+        }
     }
 }

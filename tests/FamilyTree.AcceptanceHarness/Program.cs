@@ -2,7 +2,26 @@ using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 
+var runBaseline = args.Length == 0 ||
+    args.Contains("--baseline", StringComparer.Ordinal) ||
+    args.Contains("--all", StringComparer.Ordinal);
+var runVerticalSlice = args.Contains("--vertical-slice", StringComparer.Ordinal) ||
+    args.Contains("--all", StringComparer.Ordinal);
+if (!runBaseline && !runVerticalSlice)
+{
+    Console.Error.WriteLine("Usage: FamilyTree.AcceptanceHarness [--baseline | --vertical-slice | --all]");
+    return 2;
+}
+
 var repositoryRoot = FindRepositoryRoot();
+if (runBaseline)
+    await RunDefaultOffBaselineAsync(repositoryRoot);
+if (runVerticalSlice)
+    await VerticalSliceE2ERunner.RunAsync(repositoryRoot);
+return 0;
+
+static async Task RunDefaultOffBaselineAsync(string repositoryRoot)
+{
 var apiDirectory = Path.Combine(repositoryRoot, "src", "FamilyTree.Api");
 var apiProject = Path.Combine(apiDirectory, "FamilyTree.Api.csproj");
 var port = GetAvailablePort();
@@ -142,10 +161,9 @@ try
     }
     Console.WriteLine("PASS reserved-route 501 baseline, empty-body equivalence, forged identity denial and write denial");
 
-    Console.WriteLine("UNACCEPTED: valid expired/revoked-cookie rejection; no trusted OIDC login or approved session fixture exists.");
-    Console.WriteLine("UNACCEPTED: forbidden-versus-unknown record distinction; private records and authorized handlers are not wired.");
-    Console.WriteLine("UNACCEPTED: membership, CRUD/tree, editing, GEDCOM, restart/backup, Windows UI and complete privacy matrix.");
-    Console.WriteLine("This process-level baseline is not evidence that the private-family MVP is complete.");
+    Console.WriteLine("UNACCEPTED: live Google/Microsoft OIDC interactive login walkthrough with owner credentials on localhost:5182.");
+    Console.WriteLine("UNACCEPTED: explicit owner MVP sign-off prior to lifting version 0.1.0.");
+    Console.WriteLine("Run with --vertical-slice or --all to execute the isolated synthetic private-mode vertical-slice E2E harness.");
 }
 finally
 {
@@ -157,6 +175,7 @@ finally
         apiProcess.Dispose();
     }
     Directory.Delete(isolatedHome.FullName, recursive: true);
+}
 }
 
 static bool IsInheritedConfiguration(string key)

@@ -199,6 +199,7 @@ static void RunRecoveryAssertions()
         TestMalformedSchemas(databasePath, directory, restoreDirectory, backupKey);
         TestLegacySchema(databasePath, directory, restoreDirectory, backupKey, familyKey,
             familyId, memberId, person.Id);
+        TestExtendedOptionalSchemas(directory, restoreDirectory, backupKey, familyKey);
         Expect<ArgumentException>(() => SqliteRecovery.CreateBackup(databasePath, backupPath, new byte[8]),
             "backup requires a 256-bit external key");
         Expect<ArgumentException>(() => SqliteRecovery.Restore(backupPath, restoredPath, new byte[8]),
@@ -418,6 +419,184 @@ static void TestLegacySchema(string source, string directory, string restoreDire
     using var store = new SqliteFamilyStore(restored, familyKey);
     Check(store.ReadPeople(familyId, memberId).Any(person => person.Id == personId),
         "supported legacy snapshot restores and migrates without losing people");
+}
+
+static void TestExtendedOptionalSchemas(string directory, string restoreDirectory,
+    byte[] backupKey, byte[] familyKey)
+{
+    var extendedDb = Path.Combine(directory, "extended-all.sqlite");
+    var extendedBackup = Path.Combine(directory, "extended-all.backup");
+    var extendedRestored = Path.Combine(restoreDirectory, "extended-all-restored.sqlite");
+    var collabKey = RandomNumberGenerator.GetBytes(32);
+    var adminId = Guid.NewGuid();
+    var authorId = Guid.NewGuid();
+    var reviewerId = Guid.NewGuid();
+    var branchId = Guid.NewGuid();
+    var scopedFamilyId = Guid.NewGuid();
+    var gedcomFamilyId = Guid.NewGuid();
+    Guid relationshipId;
+
+    try
+    {
+        using (var store = new SqliteFamilyStore(extendedDb, familyKey))
+        {
+            scopedFamilyId = store.CreateFamilyForBootstrapOwner(adminId);
+            JoinMember(store, scopedFamilyId, adminId, authorId);
+            JoinMember(store, scopedFamilyId, adminId, reviewerId);
+
+            // Scoped person mutations (#117)
+            store.GrantScopedPersonPermission(scopedFamilyId, branchId, adminId, authorId,
+                SqliteFamilyStore.ScopedPersonPermission.CreatePerson);
+            store.GrantScopedPersonPermission(scopedFamilyId, branchId, adminId, reviewerId,
+                SqliteFamilyStore.ScopedPersonPermission.ReviewPerson);
+            var p1Proposal = store.ProposeScopedPerson(scopedFamilyId, branchId, authorId,
+                "Fictional Birch Elder", isLiving: true);
+            var p2Proposal = store.ProposeScopedPerson(scopedFamilyId, branchId, authorId,
+                "Fictional Maple Youth", isLiving: true);
+            var pendingPeople = store.ListScopedPendingPeoplePage(scopedFamilyId, branchId, reviewerId).Entries;
+            var elderId = pendingPeople.Single(e => e.ProposalId == p1Proposal).Person.Id;
+            var youthId = pendingPeople.Single(e => e.ProposalId == p2Proposal).Person.Id;
+            store.ReviewScopedPerson(scopedFamilyId, branchId, reviewerId, p1Proposal, approve: true);
+            store.ReviewScopedPerson(scopedFamilyId, branchId, reviewerId, p2Proposal, approve: true);
+
+            var grants = new SqliteGraphGrantStore(extendedDb);
+            foreach (var principal in new[] { adminId, authorId, reviewerId })
+                foreach (var pid in new[] { elderId, youthId })
+                {
+                    grants.GrantPerson(scopedFamilyId, branchId, adminId, principal, pid);
+                    grants.GrantDisplayName(scopedFamilyId, branchId, adminId, principal, pid);
+                }
+
+            // Profile claims (#112)
+            _ = store.ProposeProfileClaim(scopedFamilyId, authorId, branchId, elderId);
+
+            // Scoped relationships + visibility (#117)
+            store.GrantScopedRelationshipPermission(scopedFamilyId, branchId, adminId, authorId,
+                SqliteFamilyStore.ScopedRelationshipPermission.Propose);
+            store.GrantScopedRelationshipPermission(scopedFamilyId, branchId, adminId, reviewerId,
+                SqliteFamilyStore.ScopedRelationshipPermission.Review);
+            store.GrantScopedRelationshipPermission(scopedFamilyId, branchId, adminId, adminId,
+                SqliteFamilyStore.ScopedRelationshipPermission.Undo);
+            var relProposal = store.ProposeScopedRelationship(scopedFamilyId, branchId, authorId,
+                elderId, youthId, RelationKind.Parent, AssociationCategory.Genealogical,
+                "Synthetic civil ledger", null, null, null);
+            store.ReviewScopedRelationship(scopedFamilyId, branchId, reviewerId, relProposal, approve: true);
+            relationshipId = store.ListScopedRelationshipsForUndo(scopedFamilyId, branchId, adminId)
+                .Entries.Single(e => e.ProposalId == relProposal).Provenance!.Link.Id;
+            store.GrantScopedRelationshipVisibility(scopedFamilyId, branchId, adminId, authorId, relationshipId);
+
+            // GEDCOM reviewed import tables + trigger (#141) on a clean non-scoped family
+            store.CreateFictionalFamily(gedcomFamilyId, adminId);
+            JoinMember(store, gedcomFamilyId, adminId, authorId);
+            var actor = adminId;
+            using var gedcom = new SqliteReviewedGedcomImportProvider(extendedDb, familyKey, () => actor);
+            gedcom.GrantBranchAuthority(gedcomFamilyId, branchId, authorId, canSubmit: true, canReview: false);
+            gedcom.GrantBranchAuthority(gedcomFamilyId, branchId, adminId, canSubmit: false, canReview: true);
+            actor = authorId;
+            var gedcomBytes = Encoding.UTF8.GetBytes("0 HEAD\n1 GEDC\n2 VERS 7.0\n0 @I1@ INDI\n1 NAME Fictional /Rowan/\n0 TRLR\n");
+            var gedcomProposal = gedcom.StageAsync(gedcomFamilyId, branchId, gedcomBytes).GetAwaiter().GetResult();
+            actor = adminId;
+            var material = gedcom.ReadForReviewAsync(gedcomProposal).GetAwaiter().GetResult();
+            gedcom.ApproveAsync(gedcomProposal, material.PayloadBinding).GetAwaiter().GetResult();
+        }
+
+        // Collaboration tables + indexes + key verifier (#135)
+        Guid gratitudeId;
+        using (var collab = new SqliteCollaborationStore(extendedDb, collabKey))
+            gratitudeId = collab.CreateGratitude(scopedFamilyId, branchId, authorId, reviewerId,
+                "Synthetic gratitude note", DateTimeOffset.UtcNow).Id;
+
+        // Full backup and isolated restore must succeed cleanly
+        SqliteRecovery.CreateBackup(extendedDb, extendedBackup, backupKey);
+        SqliteRecovery.Restore(extendedBackup, extendedRestored, backupKey);
+
+        using (var reopened = new SqliteFamilyStore(extendedRestored, familyKey))
+        {
+            Check(reopened.CreateFamilyForBootstrapOwner(adminId) == scopedFamilyId,
+                "restored owner_bootstraps preserves idempotent family bootstrap");
+            Check(reopened.GetVisibleScopedRelationship(scopedFamilyId, branchId, authorId, relationshipId) is not null,
+                "restored scoped relationship visibility is preserved");
+            Check(reopened.ListPendingProfileClaims(scopedFamilyId, adminId).Claims.Count == 1,
+                "restored profile_claims are preserved");
+            Check(reopened.ReadPeople(gedcomFamilyId, adminId).Any(p => p.DisplayName == "Fictional Rowan"),
+                "restored GEDCOM imported records are preserved");
+        }
+        using (var reopenedCollab = new SqliteCollaborationStore(extendedRestored, collabKey))
+            Check(reopenedCollab.ReadGratitude(scopedFamilyId, branchId, gratitudeId, reviewerId, true)
+                .Message == "Synthetic gratitude note",
+                "restored collaboration records are preserved");
+
+        // Negative checks: unexpected arbitrary table, unexpected view, incomplete optional group, broken collab verifier
+        var extraTableDb = Path.Combine(directory, "unexpected-table.sqlite");
+        File.Copy(extendedDb, extraTableDb);
+        using (var con = new SqliteConnection($"Data Source={extraTableDb};Pooling=False"))
+        {
+            con.Open();
+            using var cmd = con.CreateCommand();
+            cmd.CommandText = "CREATE TABLE unexpected_table (id TEXT PRIMARY KEY);";
+            cmd.ExecuteNonQuery();
+        }
+        Expect<InvalidDataException>(() => SqliteRecovery.CreateBackup(
+            extraTableDb, Path.Combine(directory, "unexpected-table.backup"), backupKey),
+            "backup rejects unexpected arbitrary tables");
+
+        // Regression: LIKE '_' wildcard must not allow user tables named sqliteX...
+        var sqliteLikeTableDb = Path.Combine(directory, "sqlite-like-table.sqlite");
+        File.Copy(extendedDb, sqliteLikeTableDb);
+        using (var con = new SqliteConnection($"Data Source={sqliteLikeTableDb};Pooling=False"))
+        {
+            con.Open();
+            using var cmd = con.CreateCommand();
+            cmd.CommandText = "CREATE TABLE sqliteXunexpected (id TEXT PRIMARY KEY);";
+            cmd.ExecuteNonQuery();
+        }
+        Expect<InvalidDataException>(() => SqliteRecovery.CreateBackup(
+            sqliteLikeTableDb, Path.Combine(directory, "sqlite-like-table.backup"), backupKey),
+            "backup rejects user tables with sqliteX prefix instead of wildcard-skipping");
+
+        var extraViewDb = Path.Combine(directory, "unexpected-view.sqlite");
+        File.Copy(extendedDb, extraViewDb);
+        using (var con = new SqliteConnection($"Data Source={extraViewDb};Pooling=False"))
+        {
+            con.Open();
+            using var cmd = con.CreateCommand();
+            cmd.CommandText = "CREATE VIEW unexpected_view AS SELECT id FROM families;";
+            cmd.ExecuteNonQuery();
+        }
+        Expect<InvalidDataException>(() => SqliteRecovery.CreateBackup(
+            extraViewDb, Path.Combine(directory, "unexpected-view.backup"), backupKey),
+            "backup rejects unexpected views");
+
+        var incompleteGedcomDb = Path.Combine(directory, "incomplete-gedcom.sqlite");
+        File.Copy(extendedDb, incompleteGedcomDb);
+        using (var con = new SqliteConnection($"Data Source={incompleteGedcomDb};Pooling=False"))
+        {
+            con.Open();
+            using var cmd = con.CreateCommand();
+            cmd.CommandText = "DROP TRIGGER gedcom_branch_authority_membership_change;";
+            cmd.ExecuteNonQuery();
+        }
+        Expect<InvalidDataException>(() => SqliteRecovery.CreateBackup(
+            incompleteGedcomDb, Path.Combine(directory, "incomplete-gedcom.backup"), backupKey),
+            "backup rejects incomplete optional GEDCOM trigger schema");
+
+        var badCollabVerifierDb = Path.Combine(directory, "bad-collab-verifier.sqlite");
+        File.Copy(extendedDb, badCollabVerifierDb);
+        using (var con = new SqliteConnection($"Data Source={badCollabVerifierDb};Pooling=False"))
+        {
+            con.Open();
+            using var cmd = con.CreateCommand();
+            cmd.CommandText = "DELETE FROM collab_key_verifier;";
+            cmd.ExecuteNonQuery();
+        }
+        Expect<InvalidDataException>(() => SqliteRecovery.CreateBackup(
+            badCollabVerifierDb, Path.Combine(directory, "bad-collab-verifier.backup"), backupKey),
+            "backup rejects missing collaboration key verifier when collaboration records exist");
+    }
+    finally
+    {
+        CryptographicOperations.ZeroMemory(collabKey);
+    }
 }
 
 static void AssertRecoveryValidationBranches()

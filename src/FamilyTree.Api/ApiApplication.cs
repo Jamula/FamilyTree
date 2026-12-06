@@ -26,6 +26,7 @@ public static class ApiApplication
             _ = app.Services.GetRequiredService<SqliteFamilyStore>();
             _ = app.Services.GetRequiredService<SqlitePrincipalRegistry>();
             _ = app.Services.GetRequiredService<SqliteTreeReadSource>();
+            _ = app.Services.GetRequiredService<SqliteReviewedGedcomImportProvider>();
             _ = app.Services.GetRequiredService<X509Certificate2>();
         }
         
@@ -67,7 +68,7 @@ public static class ApiApplication
                 context.Response.Headers.CacheControl = "no-store";
                 return Results.Ok(new
                 {
-                    genealogyExchange = "GEDCOM 7 (planned adapter)",
+                    genealogyExchange = "GEDCOM 7 (authorized local loopback)",
                     treeDefaults = new TreeOptions(),
                     authorization = "local-loopback-oidc-cookie",
                     publicFamilyRecords = false,
@@ -92,6 +93,17 @@ public static class ApiApplication
                         "review",
                         "withdraw",
                         "audit"
+                    },
+                    gedcomCapabilities = new[]
+                    {
+                        "authority-grant",
+                        "authority-revoke",
+                        "import-preview",
+                        "import-stage",
+                        "import-review",
+                        "import-approve",
+                        "import-reject",
+                        "export"
                     }
                 });
             }
@@ -105,7 +117,8 @@ public static class ApiApplication
                 privateApi = false,
                 membershipActions = Array.Empty<string>(),
                 mutationCapabilities = Array.Empty<string>(),
-                profileClaimCapabilities = Array.Empty<string>()
+                profileClaimCapabilities = Array.Empty<string>(),
+                gedcomCapabilities = Array.Empty<string>()
             });
         }).WithName("Capabilities");
         return app;

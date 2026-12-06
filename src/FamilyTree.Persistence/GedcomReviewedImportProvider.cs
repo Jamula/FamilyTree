@@ -466,7 +466,7 @@ public sealed class SqliteReviewedGedcomImportProvider : IReviewedGedcomImportRe
         return (list, digest);
     }
 
-    private static Dictionary<string, GedcomConflictResolution> ValidateResolutions(
+    internal static Dictionary<string, GedcomConflictResolution> ValidateResolutions(
         GedcomDocument document,
         IReadOnlyList<GedcomReconciliationMatch> matches,
         IReadOnlyList<GedcomExistingPersonCandidate> authorizedCandidates,
@@ -500,7 +500,7 @@ public sealed class SqliteReviewedGedcomImportProvider : IReviewedGedcomImportRe
         return map;
     }
 
-    private static GedcomImportCommitPlan BuildCommitPlan(
+    internal static GedcomImportCommitPlan BuildCommitPlan(
         Guid familyId, Guid branchId, GedcomDocument document, IReadOnlyList<string> warnings,
         Dictionary<string, GedcomConflictResolution> resolutions, byte[] sourceBytes,
         string candidatesDigest)

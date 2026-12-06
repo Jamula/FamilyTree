@@ -37,6 +37,7 @@ internal static class PrivateApiMutationsAndClaimsAssertions
         await AssertDefaultOffFailClosedAsync();
         await AssertPrivateMutationsAndClaimsLifecycleAsync();
         Console.WriteLine("PASS private API scoped mutations, profile claims, security matrix and restart durability");
+        await PrivateApiGedcomAndTreeParamsAssertions.RunAsync();
     }
 
     private static void AssertBoundaryAndUnitBranches()
