@@ -530,8 +530,8 @@ public sealed class GratitudeWorkflowEntry
         return new GratitudeWorkflowEntry(
             Id, FamilyId, BranchId, SenderPrincipalId, RecipientPrincipalId,
             Visibility.PersonAndRecipient,
-            isSender ? false : SenderConsentGranted,
-            isRecipient ? false : RecipientConsentGranted,
+            !isSender && SenderConsentGranted,
+            !isRecipient && RecipientConsentGranted,
             GratitudeModerationStatus.Revoked,
             isModerator ? actorId : ModeratorPrincipalId,
             CreatedUtc, revokedUtc, _message);
@@ -722,6 +722,7 @@ public static class FeedbackPiiSanitizer
     private const string RedactedDate = "[REDACTED_DATE]";
     private const string RedactedHandle = "[REDACTED_HANDLE]";
     private const string RedactedPii = "[REDACTED_PII]";
+    private const string RedactedAddress = "[REDACTED_ADDRESS]";
     private const string RedactedTerm = "[REDACTED_TERM]";
 
     private static readonly TimeSpan RegexTimeout = TimeSpan.FromSeconds(1);
@@ -744,6 +745,18 @@ public static class FeedbackPiiSanitizer
 
     private static readonly Regex SsnPattern = new(
         @"\b\d{3}-\d{2}-\d{4}\b",
+        RegexOptions.Compiled, RegexTimeout);
+
+    private static readonly Regex AddressPattern = new(
+        @"\b\d{1,6}\s+[A-Za-z0-9.'\-]+(?:\s+[A-Za-z0-9.'\-]+){0,3}\s+(?:St(?:reet)?|Ave(?:nue)?|Rd|Road|Ln|Lane|Dr(?:ive)?|Blvd|Boulevard|Ct|Court|Pl|Place|Way|Cir(?:cle)?|Pkwy|Parkway|Terr?(?:ace)?|Apt|Suite|Unit)\b\.?",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase, RegexTimeout);
+
+    private static readonly Regex ZipPattern = new(
+        @"\b\d{5}(?:-\d{4})?\b",
+        RegexOptions.Compiled, RegexTimeout);
+
+    private static readonly Regex FamilyPhrasePattern = new(
+        @"\b[A-Z][a-z]{2,}\s+(?:family|branch|household|clan)\b",
         RegexOptions.Compiled, RegexTimeout);
 
     private static readonly Regex PhonePattern = new(
@@ -779,7 +792,8 @@ public static class FeedbackPiiSanitizer
         FeedbackSeverity severity,
         string? moderatorSummary,
         IReadOnlyCollection<string>? forbiddenTerms = null,
-        IReadOnlyCollection<Guid>? forbiddenIds = null)
+        IReadOnlyCollection<Guid>? forbiddenIds = null,
+        bool independentPublicationReviewApproved = false)
     {
         if (!Enum.IsDefined(topic) || !Enum.IsDefined(severity))
             throw new ArgumentException("Feedback classification is invalid.");
@@ -801,7 +815,13 @@ public static class FeedbackPiiSanitizer
             CollaborationTextGuard.HasForbiddenControlCharacters(moderatorSummary))
             throw new ArgumentException("Moderator summary is invalid.");
 
+        // Public drafts remain strictly canned unless an independent publication
+        // review approved including a scrubbed summary AND supplied family/member terms.
         var normalizedTerms = PrepareForbiddenTerms(forbiddenTerms);
+        if (!independentPublicationReviewApproved || normalizedTerms.Count == 0)
+            return new PublicFeedbackEscalationPayload(
+                title, canned.Body, labels, topic, severity, 0, true);
+
         var normalizedIds = PrepareForbiddenIds(forbiddenIds);
         var text = StripFormatAndNormalize(moderatorSummary).Trim();
         var redactions = 0;
@@ -814,9 +834,12 @@ public static class FeedbackPiiSanitizer
         text = ReplacePattern(text, UrlPattern, RedactedUrl, ref redactions);
         text = ReplacePattern(text, Ipv4Pattern, RedactedIp, ref redactions);
         text = ReplacePattern(text, SsnPattern, RedactedPii, ref redactions);
+        text = ReplacePattern(text, AddressPattern, RedactedAddress, ref redactions);
+        text = ReplacePattern(text, ZipPattern, RedactedAddress, ref redactions);
         text = ReplacePattern(text, DatePattern, RedactedDate, ref redactions);
         text = ReplacePattern(text, PhonePattern, RedactedPhone, ref redactions);
         text = ReplacePattern(text, HandlePattern, RedactedHandle, ref redactions);
+        text = ReplacePattern(text, FamilyPhrasePattern, RedactedTerm, ref redactions);
 
         foreach (var term in normalizedTerms)
             text = ReplaceTermFlexible(text, term, ref redactions);
@@ -854,9 +877,12 @@ public static class FeedbackPiiSanitizer
             UrlPattern.IsMatch(normalized) ||
             Ipv4Pattern.IsMatch(normalized) ||
             SsnPattern.IsMatch(normalized) ||
+            AddressPattern.IsMatch(normalized) ||
+            ZipPattern.IsMatch(normalized) ||
             PhonePattern.IsMatch(normalized) ||
             DatePattern.IsMatch(normalized) ||
-            HandlePattern.IsMatch(normalized))
+            HandlePattern.IsMatch(normalized) ||
+            FamilyPhrasePattern.IsMatch(normalized))
             return true;
 
         foreach (var id in normalizedIds)
@@ -879,19 +905,18 @@ public static class FeedbackPiiSanitizer
 
     private static List<string> PrepareForbiddenTerms(IReadOnlyCollection<string>? terms)
     {
-        var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         if (terms is null) return [];
-        foreach (var raw in terms)
+        var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var raw in terms.Where(static t => !string.IsNullOrWhiteSpace(t)))
         {
-            if (string.IsNullOrWhiteSpace(raw)) continue;
             var normalized = StripDiacritics(StripFormatAndNormalize(raw)).Trim();
             if (normalized.Length >= 2 && normalized.Any(char.IsLetterOrDigit))
                 set.Add(normalized);
-            foreach (var part in normalized.Split([' ', '-', '_', '.', ','],
-                StringSplitOptions.RemoveEmptyEntries))
+            foreach (var part in normalized
+                .Split([' ', '-', '_', '.', ','], StringSplitOptions.RemoveEmptyEntries)
+                .Where(static p => p.Length >= 3 && p.Any(char.IsLetterOrDigit)))
             {
-                if (part.Length >= 3 && part.Any(char.IsLetterOrDigit))
-                    set.Add(part);
+                set.Add(part);
             }
         }
 
@@ -900,11 +925,10 @@ public static class FeedbackPiiSanitizer
 
     private static List<string> PrepareForbiddenIds(IReadOnlyCollection<Guid>? ids)
     {
+        if (ids is null) return [];
         var list = new List<string>();
-        if (ids is null) return list;
-        foreach (var id in ids)
+        foreach (var id in ids.Where(static g => g != Guid.Empty))
         {
-            if (id == Guid.Empty) continue;
             list.Add(id.ToString("B"));
             list.Add(id.ToString("P"));
             list.Add(id.ToString("D"));
@@ -960,11 +984,8 @@ public static class FeedbackPiiSanitizer
     {
         var nfkc = input.Normalize(NormalizationForm.FormKC);
         var sb = new StringBuilder(nfkc.Length);
-        foreach (var ch in nfkc)
-        {
-            if (CharUnicodeInfo.GetUnicodeCategory(ch) != UnicodeCategory.Format)
-                sb.Append(ch);
-        }
+        foreach (var ch in nfkc.Where(static c => CharUnicodeInfo.GetUnicodeCategory(c) != UnicodeCategory.Format))
+            sb.Append(ch);
 
         return sb.ToString();
     }
@@ -973,11 +994,8 @@ public static class FeedbackPiiSanitizer
     {
         var decomposed = input.Normalize(NormalizationForm.FormD);
         var sb = new StringBuilder(decomposed.Length);
-        foreach (var ch in decomposed)
-        {
-            if (CharUnicodeInfo.GetUnicodeCategory(ch) != UnicodeCategory.NonSpacingMark)
-                sb.Append(ch);
-        }
+        foreach (var ch in decomposed.Where(static c => CharUnicodeInfo.GetUnicodeCategory(c) != UnicodeCategory.NonSpacingMark))
+            sb.Append(ch);
 
         return sb.ToString().Normalize(NormalizationForm.FormC);
     }
@@ -985,9 +1003,8 @@ public static class FeedbackPiiSanitizer
     private static string CollapseAlphanumerics(string input)
     {
         var sb = new StringBuilder(input.Length);
-        foreach (var ch in input)
-            if (char.IsLetterOrDigit(ch))
-                sb.Append(char.ToLowerInvariant(ch));
+        foreach (var ch in input.Where(char.IsLetterOrDigit))
+            sb.Append(char.ToLowerInvariant(ch));
         return sb.ToString();
     }
 }
@@ -1132,7 +1149,8 @@ public sealed class CollaborationFeedbackEntry
         bool submitterConsented,
         string? moderatorSummary,
         IReadOnlyCollection<string>? forbiddenTerms,
-        DateTimeOffset escalatedUtc)
+        DateTimeOffset escalatedUtc,
+        bool independentPublicationReviewApproved = false)
     {
         if (moderatorId == Guid.Empty ||
             moderatorId == SubmitterPrincipalId ||
@@ -1145,7 +1163,8 @@ public sealed class CollaborationFeedbackEntry
 
         var allForbiddenIds = new[] { Id, FamilyId, BranchId, SubmitterPrincipalId, moderatorId };
         var payload = FeedbackPiiSanitizer.BuildPublicEscalationPayload(
-            Topic, Severity, moderatorSummary, forbiddenTerms, allForbiddenIds);
+            Topic, Severity, moderatorSummary, forbiddenTerms, allForbiddenIds,
+            independentPublicationReviewApproved);
 
         var updated = new CollaborationFeedbackEntry(
             Id, FamilyId, BranchId, SubmitterPrincipalId, Topic, Severity,

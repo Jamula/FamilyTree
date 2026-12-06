@@ -140,8 +140,7 @@ public sealed class SqliteCollaborationStore : IDisposable
         var payload = contribution.RevealPayload(
             contributorPrincipalId, familyId, branchId,
             isModerator: false, viewerHasBranchPermission: false, viewerHasFieldPermission: false);
-        var encrypted = EncryptJson(ContributionPurpose, familyId, branchId, contribution.Id,
-            contributorPrincipalId, subjectPersonId, payload);
+        var encrypted = EncryptJson(BuildContributionAad(contribution), payload);
 
         using var con = Open();
         using var tx = con.BeginTransaction(deferred: false);
@@ -188,15 +187,20 @@ public sealed class SqliteCollaborationStore : IDisposable
         using var tx = con.BeginTransaction(deferred: false);
         var existing = LoadContributionRow(con, tx, familyId, branchId, contributionId);
         var reviewed = existing.Review(moderatorId, familyId, branchId, canModerate, approve, reviewedUtc);
+        var payload = reviewed.RevealPayload(
+            reviewed.ContributorPrincipalId, familyId, branchId,
+            isModerator: false, viewerHasBranchPermission: false, viewerHasFieldPermission: false);
+        var reencrypted = EncryptJson(BuildContributionAad(reviewed), payload);
 
         Exec(con, tx, """
             UPDATE collab_contributions
-            SET status=$status, moderator_id=$mod, reviewed_utc=$reviewed
+            SET status=$status, moderator_id=$mod, reviewed_utc=$reviewed, encrypted_payload=$payload
             WHERE id=$id AND family_id=$family AND branch_id=$branch;
             """,
             ("$status", reviewed.Status.ToString()),
             ("$mod", moderatorId.ToString("D")),
             ("$reviewed", FormatUtc(reviewedUtc)),
+            ("$payload", reencrypted),
             ("$id", contributionId.ToString("D")),
             ("$family", familyId.ToString("D")),
             ("$branch", branchId.ToString("D")));
@@ -224,15 +228,21 @@ public sealed class SqliteCollaborationStore : IDisposable
         var updated = existing.UpdateConsent(
             actorId, familyId, branchId, isAuthorizedConsentAuthority,
             subjectConsentVerified, mediaOwnerConsentVerified, guardianConsentVerified);
+        var payload = updated.RevealPayload(
+            updated.ContributorPrincipalId, familyId, branchId,
+            isModerator: false, viewerHasBranchPermission: false, viewerHasFieldPermission: false);
+        var reencrypted = EncryptJson(BuildContributionAad(updated), payload);
 
         Exec(con, tx, """
             UPDATE collab_contributions
-            SET subject_consent=$sub, media_owner_consent=$media, guardian_consent=$guard
+            SET subject_consent=$sub, media_owner_consent=$media, guardian_consent=$guard,
+                encrypted_payload=$payload
             WHERE id=$id AND family_id=$family AND branch_id=$branch;
             """,
             ("$sub", subjectConsentVerified ? 1 : 0),
             ("$media", mediaOwnerConsentVerified ? 1 : 0),
             ("$guard", guardianConsentVerified ? 1 : 0),
+            ("$payload", reencrypted),
             ("$id", contributionId.ToString("D")),
             ("$family", familyId.ToString("D")),
             ("$branch", branchId.ToString("D")));
@@ -254,18 +264,23 @@ public sealed class SqliteCollaborationStore : IDisposable
         using var tx = con.BeginTransaction(deferred: false);
         var existing = LoadContributionRow(con, tx, familyId, branchId, contributionId);
         var revoked = existing.Revoke(actorId, familyId, branchId, canModerate, revokedUtc);
+        var payload = revoked.RevealPayload(
+            revoked.ContributorPrincipalId, familyId, branchId,
+            isModerator: false, viewerHasBranchPermission: false, viewerHasFieldPermission: false);
+        var reencrypted = EncryptJson(BuildContributionAad(revoked), payload);
 
         Exec(con, tx, """
             UPDATE collab_contributions
             SET visibility=$vis, status=$status,
                 subject_consent=0, media_owner_consent=0, guardian_consent=0,
-                moderator_id=$mod, reviewed_utc=$revoked
+                moderator_id=$mod, reviewed_utc=$revoked, encrypted_payload=$payload
             WHERE id=$id AND family_id=$family AND branch_id=$branch;
             """,
             ("$vis", revoked.Visibility.ToString()),
             ("$status", revoked.Status.ToString()),
             ("$mod", (object?)revoked.ModeratorPrincipalId?.ToString("D") ?? DBNull.Value),
             ("$revoked", FormatUtc(revokedUtc)),
+            ("$payload", reencrypted),
             ("$id", contributionId.ToString("D")),
             ("$family", familyId.ToString("D")),
             ("$branch", branchId.ToString("D")));
@@ -345,8 +360,7 @@ public sealed class SqliteCollaborationStore : IDisposable
     {
         var entry = GratitudeWorkflowEntry.Create(
             familyId, branchId, senderPrincipalId, recipientPrincipalId, message, createdUtc);
-        var encrypted = EncryptText(GratitudePurpose, familyId, branchId, entry.Id,
-            senderPrincipalId, recipientPrincipalId,
+        var encrypted = EncryptText(BuildGratitudeAad(entry),
             entry.RevealMessage(senderPrincipalId, familyId, branchId, viewerHasBranchPermission: false));
 
         using var con = Open();
@@ -388,11 +402,14 @@ public sealed class SqliteCollaborationStore : IDisposable
         using var tx = con.BeginTransaction(deferred: false);
         var existing = LoadGratitudeRow(con, tx, familyId, branchId, gratitudeId);
         var updated = existing.GrantConsent(actorId, familyId, branchId, requestBroaderDisplay, updatedUtc);
+        var reencrypted = EncryptText(BuildGratitudeAad(updated),
+            updated.RevealMessage(updated.SenderPrincipalId, familyId, branchId, viewerHasBranchPermission: false));
 
         Exec(con, tx, """
             UPDATE collab_gratitudes
             SET visibility=$vis, sender_consent=$sc, recipient_consent=$rc,
-                moderation_status=$ms, moderator_id=NULL, updated_utc=$updated
+                moderation_status=$ms, moderator_id=NULL, updated_utc=$updated,
+                encrypted_message=$msg
             WHERE id=$id AND family_id=$family AND branch_id=$branch;
             """,
             ("$vis", updated.Visibility.ToString()),
@@ -400,6 +417,7 @@ public sealed class SqliteCollaborationStore : IDisposable
             ("$rc", updated.RecipientConsentGranted ? 1 : 0),
             ("$ms", updated.ModerationStatus.ToString()),
             ("$updated", FormatUtc(updatedUtc)),
+            ("$msg", reencrypted),
             ("$id", gratitudeId.ToString("D")),
             ("$family", familyId.ToString("D")),
             ("$branch", branchId.ToString("D")));
@@ -422,16 +440,20 @@ public sealed class SqliteCollaborationStore : IDisposable
         using var tx = con.BeginTransaction(deferred: false);
         var existing = LoadGratitudeRow(con, tx, familyId, branchId, gratitudeId);
         var updated = existing.ModerateDisplay(moderatorId, familyId, branchId, canModerate, approve, reviewedUtc);
+        var reencrypted = EncryptText(BuildGratitudeAad(updated),
+            updated.RevealMessage(updated.SenderPrincipalId, familyId, branchId, viewerHasBranchPermission: false));
 
         Exec(con, tx, """
             UPDATE collab_gratitudes
-            SET visibility=$vis, moderation_status=$ms, moderator_id=$mod, updated_utc=$updated
+            SET visibility=$vis, moderation_status=$ms, moderator_id=$mod, updated_utc=$updated,
+                encrypted_message=$msg
             WHERE id=$id AND family_id=$family AND branch_id=$branch;
             """,
             ("$vis", updated.Visibility.ToString()),
             ("$ms", updated.ModerationStatus.ToString()),
             ("$mod", moderatorId.ToString("D")),
             ("$updated", FormatUtc(reviewedUtc)),
+            ("$msg", reencrypted),
             ("$id", gratitudeId.ToString("D")),
             ("$family", familyId.ToString("D")),
             ("$branch", branchId.ToString("D")));
@@ -454,11 +476,14 @@ public sealed class SqliteCollaborationStore : IDisposable
         using var tx = con.BeginTransaction(deferred: false);
         var existing = LoadGratitudeRow(con, tx, familyId, branchId, gratitudeId);
         var updated = existing.RevokeDisplay(actorId, familyId, branchId, canModerate, revokedUtc);
+        var reencrypted = EncryptText(BuildGratitudeAad(updated),
+            updated.RevealMessage(updated.SenderPrincipalId, familyId, branchId, viewerHasBranchPermission: false));
 
         Exec(con, tx, """
             UPDATE collab_gratitudes
             SET visibility=$vis, sender_consent=$sc, recipient_consent=$rc,
-                moderation_status=$ms, moderator_id=$mod, updated_utc=$updated
+                moderation_status=$ms, moderator_id=$mod, updated_utc=$updated,
+                encrypted_message=$msg
             WHERE id=$id AND family_id=$family AND branch_id=$branch;
             """,
             ("$vis", updated.Visibility.ToString()),
@@ -467,6 +492,7 @@ public sealed class SqliteCollaborationStore : IDisposable
             ("$ms", updated.ModerationStatus.ToString()),
             ("$mod", (object?)updated.ModeratorPrincipalId?.ToString("D") ?? DBNull.Value),
             ("$updated", FormatUtc(revokedUtc)),
+            ("$msg", reencrypted),
             ("$id", gratitudeId.ToString("D")),
             ("$family", familyId.ToString("D")),
             ("$branch", branchId.ToString("D")));
@@ -507,8 +533,7 @@ public sealed class SqliteCollaborationStore : IDisposable
             familyId, branchId, submitterPrincipalId, topic, severity, privateDetails, submittedUtc);
         var plaintext = entry.RevealToTrustedSubmitter(submitterPrincipalId, familyId, branchId);
         var contentHash = FeedbackPiiSanitizer.ComputeContentHash(plaintext);
-        var encrypted = EncryptText(FeedbackPurpose, familyId, branchId, entry.Id,
-            submitterPrincipalId, Guid.Empty, plaintext);
+        var encrypted = EncryptText(BuildFeedbackAad(entry), plaintext);
 
         using var con = Open();
         using var tx = con.BeginTransaction(deferred: false);
@@ -558,15 +583,18 @@ public sealed class SqliteCollaborationStore : IDisposable
         using var tx = con.BeginTransaction(deferred: false);
         var existing = LoadFeedbackRow(con, tx, familyId, branchId, feedbackId);
         var updated = existing.Triage(moderatorId, familyId, branchId, canModerate, nextStatus, triagedUtc);
+        var reencrypted = EncryptText(BuildFeedbackAad(updated),
+            updated.RevealToTrustedSubmitter(updated.SubmitterPrincipalId, familyId, branchId));
 
         Exec(con, tx, """
             UPDATE collab_feedback
-            SET status=$status, moderator_id=$mod, updated_utc=$updated
+            SET status=$status, moderator_id=$mod, updated_utc=$updated, encrypted_details=$details
             WHERE id=$id AND family_id=$family AND branch_id=$branch;
             """,
             ("$status", updated.Status.ToString()),
             ("$mod", moderatorId.ToString("D")),
             ("$updated", FormatUtc(triagedUtc)),
+            ("$details", reencrypted),
             ("$id", feedbackId.ToString("D")),
             ("$family", familyId.ToString("D")),
             ("$branch", branchId.ToString("D")));
@@ -585,7 +613,8 @@ public sealed class SqliteCollaborationStore : IDisposable
         bool submitterConsented,
         string? moderatorSummary,
         IReadOnlyCollection<string>? forbiddenTerms,
-        DateTimeOffset escalatedUtc)
+        DateTimeOffset escalatedUtc,
+        bool independentPublicationReviewApproved = false)
     {
         RequireIds(familyId, branchId, feedbackId);
         using var con = Open();
@@ -593,16 +622,19 @@ public sealed class SqliteCollaborationStore : IDisposable
         var existing = LoadFeedbackRow(con, tx, familyId, branchId, feedbackId);
         var (updated, payload) = existing.PreparePublicEscalation(
             moderatorId, familyId, branchId, canModerate, submitterConsented,
-            moderatorSummary, forbiddenTerms, escalatedUtc);
+            moderatorSummary, forbiddenTerms, escalatedUtc, independentPublicationReviewApproved);
+        var reencrypted = EncryptText(BuildFeedbackAad(updated),
+            updated.RevealToTrustedSubmitter(updated.SubmitterPrincipalId, familyId, branchId));
 
         Exec(con, tx, """
             UPDATE collab_feedback
-            SET status=$status, moderator_id=$mod, updated_utc=$updated
+            SET status=$status, moderator_id=$mod, updated_utc=$updated, encrypted_details=$details
             WHERE id=$id AND family_id=$family AND branch_id=$branch;
             """,
             ("$status", updated.Status.ToString()),
             ("$mod", moderatorId.ToString("D")),
             ("$updated", FormatUtc(escalatedUtc)),
+            ("$details", reencrypted),
             ("$id", feedbackId.ToString("D")),
             ("$family", familyId.ToString("D")),
             ("$branch", branchId.ToString("D")));
@@ -755,9 +787,10 @@ public sealed class SqliteCollaborationStore : IDisposable
         var createdUtc = ParseUtc(reader.GetString(14));
         DateTimeOffset? reviewedUtc = reader.IsDBNull(15) ? null : ParseUtc(reader.GetString(15));
         var blob = reader.GetFieldValue<byte[]>(16);
-
-        var payload = DecryptJson<SourcedContributionPayload>(
-            ContributionPurpose, familyId, branchId, id, contributorId, subjectId, blob);
+        var aad = BuildContributionAad(
+            familyId, branchId, id, contributorId, subjectId,
+            kind, visibility, status, occurredOn, consent, moderatorId, createdUtc, reviewedUtc);
+        var payload = DecryptJson<SourcedContributionPayload>(aad, blob);
 
         return SourcedContribution.Rehydrate(
             id, familyId, branchId, contributorId, subjectId,
@@ -793,8 +826,11 @@ public sealed class SqliteCollaborationStore : IDisposable
         Guid? moderatorId = reader.IsDBNull(9) ? null : ParseGuid(reader.GetString(9), "moderator id");
         var createdUtc = ParseUtc(reader.GetString(10));
         var updatedUtc = ParseUtc(reader.GetString(11));
-        var message = DecryptText(GratitudePurpose, familyId, branchId, id, senderId, recipientId,
-            reader.GetFieldValue<byte[]>(12));
+        var aad = BuildGratitudeAad(
+            familyId, branchId, id, senderId, recipientId,
+            visibility, senderConsent, recipientConsent, modStatus,
+            moderatorId, createdUtc, updatedUtc);
+        var message = DecryptText(aad, reader.GetFieldValue<byte[]>(12));
 
         return GratitudeWorkflowEntry.Rehydrate(
             id, familyId, branchId, senderId, recipientId,
@@ -826,8 +862,10 @@ public sealed class SqliteCollaborationStore : IDisposable
         Guid? moderatorId = reader.IsDBNull(7) ? null : ParseGuid(reader.GetString(7), "moderator id");
         var createdUtc = ParseUtc(reader.GetString(8));
         var updatedUtc = ParseUtc(reader.GetString(9));
-        var details = DecryptText(FeedbackPurpose, familyId, branchId, id, submitterId, Guid.Empty,
-            reader.GetFieldValue<byte[]>(10));
+        var aad = BuildFeedbackAad(
+            familyId, branchId, id, submitterId, topic, severity, status,
+            moderatorId, createdUtc, updatedUtc);
+        var details = DecryptText(aad, reader.GetFieldValue<byte[]>(10));
 
         return CollaborationFeedbackEntry.Rehydrate(
             id, familyId, branchId, submitterId, topic, severity, status,
@@ -840,6 +878,7 @@ public sealed class SqliteCollaborationStore : IDisposable
         using (var cmd = Cmd(con, tx, "SELECT envelope FROM collab_key_verifier WHERE id=1;"))
             envelope = cmd.ExecuteScalar() as byte[];
 
+        var verifierAad = Encoding.UTF8.GetBytes(KeyVerifierPurpose);
         if (envelope is null)
         {
             var populated = Scalar<long>(con, tx, """
@@ -851,31 +890,22 @@ public sealed class SqliteCollaborationStore : IDisposable
                 throw new InvalidDataException("Unverified existing collaboration database key.");
 
             Exec(con, tx, "INSERT INTO collab_key_verifier(id, envelope) VALUES(1, $env);",
-                ("$env", EncryptText(KeyVerifierPurpose, Guid.Empty, Guid.Empty, Guid.Empty,
-                    Guid.Empty, Guid.Empty, KeyVerifierValue)));
+                ("$env", EncryptText(verifierAad, KeyVerifierValue)));
         }
         else if (!string.Equals(
-            DecryptText(KeyVerifierPurpose, Guid.Empty, Guid.Empty, Guid.Empty,
-                Guid.Empty, Guid.Empty, envelope),
+            DecryptText(verifierAad, envelope),
             KeyVerifierValue, StringComparison.Ordinal))
         {
             throw new InvalidDataException("Invalid collaboration database encryption key.");
         }
     }
 
-    private byte[] EncryptJson<T>(
-        string purpose, Guid familyId, Guid branchId, Guid recordId,
-        Guid actorId, Guid targetId, T value)
-    {
-        var json = JsonSerializer.Serialize(value);
-        return EncryptText(purpose, familyId, branchId, recordId, actorId, targetId, json);
-    }
+    private byte[] EncryptJson<T>(byte[] associatedData, T value) =>
+        EncryptText(associatedData, JsonSerializer.Serialize(value));
 
-    private T DecryptJson<T>(
-        string purpose, Guid familyId, Guid branchId, Guid recordId,
-        Guid actorId, Guid targetId, byte[] envelope)
+    private T DecryptJson<T>(byte[] associatedData, byte[] envelope)
     {
-        var json = DecryptText(purpose, familyId, branchId, recordId, actorId, targetId, envelope);
+        var json = DecryptText(associatedData, envelope);
         try
         {
             return JsonSerializer.Deserialize<T>(json)
@@ -887,9 +917,7 @@ public sealed class SqliteCollaborationStore : IDisposable
         }
     }
 
-    private byte[] EncryptText(
-        string purpose, Guid familyId, Guid branchId, Guid recordId,
-        Guid actorId, Guid targetId, string plaintext)
+    private byte[] EncryptText(byte[] associatedData, string plaintext)
     {
         var clear = Encoding.UTF8.GetBytes(plaintext);
         try
@@ -898,8 +926,7 @@ public sealed class SqliteCollaborationStore : IDisposable
             var cipher = new byte[clear.Length];
             var tag = new byte[16];
             using var aes = new AesGcm(_key, 16);
-            aes.Encrypt(nonce, clear, cipher, tag,
-                BuildAssociatedData(purpose, familyId, branchId, recordId, actorId, targetId));
+            aes.Encrypt(nonce, clear, cipher, tag, associatedData);
             return [.. nonce, .. tag, .. cipher];
         }
         finally
@@ -908,9 +935,7 @@ public sealed class SqliteCollaborationStore : IDisposable
         }
     }
 
-    private string DecryptText(
-        string purpose, Guid familyId, Guid branchId, Guid recordId,
-        Guid actorId, Guid targetId, byte[] envelope)
+    private string DecryptText(byte[] associatedData, byte[] envelope)
     {
         if (envelope.Length < 28)
             throw new InvalidDataException("Encrypted collaboration record is invalid.");
@@ -919,8 +944,7 @@ public sealed class SqliteCollaborationStore : IDisposable
         {
             using var aes = new AesGcm(_key, 16);
             aes.Decrypt(envelope.AsSpan(0, 12), envelope.AsSpan(28),
-                envelope.AsSpan(12, 16), clear,
-                BuildAssociatedData(purpose, familyId, branchId, recordId, actorId, targetId));
+                envelope.AsSpan(12, 16), clear, associatedData);
             return Encoding.UTF8.GetString(clear);
         }
         catch (CryptographicException ex)
@@ -933,16 +957,84 @@ public sealed class SqliteCollaborationStore : IDisposable
         }
     }
 
-    private static byte[] BuildAssociatedData(
-        string purpose, Guid familyId, Guid branchId, Guid recordId, Guid actorId, Guid targetId) =>
-        [
-            .. Encoding.UTF8.GetBytes(purpose),
-            .. familyId.ToByteArray(),
-            .. branchId.ToByteArray(),
-            .. recordId.ToByteArray(),
-            .. actorId.ToByteArray(),
-            .. targetId.ToByteArray()
-        ];
+    private static byte[] BuildContributionAad(SourcedContribution entry) =>
+        BuildContributionAad(
+            entry.FamilyId, entry.BranchId, entry.Id, entry.ContributorPrincipalId, entry.SubjectPersonId,
+            entry.Kind, entry.Visibility, entry.Status, entry.OccurredOn, entry.Consent,
+            entry.ModeratorPrincipalId, entry.CreatedUtc, entry.ReviewedUtc);
+
+    private static byte[] BuildContributionAad(
+        Guid familyId, Guid branchId, Guid id, Guid contributorId, Guid subjectId,
+        MemberContributionKind kind, Visibility visibility, CollaborationContributionStatus status,
+        DateOnly? occurredOn, ContributionConsentState consent, Guid? moderatorId,
+        DateTimeOffset createdUtc, DateTimeOffset? reviewedUtc) =>
+        Encoding.UTF8.GetBytes(string.Join('|',
+            ContributionPurpose,
+            familyId.ToString("D"),
+            branchId.ToString("D"),
+            id.ToString("D"),
+            contributorId.ToString("D"),
+            subjectId.ToString("D"),
+            kind.ToString(),
+            visibility.ToString(),
+            status.ToString(),
+            occurredOn?.ToString("O", CultureInfo.InvariantCulture) ?? "-",
+            consent.SubjectIsMinor ? "1" : "0",
+            consent.SubjectConsentVerified ? "1" : "0",
+            consent.MediaOwnerConsentVerified ? "1" : "0",
+            consent.GuardianConsentVerified ? "1" : "0",
+            moderatorId?.ToString("D") ?? "-",
+            FormatUtc(createdUtc),
+            reviewedUtc is DateTimeOffset rev ? FormatUtc(rev) : "-"));
+
+    private static byte[] BuildGratitudeAad(GratitudeWorkflowEntry entry) =>
+        BuildGratitudeAad(
+            entry.FamilyId, entry.BranchId, entry.Id, entry.SenderPrincipalId, entry.RecipientPrincipalId,
+            entry.Visibility, entry.SenderConsentGranted, entry.RecipientConsentGranted,
+            entry.ModerationStatus, entry.ModeratorPrincipalId, entry.CreatedUtc, entry.UpdatedUtc);
+
+    private static byte[] BuildGratitudeAad(
+        Guid familyId, Guid branchId, Guid id, Guid senderId, Guid recipientId,
+        Visibility visibility, bool senderConsent, bool recipientConsent,
+        GratitudeModerationStatus moderationStatus, Guid? moderatorId,
+        DateTimeOffset createdUtc, DateTimeOffset updatedUtc) =>
+        Encoding.UTF8.GetBytes(string.Join('|',
+            GratitudePurpose,
+            familyId.ToString("D"),
+            branchId.ToString("D"),
+            id.ToString("D"),
+            senderId.ToString("D"),
+            recipientId.ToString("D"),
+            visibility.ToString(),
+            senderConsent ? "1" : "0",
+            recipientConsent ? "1" : "0",
+            moderationStatus.ToString(),
+            moderatorId?.ToString("D") ?? "-",
+            FormatUtc(createdUtc),
+            FormatUtc(updatedUtc)));
+
+    private static byte[] BuildFeedbackAad(CollaborationFeedbackEntry entry) =>
+        BuildFeedbackAad(
+            entry.FamilyId, entry.BranchId, entry.Id, entry.SubmitterPrincipalId,
+            entry.Topic, entry.Severity, entry.Status, entry.ModeratorPrincipalId,
+            entry.CreatedUtc, entry.UpdatedUtc);
+
+    private static byte[] BuildFeedbackAad(
+        Guid familyId, Guid branchId, Guid id, Guid submitterId,
+        FeedbackTopic topic, FeedbackSeverity severity, FeedbackWorkflowStatus status,
+        Guid? moderatorId, DateTimeOffset createdUtc, DateTimeOffset updatedUtc) =>
+        Encoding.UTF8.GetBytes(string.Join('|',
+            FeedbackPurpose,
+            familyId.ToString("D"),
+            branchId.ToString("D"),
+            id.ToString("D"),
+            submitterId.ToString("D"),
+            topic.ToString(),
+            severity.ToString(),
+            status.ToString(),
+            moderatorId?.ToString("D") ?? "-",
+            FormatUtc(createdUtc),
+            FormatUtc(updatedUtc)));
 
     private SqliteConnection Open()
     {

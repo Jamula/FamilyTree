@@ -500,6 +500,38 @@ internal static class CollaborationWorkflowAssertions
             "Tree zoom button overlaps label on narrow viewport.", BaseTime.AddMinutes(12), limiter);
         Check(afterExpiry.Status == FeedbackWorkflowStatus.Submitted, "expired rate-limit window prunes cleanly");
 
+        // Default escalation without independent publication review stays strictly canned
+        var defaultUnreviewed = FeedbackPiiSanitizer.BuildPublicEscalationPayload(
+            FeedbackTopic.Accessibility, FeedbackSeverity.High,
+            "The fictional Alderwick family lives at 42 Example Lane 98101.",
+            ["Oakridge"], [family]);
+        Check(defaultUnreviewed.FellBackToCannedTemplate &&
+            !defaultUnreviewed.Body.Contains("Alderwick", StringComparison.OrdinalIgnoreCase) &&
+            !defaultUnreviewed.Body.Contains("42 Example Lane", StringComparison.OrdinalIgnoreCase),
+            "default escalation without independent publication review stays strictly canned");
+
+        // Independent publication review without non-empty forbiddenTerms fails closed to canned
+        var missingBlocklist = FeedbackPiiSanitizer.BuildPublicEscalationPayload(
+            FeedbackTopic.Accessibility, FeedbackSeverity.High,
+            "The fictional Alderwick family lives at 42 Example Lane.",
+            null, [family], independentPublicationReviewApproved: true);
+        Check(missingBlocklist.FellBackToCannedTemplate &&
+            !missingBlocklist.Body.Contains("Alderwick", StringComparison.OrdinalIgnoreCase),
+            "missing forbiddenTerms blocklist fails closed to canned template");
+
+        // Even when independent review is approved and Alderwick is omitted from forbiddenTerms,
+        // family phrase, street address, and ZIP code are redacted deterministically
+        var addressAndFamilyScrub = FeedbackPiiSanitizer.BuildPublicEscalationPayload(
+            FeedbackTopic.Usability, FeedbackSeverity.Low,
+            "The fictional Alderwick family lives at 42 Example Lane, ZIP 98101; zoom button clipped.",
+            ["Oakridge"], [family], independentPublicationReviewApproved: true);
+        Check(!addressAndFamilyScrub.FellBackToCannedTemplate &&
+            !addressAndFamilyScrub.Body.Contains("Alderwick", StringComparison.OrdinalIgnoreCase) &&
+            !addressAndFamilyScrub.Body.Contains("42 Example Lane", StringComparison.OrdinalIgnoreCase) &&
+            !addressAndFamilyScrub.Body.Contains("98101", StringComparison.OrdinalIgnoreCase) &&
+            addressAndFamilyScrub.Body.Contains("zoom button clipped", StringComparison.OrdinalIgnoreCase),
+            "street addresses, ZIP codes, and family phrases are stripped");
+
         // Adversarial PII / member-ID / family-name stripping
         var forbiddenTerms = new[] { "Oakridge", "Avery North", "Pinehollow Branch", "x", " ", "---" };
         var leakedId = Guid.NewGuid();
@@ -511,7 +543,8 @@ internal static class CollaborationWorkflowAssertions
 
         var sanitized = FeedbackPiiSanitizer.BuildPublicEscalationPayload(
             FeedbackTopic.Accessibility, FeedbackSeverity.High,
-            adversarialSummary, forbiddenTerms, [family, branch, member1, moderator, leakedId]);
+            adversarialSummary, forbiddenTerms, [family, branch, member1, moderator, leakedId],
+            independentPublicationReviewApproved: true);
 
         var serializedPayload = JsonSerializer.Serialize(sanitized);
         Check(!sanitized.FellBackToCannedTemplate && sanitized.RedactionsApplied >= 12,
@@ -537,7 +570,8 @@ internal static class CollaborationWorkflowAssertions
         // Obfuscated character-split name triggers fail-closed fallback to pure canned template
         var splitAttack = FeedbackPiiSanitizer.BuildPublicEscalationPayload(
             FeedbackTopic.Security, FeedbackSeverity.High,
-            "Bug seen in O.a.k.r.i.d.g.e tree view", ["Oakridge"], [family]);
+            "Bug seen in O.a.k.r.i.d.g.e tree view", ["Oakridge"], [family],
+            independentPublicationReviewApproved: true);
         Check(splitAttack.FellBackToCannedTemplate &&
             !splitAttack.Body.Contains("O.a.k.r.i.d.g.e", StringComparison.OrdinalIgnoreCase),
             "obfuscated split family name fails closed to canned template");
@@ -545,7 +579,8 @@ internal static class CollaborationWorkflowAssertions
         // Placeholder-only summary falls back to pure canned template
         var onlyPii = FeedbackPiiSanitizer.BuildPublicEscalationPayload(
             FeedbackTopic.Other, FeedbackSeverity.Low,
-            $"avery@example.invalid {leakedId:D}", null, [leakedId]);
+            $"avery@example.invalid {leakedId:D}", ["Oakridge"], [leakedId],
+            independentPublicationReviewApproved: true);
         Check(onlyPii.FellBackToCannedTemplate && !onlyPii.Body.Contains("Sanitized summary:", StringComparison.Ordinal),
             "placeholder-only summary falls back to canned template");
 
@@ -563,6 +598,9 @@ internal static class CollaborationWorkflowAssertions
 
         // ContainsSensitiveLeak direct checks
         Check(FeedbackPiiSanitizer.ContainsSensitiveLeak("contact a@b.co"), "email leak detected");
+        Check(FeedbackPiiSanitizer.ContainsSensitiveLeak("lives at 42 Example Lane"), "address leak detected");
+        Check(FeedbackPiiSanitizer.ContainsSensitiveLeak("zip 98101"), "zip leak detected");
+        Check(FeedbackPiiSanitizer.ContainsSensitiveLeak("Alderwick family notes"), "family phrase leak detected");
         Check(FeedbackPiiSanitizer.ContainsSensitiveLeak("id " + leakedId.ToString("D"), null, [Guid.Empty, leakedId]), "guid leak detected");
         Check(FeedbackPiiSanitizer.ContainsSensitiveLeak("token Oakridge", ["Oakridge"]), "term leak detected");
         Check(FeedbackPiiSanitizer.ContainsSensitiveLeak("token O-a-k-r-i-d-g-e", ["Oakridge"]), "collapsed term leak detected");
@@ -611,7 +649,8 @@ internal static class CollaborationWorkflowAssertions
 
         var (escalated, escPayload) = triaged.PreparePublicEscalation(
             moderator, family, branch, true, true,
-            $"Zoom overlaps in Oakridge branch for {member1:D}", ["Oakridge"], BaseTime.AddMinutes(3));
+            $"Zoom overlaps in Oakridge branch for {member1:D}", ["Oakridge"], BaseTime.AddMinutes(3),
+            independentPublicationReviewApproved: true);
         Check(escalated.Status == FeedbackWorkflowStatus.Escalated &&
             !escPayload.Body.Contains("Oakridge", StringComparison.OrdinalIgnoreCase) &&
             !escPayload.Body.Contains(member1.ToString("D"), StringComparison.OrdinalIgnoreCase),
@@ -645,9 +684,9 @@ internal static class CollaborationWorkflowAssertions
 
     private static void VerifySqliteCollaborationPersistence()
     {
-        var tempDir = Path.Combine(Path.GetTempPath(), "familytree-collab-" + Guid.NewGuid().ToString("N"));
+        var tempDir = Path.Join(Path.GetTempPath(), "familytree-collab-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(tempDir);
-        var dbPath = Path.Combine(tempDir, "collab.sqlite");
+        var dbPath = Path.Join(tempDir, "collab.sqlite");
         var key = RandomNumberGenerator.GetBytes(32);
         var wrongKey = RandomNumberGenerator.GetBytes(32);
 
@@ -801,8 +840,10 @@ internal static class CollaborationWorkflowAssertions
                 var (escalatedFb, payload) = reopened.PreparePublicFeedbackEscalation(
                     familyA, branchA, feedbackId, moderator, true, true,
                     $"Zoom clipping reported by Avery North ({contributor:D}) in Oakridge, email avery@example.invalid",
-                    ["Oakridge", "Avery North"], BaseTime.AddMinutes(6));
+                    ["Oakridge", "Avery North"], BaseTime.AddMinutes(6),
+                    independentPublicationReviewApproved: true);
                 Check(escalatedFb.Status == FeedbackWorkflowStatus.Escalated &&
+                    !payload.FellBackToCannedTemplate &&
                     !payload.Body.Contains("Oakridge", StringComparison.OrdinalIgnoreCase) &&
                     !payload.Body.Contains("Avery", StringComparison.OrdinalIgnoreCase) &&
                     !payload.Body.Contains("avery@example.invalid", StringComparison.OrdinalIgnoreCase) &&
@@ -898,10 +939,56 @@ internal static class CollaborationWorkflowAssertions
             Expect<InvalidDataException>(() => s.ReadFeedbackForSubmitter(familyB, branchA, feedbackId, contributor),
                 "cross-family transplanted feedback fails AAD authentication");
 
+        // 3b. Forged valid consent/moderation metadata without encryption key -> AAD mismatch fails closed!
+        var forgeCopy = dbPath + ".tamper-forge";
+        File.Copy(dbPath, forgeCopy, overwrite: true);
+        Guid unconsentedStoryId, privateGratId, submittedFbId;
+        using (var s = new SqliteCollaborationStore(forgeCopy, key))
+        {
+            var s1 = s.SubmitContribution(
+                familyA, branchA, contributor, subject, MemberContributionKind.Story,
+                "Fictional adult unconsented story.", "Fictional source", null, subjectIsMinor: false,
+                null, BaseTime.AddHours(3));
+            s.ReviewContribution(familyA, branchA, s1.Id, moderator, true, true, BaseTime.AddHours(3).AddMinutes(1));
+            unconsentedStoryId = s1.Id;
+
+            var g1 = s.CreateGratitude(familyA, branchA, contributor, recipient, "Fictional private thanks.", BaseTime.AddHours(3));
+            privateGratId = g1.Id;
+
+            var f1 = s.SubmitFeedback(familyA, branchA, recipient, FeedbackTopic.Usability, FeedbackSeverity.Low,
+                "Fictional submitted feedback.", BaseTime.AddHours(4));
+            submittedFbId = f1.Id;
+        }
+
+        // Attacker flips subject_consent 0 -> 1 directly in SQLite on approved adult story
+        RunRawSql(forgeCopy, "UPDATE collab_contributions SET subject_consent=1 WHERE id=$id;",
+            ("$id", unconsentedStoryId.ToString("D")));
+        // Attacker forges valid BranchMembers + consents + Approved + moderator on private gratitude
+        RunRawSql(forgeCopy, """
+            UPDATE collab_gratitudes
+            SET visibility='BranchMembers', sender_consent=1, recipient_consent=1,
+                moderation_status='Approved', moderator_id=$mod
+            WHERE id=$id;
+            """,
+            ("$mod", moderator.ToString("D")), ("$id", privateGratId.ToString("D")));
+        // Attacker forges valid Triaged + moderator on submitted feedback
+        RunRawSql(forgeCopy, "UPDATE collab_feedback SET status='Triaged', moderator_id=$mod WHERE id=$id;",
+            ("$mod", moderator.ToString("D")), ("$id", submittedFbId.ToString("D")));
+
+        using (var s = new SqliteCollaborationStore(forgeCopy, key))
+        {
+            Expect<InvalidDataException>(() => s.ReadContribution(familyA, branchA, unconsentedStoryId, viewer, false, true, true),
+                "forged subject_consent=1 fails AES-GCM AAD authentication");
+            Expect<InvalidDataException>(() => s.ReadGratitude(familyA, branchA, privateGratId, viewer, true),
+                "forged gratitude visibility/consent/moderation metadata fails AES-GCM AAD authentication");
+            Expect<InvalidDataException>(() => s.ReadFeedbackForSubmitter(familyA, branchA, submittedFbId, recipient),
+                "forged feedback moderation metadata fails AES-GCM AAD authentication");
+        }
+
         // 4. Corrupt JSON and "null" JSON inside validly encrypted contribution payload -> InvalidDataException
         var jsonCopy = dbPath + ".tamper-json";
         File.Copy(dbPath, jsonCopy, overwrite: true);
-        var aad = BuildContributionAad(familyA, branchA, storyId, contributor, subject);
+        var aad = BuildStoryAad(familyA, branchA, storyId, contributor, subject, moderator);
         RunRawSql(jsonCopy, "UPDATE collab_contributions SET encrypted_payload=$b WHERE id=$id;",
             ("$b", EncryptWithKey(key, aad, "{not-valid-json")), ("$id", storyId.ToString("D")));
         using (var s = new SqliteCollaborationStore(jsonCopy, key))
@@ -951,12 +1038,7 @@ internal static class CollaborationWorkflowAssertions
         // 7. Wrong verifier plaintext encrypted with same key -> InvalidDataException
         var badVerifierCopy = dbPath + ".bad-verifier";
         File.Copy(dbPath, badVerifierCopy, overwrite: true);
-        byte[] verifierAad =
-        [
-            .. Encoding.UTF8.GetBytes("collab.key-verifier.v1"),
-            .. Guid.Empty.ToByteArray(), .. Guid.Empty.ToByteArray(),
-            .. Guid.Empty.ToByteArray(), .. Guid.Empty.ToByteArray(), .. Guid.Empty.ToByteArray()
-        ];
+        var verifierAad = Encoding.UTF8.GetBytes("collab.key-verifier.v1");
         RunRawSql(badVerifierCopy, "UPDATE collab_key_verifier SET envelope=$e WHERE id=1;",
             ("$e", EncryptWithKey(key, verifierAad, "wrong-verifier-value")));
         Expect<InvalidDataException>(() => new SqliteCollaborationStore(badVerifierCopy, key),
@@ -1002,12 +1084,22 @@ internal static class CollaborationWorkflowAssertions
         cmd.ExecuteNonQuery();
     }
 
-    private static byte[] BuildContributionAad(Guid family, Guid branch, Guid id, Guid contributor, Guid subject) =>
-        [
-            .. Encoding.UTF8.GetBytes("collab.contribution.v1"),
-            .. family.ToByteArray(), .. branch.ToByteArray(),
-            .. id.ToByteArray(), .. contributor.ToByteArray(), .. subject.ToByteArray()
-        ];
+    private static byte[] BuildStoryAad(Guid family, Guid branch, Guid id, Guid contributor, Guid subject, Guid moderator) =>
+        Encoding.UTF8.GetBytes(string.Join('|',
+            "collab.contribution.v1",
+            family.ToString("D"),
+            branch.ToString("D"),
+            id.ToString("D"),
+            contributor.ToString("D"),
+            subject.ToString("D"),
+            "Story",
+            "PersonAndRecipient",
+            "Approved",
+            "1991-10-12",
+            "1", "1", "0", "1",
+            moderator.ToString("D"),
+            BaseTime.ToUniversalTime().ToString("O", System.Globalization.CultureInfo.InvariantCulture),
+            BaseTime.AddMinutes(1).ToUniversalTime().ToString("O", System.Globalization.CultureInfo.InvariantCulture)));
 
     private static byte[] EncryptWithKey(byte[] key, byte[] aad, string plaintext)
     {
