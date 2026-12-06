@@ -31,11 +31,18 @@ export class EventDeduplicator {
     }
 
     const nowMs = Number.isFinite(event.receivedAtMs) ? event.receivedAtMs : 0;
+    // Include state-transition attributes so distinct check completions or
+    // status transitions within the burst window are never silently dropped.
     const burstKey = [
       event.repository ?? 'unknown',
       event.type ?? 'unknown',
       event.pr ?? event.issue ?? 'repo',
-      event.head ?? 'none'
+      event.head ?? 'none',
+      event.action ?? '',
+      event.checkName ?? '',
+      event.status ?? '',
+      event.conclusion ?? '',
+      event.reviewState ?? ''
     ].join('|');
 
     const lastSeen = this.recentBurstKeys.get(burstKey);

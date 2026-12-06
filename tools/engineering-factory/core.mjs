@@ -399,7 +399,9 @@ export function planDispatch(policy, items, runtimeState = {}, nowMs = 0) {
     return Object.freeze({ ok: false, reason: 'PROVIDER_UNKNOWN', dispatches: Object.freeze([]), skipped: Object.freeze([]) });
   }
 
-  const graph = analyzeDependencies(items);
+  const graph = isPlainObject(runtimeState.dependencyGraph) && Array.isArray(runtimeState.dependencyGraph.readyIssues)
+    ? runtimeState.dependencyGraph
+    : analyzeDependencies(items);
   if (!graph.valid) {
     return Object.freeze({
       ok: false,
@@ -431,7 +433,16 @@ export function planDispatch(policy, items, runtimeState = {}, nowMs = 0) {
     }
   }
 
-  let slots = Math.max(0, policy.maxActive - liveActiveIssues.size);
+  // Reconcile authoritative activeCount with claim ledger; fail closed if activeCount is invalid.
+  let authoritativeActive = liveActiveIssues.size;
+  if (Object.hasOwn(runtimeState, 'activeCount')) {
+    if (!isNonNegativeInt(runtimeState.activeCount)) {
+      return Object.freeze({ ok: false, reason: 'BUDGET_OR_CONCURRENCY', dispatches: Object.freeze([]), skipped: Object.freeze([]) });
+    }
+    authoritativeActive = Math.max(liveActiveIssues.size, runtimeState.activeCount);
+  }
+
+  let slots = Math.max(0, policy.maxActive - authoritativeActive);
   const dispatches = [];
   const skipped = [];
 
@@ -682,6 +693,24 @@ export function reconcileRepository(policy, repoSnapshot, runtimeState = {}, now
       continue;
     }
 
+    // Enforce full repository dependency graph before evaluating PR eligibility.
+    if (!graph.readyIssues.includes(item.issue)) {
+      decisions.push(
+        Object.freeze({
+          issue: item.issue,
+          pr: item.pr,
+          stage: 'review',
+          reason: 'DEPENDENCIES_BLOCKED',
+          idempotencyKey,
+          plannedAction: 'BLOCKED_IN_REVIEW',
+          executed: false,
+          shadow: true,
+          evidence
+        })
+      );
+      continue;
+    }
+
     const evalResult = evaluate(policy, {
       ...item,
       policySource: repoSnapshot.policySource,
@@ -766,9 +795,11 @@ export function reconcileRepository(policy, repoSnapshot, runtimeState = {}, now
     {
       rateLimited: repoSnapshot.rateLimited,
       remainingCredits: repoSnapshot.remainingCredits,
+      activeCount: repoSnapshot.activeCount,
       providerReady: repoSnapshot.providerReady,
       activeClaims,
-      processedKeys: [...processedKeys]
+      processedKeys: [...processedKeys],
+      dependencyGraph: graph
     },
     nowMs
   );

@@ -499,3 +499,49 @@ test('reconcileRepository executes full state machine, serialization, orphan rec
   assert.equal(byIssue.get(11).stage, 'review');
   assert.equal(byIssue.get(11).reason, 'REVIEW_MISSING');
 });
+
+test('reconcileRepository enforces authoritative dependency graph on PRs/dispatch and authoritative activeCount', () => {
+  // Upstream PR #201 is NOT acceptanceComplete, even though downstream edge says accepted: true.
+  // Both dependent PR #202 and dependent queued issue #203 must fail closed with DEPENDENCIES_BLOCKED.
+  const depGraphSnap = {
+    policySource: 'trusted-default-branch',
+    repository: policy.repository,
+    rateLimited: false,
+    remainingCredits: 50,
+    activeCount: 0,
+    providerReady: true,
+    mainHealthy: true,
+    items: [
+      { ...snapshot, issue: 201, pr: 301, acceptanceComplete: false, dependencies: [] },
+      { ...snapshot, issue: 202, pr: 302, dependencies: [{ issue: 201, accepted: true }] },
+      { issue: 203, pr: null, priority: 1, dependencies: [{ issue: 201, accepted: true }] }
+    ]
+  };
+  const depRes = reconcileRepository(policy, depGraphSnap, {}, 1000);
+  const depByIssue = new Map(depRes.decisions.map(d => [d.issue, d]));
+  assert.equal(depByIssue.get(202).stage, 'review');
+  assert.equal(depByIssue.get(202).reason, 'DEPENDENCIES_BLOCKED');
+  assert.equal(depRes.dispatchPlan.dispatches.length, 0);
+  assert.equal(depRes.dispatchPlan.skipped.some(s => s.issue === 203 && s.reason === 'DEPENDENCIES_BLOCKED'), true);
+
+  // Authoritative activeCount === maxActive (1) prevents dispatch even when activeClaims is empty.
+  const busySnap = {
+    ...depGraphSnap,
+    activeCount: 1,
+    items: [{ issue: 204, pr: null, priority: 1, dependencies: [] }]
+  };
+  const busyRes = reconcileRepository(policy, busySnap, { activeClaims: {} }, 1000);
+  assert.equal(busyRes.dispatchPlan.dispatches.length, 0);
+  assert.equal(busyRes.dispatchPlan.skipped.some(s => s.issue === 204 && s.reason === 'CONCURRENCY_LIMIT'), true);
+
+  // Invalid activeCount in planDispatch fails closed.
+  assert.equal(
+    planDispatch(policy, [{ issue: 204, dependencies: [] }], {
+      rateLimited: false,
+      remainingCredits: 10,
+      providerReady: true,
+      activeCount: -1
+    }).reason,
+    'BUDGET_OR_CONCURRENCY'
+  );
+});

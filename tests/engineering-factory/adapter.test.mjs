@@ -84,6 +84,34 @@ test('EventDeduplicator rejects duplicate deliveryId and coalesces rapid bursts'
   assert.equal(burstDup.accepted, false);
   assert.equal(burstDup.reason, 'DUPLICATE_BURST_EVENT');
 
+  // Distinct state transition (in_progress -> completed) within burst window is preserved
+  const stateChange = dedupe.checkAndRecord({
+    deliveryId: 'd-2b',
+    repository: policy.repository,
+    type: 'check_run',
+    pr: 20,
+    head,
+    checkName: 'build-test',
+    status: 'completed',
+    conclusion: 'success',
+    receivedAtMs: 6000
+  });
+  assert.equal(stateChange.accepted, true);
+
+  // Distinct second required check completing within burst window is preserved
+  const secondCheck = dedupe.checkAndRecord({
+    deliveryId: 'd-2c',
+    repository: policy.repository,
+    type: 'check_run',
+    pr: 20,
+    head,
+    checkName: 'second-gate',
+    status: 'completed',
+    conclusion: 'success',
+    receivedAtMs: 6500
+  });
+  assert.equal(secondCheck.accepted, true);
+
   const afterWindow = dedupe.checkAndRecord({
     deliveryId: 'd-3',
     repository: policy.repository,
