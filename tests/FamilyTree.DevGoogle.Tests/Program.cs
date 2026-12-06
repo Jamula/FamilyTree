@@ -1,8 +1,13 @@
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Net;
 using System.Net.NetworkInformation;
 using System.Runtime.Versioning;
+using System.Security;
+using System.Text;
+using System.Text.Json;
 using FamilyTree.DevGoogle;
+using DevGoogleProgram = FamilyTree.DevGoogle.Program;
 
 if (args.Length > 0 && args[0] == "--child-check")
 {
@@ -14,6 +19,13 @@ if (args.Length > 0 && args[0] == "--child-check")
         args.Skip(1).SequenceEqual(new[] { "--urls", "https://localhost:5182", "--contentRoot", Environment.CurrentDirectory });
     return okay ? 0 : 1;
 }
+if (args.Length > 0 && args[0] == "--child-exit-fail")
+    return 7;
+if (args.Length > 0 && args[0] == "--child-sleep")
+{
+    await Task.Delay(TimeSpan.FromSeconds(30));
+    return 0;
+}
 
 var credentials = new Credentials("fictional-client-id", "fictional-secret");
 Check(!credentials.ToString()!.Contains("fictional"), "credentials do not stringify");
@@ -21,6 +33,162 @@ foreach (var value in new[] { "", " ", " padded ", "line\nbreak", new string('x'
 {
     ExpectFailure(() => new Credentials(value, "valid"), "invalid client id");
     ExpectFailure(() => new Credentials("valid", value), "invalid secret");
+}
+
+// CredentialPayloadCodec cross-platform tests
+{
+    var encoded = CredentialPayloadCodec.Serialize(credentials);
+    var decoded = CredentialPayloadCodec.Deserialize(encoded);
+    Check(decoded.ClientId == credentials.ClientId && decoded.ClientSecret == credentials.ClientSecret, "payload round trip");
+    ExpectFailure(() => CredentialPayloadCodec.Deserialize([]), "empty payload rejected");
+    ExpectFailure(() => CredentialPayloadCodec.Deserialize(new byte[CredentialPayloadCodec.MaxBlobBytes + 1]), "oversized payload rejected");
+    ExpectFailure(() => CredentialPayloadCodec.Deserialize(Encoding.UTF8.GetBytes("[\"only-one\"]")), "single-element payload rejected");
+    ExpectFailure(() => CredentialPayloadCodec.Deserialize(Encoding.UTF8.GetBytes("null")), "null payload rejected");
+    // Escaped control-free multibyte characters exceeding 2560 bytes when serialized
+    var largeCreds = new Credentials(new string('\u00E9', 900), new string('\u00E9', 900));
+    ExpectFailure(() => CredentialPayloadCodec.Serialize(largeCreds), "oversized serialized payload rejected");
+}
+
+// Path safety tests (JoinChildPath / ResolveSiblingApiPath)
+{
+    var joined = ApiLauncher.JoinChildPath("base", "sub", "file.exe");
+    Check(joined == Path.Join("base", "sub", "file.exe"), "JoinChildPath joins relative segments");
+    ExpectFailure(() => ApiLauncher.JoinChildPath("", "sub"), "blank base rejected");
+    ExpectFailure(() => ApiLauncher.JoinChildPath("base", ""), "blank segment rejected");
+    ExpectFailure(() => ApiLauncher.JoinChildPath("base", "."), "dot segment rejected");
+    ExpectFailure(() => ApiLauncher.JoinChildPath("base", ".."), "dot-dot segment rejected");
+    ExpectFailure(() => ApiLauncher.JoinChildPath("base", "/rooted"), "rooted unix segment rejected");
+    ExpectFailure(() => ApiLauncher.JoinChildPath("base", "a/b"), "nested slash segment rejected");
+    ExpectFailure(() => ApiLauncher.JoinChildPath("base", "a\\b"), "nested backslash segment rejected");
+    ExpectFailure(() => ApiLauncher.ResolveSiblingApiPath(""), "blank base directory rejected");
+    ExpectFailure(() => ApiLauncher.ResolveSiblingApiPath(Path.GetPathRoot(Environment.CurrentDirectory)!), "root directory without parent rejected");
+    var sampleDir = Path.Join(Path.GetTempPath(), "FamilyTree.DevGoogle.Sample", "FamilyTree.DevGoogle");
+    var siblingApi = ApiLauncher.ResolveSiblingApiPath(sampleDir);
+    Check(siblingApi == Path.Join(Path.GetTempPath(), "FamilyTree.DevGoogle.Sample", "FamilyTree.Api", "FamilyTree.Api.dll"),
+        "ResolveSiblingApiPath locates sibling API dll");
+}
+
+// Program.RunAsync, ExecuteCommandAsync, ReadHidden cross-platform tests
+{
+    using var stdout = new StringWriter();
+    using var stderr = new StringWriter();
+    Check(await DevGoogleProgram.RunAsync(["--help"], true, _ => Task.FromResult(99), stdout, stderr) == 0 &&
+          stdout.ToString().Contains("FamilyTree Google developer launcher", StringComparison.Ordinal), "help exits 0");
+}
+{
+    using var stdout = new StringWriter();
+    using var stderr = new StringWriter();
+    Check(await DevGoogleProgram.RunAsync(["-h"], false, _ => Task.FromResult(99), stdout, stderr) == 0, "short help exits 0");
+}
+{
+    using var stdout = new StringWriter();
+    using var stderr = new StringWriter();
+    Check(await DevGoogleProgram.RunAsync(["unknown"], true, _ => Task.FromResult(99), stdout, stderr) == 2 &&
+          stderr.ToString().Contains("FamilyTree Google developer launcher", StringComparison.Ordinal), "invalid arg exits 2");
+}
+{
+    using var stdout = new StringWriter();
+    using var stderr = new StringWriter();
+    Check(await DevGoogleProgram.RunAsync(["status"], false, _ => Task.FromResult(99), stdout, stderr) == 1 &&
+          stderr.ToString().Contains("Windows Credential Manager", StringComparison.Ordinal), "non-Windows exits 1");
+}
+
+Exception[] handledExceptions =
+[
+    new ArgumentException("fictional-secret-arg"),
+    new InvalidOperationException("fictional-secret-invalid"),
+    new IOException("fictional-secret-io"),
+    new JsonException("fictional-secret-json"),
+    new NotSupportedException("fictional-secret-notsupported"),
+    new OperationCanceledException("fictional-secret-cancel"),
+    new SecurityException("fictional-secret-security"),
+    new UnauthorizedAccessException("fictional-secret-unauth"),
+    new Win32Exception(5, "fictional-secret-win32")
+];
+foreach (var ex in handledExceptions)
+{
+    using var stdout = new StringWriter();
+    using var stderr = new StringWriter();
+    var code = await DevGoogleProgram.RunAsync(["status"], true, _ => Task.FromException<int>(ex), stdout, stderr);
+    var errText = stderr.ToString();
+    Check(code == 1 && errText.Contains("No details were logged", StringComparison.Ordinal) &&
+          !errText.Contains("fictional-secret", StringComparison.Ordinal),
+        $"sanitized failure for {ex.GetType().Name}");
+}
+
+// ExecuteCommandAsync lifecycle tests
+{
+    var fakeStore = new InMemoryCredentialStore();
+    using var stdout = new StringWriter();
+    using var stderr = new StringWriter();
+
+    Check(await DevGoogleProgram.ExecuteCommandAsync("status", fakeStore, () => false, _ => "", _ => Task.FromResult(0), stdout, stderr) == 1,
+        "status returns 1 when unconfigured");
+    Check(await DevGoogleProgram.ExecuteCommandAsync("start", fakeStore, () => false, _ => "", _ => Task.FromResult(0), stdout, stderr) == 1,
+        "start returns 1 when unconfigured");
+    Check(await DevGoogleProgram.ExecuteCommandAsync("remove", fakeStore, () => false, _ => "", _ => Task.FromResult(0), stdout, stderr) == 0,
+        "remove returns 0 when already absent");
+
+    var redirectedFailed = false;
+    try
+    {
+        await DevGoogleProgram.ExecuteCommandAsync("setup", fakeStore, () => true, _ => "", _ => Task.FromResult(0), stdout, stderr);
+    }
+    catch (InvalidOperationException) { redirectedFailed = true; }
+    Check(redirectedFailed, "setup rejects redirected console");
+
+    var answers = new Queue<string>(["fictional-id-1", "fictional-secret-1"]);
+    Check(await DevGoogleProgram.ExecuteCommandAsync("setup", fakeStore, () => false, _ => answers.Dequeue(), _ => Task.FromResult(0), stdout, stderr) == 0,
+        "setup saves credentials");
+    Check(fakeStore.Read()?.ClientId == "fictional-id-1", "setup persisted credentials");
+    Check(await DevGoogleProgram.ExecuteCommandAsync("setup", fakeStore, () => false, _ => throw new Exception("should not prompt"), _ => Task.FromResult(0), stdout, stderr) == 0,
+        "setup is idempotent when already configured");
+    Check(await DevGoogleProgram.ExecuteCommandAsync("status", fakeStore, () => false, _ => "", _ => Task.FromResult(0), stdout, stderr) == 0,
+        "status returns 0 when configured");
+
+    var updateAnswers = new Queue<string>(["fictional-id-2", "fictional-secret-2"]);
+    Check(await DevGoogleProgram.ExecuteCommandAsync("update", fakeStore, () => false, _ => updateAnswers.Dequeue(), _ => Task.FromResult(0), stdout, stderr) == 0,
+        "update replaces credentials");
+    Check(fakeStore.Read()?.ClientId == "fictional-id-2", "update persisted new credentials");
+
+    Credentials? launchedWith = null;
+    Check(await DevGoogleProgram.ExecuteCommandAsync("start", fakeStore, () => false, _ => "", c => { launchedWith = c; return Task.FromResult(0); }, stdout, stderr) == 0 &&
+          launchedWith?.ClientId == "fictional-id-2", "start invokes launcher with stored credentials");
+
+    Check(await DevGoogleProgram.ExecuteCommandAsync("remove", fakeStore, () => false, _ => "", _ => Task.FromResult(0), stdout, stderr) == 0 &&
+          fakeStore.Read() is null, "remove clears stored credentials");
+}
+
+// ReadHidden cross-platform tests
+{
+    static ConsoleKeyInfo Key(char c, ConsoleKey k = ConsoleKey.A) => new(c, k, false, false, false);
+    var keys = new Queue<ConsoleKeyInfo>([
+        Key('\b', ConsoleKey.Backspace),
+        Key('a'), Key('b'),
+        Key('\b', ConsoleKey.Backspace),
+        Key('c'),
+        Key('\r', ConsoleKey.Enter)
+    ]);
+    using var stdout = new StringWriter();
+    Check(DevGoogleProgram.ReadHidden("Prompt: ", () => keys.Dequeue(), stdout) == "ac", "ReadHidden handles backspace and enter");
+
+    var escKeys = new Queue<ConsoleKeyInfo>([Key('\x1b', ConsoleKey.Escape)]);
+    var cancelled = false;
+    try { DevGoogleProgram.ReadHidden("Prompt: ", () => escKeys.Dequeue(), stdout); }
+    catch (OperationCanceledException) { cancelled = true; }
+    Check(cancelled, "ReadHidden cancels on Escape");
+
+    var ctrlKeys = new Queue<ConsoleKeyInfo>([Key('\t', ConsoleKey.Tab)]);
+    ExpectFailure(() => DevGoogleProgram.ReadHidden("Prompt: ", () => ctrlKeys.Dequeue(), stdout), "ReadHidden rejects control chars");
+
+    var paddedKeys = new Queue<ConsoleKeyInfo>([Key(' '), Key('a'), Key('\r', ConsoleKey.Enter)]);
+    ExpectFailure(() => DevGoogleProgram.ReadHidden("Prompt: ", () => paddedKeys.Dequeue(), stdout), "ReadHidden rejects padded input");
+
+    var emptyKeys = new Queue<ConsoleKeyInfo>([Key('\r', ConsoleKey.Enter)]);
+    ExpectFailure(() => DevGoogleProgram.ReadHidden("Prompt: ", () => emptyKeys.Dequeue(), stdout), "ReadHidden rejects empty input");
+
+    var tooLongKeys = new Queue<ConsoleKeyInfo>(Enumerable.Repeat(Key('x'), 1001));
+    ExpectFailure(() => DevGoogleProgram.ReadHidden("Prompt: ", () => tooLongKeys.Dequeue(), stdout), "ReadHidden rejects >1000 chars");
 }
 
 var poison = new Dictionary<string, string>
@@ -48,12 +216,14 @@ Check(start.Environment["DOTNET_ENVIRONMENT"] == "Production", "production host 
 Check(start.Environment["Logging__LogLevel__Default"] == "None", "logging disabled");
 Check(start.Environment["AllowedHosts"] == "localhost", "host filtering");
 Check(start.Environment["FAMILYTREE_OTLP_ENABLED"] == "false", "telemetry disabled");
+var emptyWindowsStart = ApiLauncher.CreateStartInfo("dotnet", "api.dll", root, "", "profile", "roaming", "local", credentials);
+Check(emptyWindowsStart.Environment["PATH"] == "System32", "empty windows path falls back to System32");
 
-var runtimeTestRoot = Path.Combine(Path.GetTempPath(), "FamilyTree.DevGoogle.Tests-" + Guid.NewGuid().ToString("N"));
-var machineRoot = Path.Combine(runtimeTestRoot, "program-files");
-var userRoot = Path.Combine(runtimeTestRoot, "local");
-var machineRuntime = Path.Combine(machineRoot, "dotnet", "dotnet.exe");
-var userRuntime = Path.Combine(userRoot, "Microsoft", "dotnet", "dotnet.exe");
+var runtimeTestRoot = Path.Join(Path.GetTempPath(), "FamilyTree.DevGoogle.Tests-" + Guid.NewGuid().ToString("N"));
+var machineRoot = Path.Join(runtimeTestRoot, "program-files");
+var userRoot = Path.Join(runtimeTestRoot, "local");
+var machineRuntime = Path.Join(machineRoot, "dotnet", "dotnet.exe");
+var userRuntime = Path.Join(userRoot, "Microsoft", "dotnet", "dotnet.exe");
 try
 {
     ExpectFailure(() => ApiLauncher.FindDotnet(machineRoot, userRoot), "missing runtime rejected");
@@ -64,16 +234,22 @@ try
     ExpectFailure(() => ApiLauncher.FindDotnet(machineRoot, userRoot), "old user runtime rejected");
     AddFrameworks(Path.GetDirectoryName(userRuntime)!, "11.0.0");
     Check(ApiLauncher.FindDotnet(machineRoot, userRoot) == userRuntime, "per-user runtime selected");
-    Directory.CreateDirectory(Path.Combine(Path.GetDirectoryName(userRuntime)!, "shared", "Microsoft.AspNetCore.App", "11.0.1"));
+    Directory.CreateDirectory(Path.Join(Path.GetDirectoryName(userRuntime)!, "shared", "Microsoft.AspNetCore.App", "11.0.1"));
     ExpectFailure(() => ApiLauncher.FindDotnet(machineRoot, userRoot), "incompatible user framework patches rejected");
     Directory.CreateDirectory(Path.GetDirectoryName(machineRuntime)!);
     File.WriteAllText(machineRuntime, "");
     AddFrameworks(Path.GetDirectoryName(machineRuntime)!, "11.0.1");
     Check(ApiLauncher.FindDotnet(machineRoot, userRoot) == machineRuntime, "newest compatible runtime selected");
-    Directory.Delete(Path.Combine(Path.GetDirectoryName(userRuntime)!, "shared", "Microsoft.AspNetCore.App", "11.0.1"));
+    Directory.Delete(Path.Join(Path.GetDirectoryName(userRuntime)!, "shared", "Microsoft.AspNetCore.App", "11.0.1"));
     Check(ApiLauncher.FindDotnet(machineRoot, userRoot) == machineRuntime, "newer machine runtime preferred");
-    Directory.Delete(Path.Combine(Path.GetDirectoryName(userRuntime)!, "shared", "Microsoft.AspNetCore.App", "11.0.0"));
+    Directory.Delete(Path.Join(Path.GetDirectoryName(userRuntime)!, "shared", "Microsoft.AspNetCore.App", "11.0.0"));
     Check(ApiLauncher.FindDotnet(machineRoot, userRoot) == machineRuntime, "compatible machine runtime selected");
+    // Same AspNetCore patch, higher NETCore patch wins, and non-version folders are ignored
+    Directory.CreateDirectory(Path.Join(Path.GetDirectoryName(userRuntime)!, "shared", "Microsoft.AspNetCore.App", "11.0.1"));
+    Directory.CreateDirectory(Path.Join(Path.GetDirectoryName(userRuntime)!, "shared", "Microsoft.NETCore.App", "11.0.1"));
+    Directory.CreateDirectory(Path.Join(Path.GetDirectoryName(userRuntime)!, "shared", "Microsoft.NETCore.App", "not-a-version"));
+    Directory.CreateDirectory(Path.Join(Path.GetDirectoryName(machineRuntime)!, "shared", "Microsoft.NETCore.App", "11.0.2"));
+    Check(ApiLauncher.FindDotnet(machineRoot, userRoot) == machineRuntime, "higher NETCore patch wins when AspNetCore patch ties");
 }
 finally { if (Directory.Exists(runtimeTestRoot)) Directory.Delete(runtimeTestRoot, recursive: true); }
 
@@ -104,9 +280,35 @@ if (Path.GetFileNameWithoutExtension(dotnet).Equals("dotnet", StringComparison.O
     var child = ApiLauncher.CreateStartInfo(dotnet, testAssembly, root,
         Environment.GetEnvironmentVariable("SystemRoot") ?? "", root, root, root, credentials);
     child.ArgumentList.Insert(1, "--child-check");
-    using var p3 = Process.Start(child) ?? throw new Exception("Could not start test child.");
-    await p3.WaitForExitAsync();
-    Check(p3.ExitCode == 0, "child receives only intended settings");
+    using (var stdout = new StringWriter())
+    using (var stderr = new StringWriter())
+    {
+        var exit0 = await ApiLauncher.RunProcessAsync(child, CancellationToken.None, stdout, stderr);
+        Check(exit0 == 0 && stdout.ToString().Contains("Starting local API", StringComparison.Ordinal),
+            "RunProcessAsync succeeds and passes only intended settings");
+    }
+
+    var failChild = ApiLauncher.CreateStartInfo(dotnet, testAssembly, root,
+        Environment.GetEnvironmentVariable("SystemRoot") ?? "", root, root, root, credentials);
+    failChild.ArgumentList.Insert(1, "--child-exit-fail");
+    using (var stdout = new StringWriter())
+    using (var stderr = new StringWriter())
+    {
+        var exit1 = await ApiLauncher.RunProcessAsync(failChild, CancellationToken.None, stdout, stderr);
+        Check(exit1 == 1 && stderr.ToString().Contains("API stopped", StringComparison.Ordinal),
+            "RunProcessAsync maps non-zero child exit code to 1");
+    }
+
+    var sleepChild = ApiLauncher.CreateStartInfo(dotnet, testAssembly, root,
+        Environment.GetEnvironmentVariable("SystemRoot") ?? "", root, root, root, credentials);
+    sleepChild.ArgumentList.Insert(1, "--child-sleep");
+    using (var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(250)))
+    using (var stdout = new StringWriter())
+    using (var stderr = new StringWriter())
+    {
+        var cancelExit = await ApiLauncher.RunProcessAsync(sleepChild, cts.Token, stdout, stderr);
+        Check(cancelExit == 0, "RunProcessAsync terminates child cleanly on cancellation");
+    }
 }
 else
     throw new Exception("Run tests via dotnet, not an apphost.");
@@ -126,7 +328,7 @@ static void Check(bool condition, string message)
 static void AddFrameworks(string root, string version)
 {
     foreach (var framework in new[] { "Microsoft.NETCore.App", "Microsoft.AspNetCore.App" })
-        Directory.CreateDirectory(Path.Combine(root, "shared", framework, version));
+        Directory.CreateDirectory(Path.Join(root, "shared", framework, version));
 }
 
 static void ExpectFailure(Action action, string message)
@@ -138,12 +340,12 @@ static void ExpectFailure(Action action, string message)
 
 static async Task TestApi(string api, Credentials credentials)
 {
-    var parent = Path.Combine(AppContext.BaseDirectory, "isolation-" + Guid.NewGuid().ToString("N"));
-    var content = Path.Combine(parent, "empty");
-    var hostile = Path.Combine(parent, "hostile");
+    var parent = Path.Join(AppContext.BaseDirectory, "isolation-" + Guid.NewGuid().ToString("N"));
+    var content = Path.Join(parent, "empty");
+    var hostile = Path.Join(parent, "hostile");
     Directory.CreateDirectory(content);
     Directory.CreateDirectory(hostile);
-    await File.WriteAllTextAsync(Path.Combine(hostile, "appsettings.json"),
+    await File.WriteAllTextAsync(Path.Join(hostile, "appsettings.json"),
         """{"Kestrel":{"Endpoints":{"Evil":{"Url":"http://0.0.0.0:5183"}}},"FAMILYTREE_OIDC_MICROSOFT_CLIENT_ID":"bad"}""");
     Environment.SetEnvironmentVariable("ASPNETCORE_CONTENTROOT", hostile);
     var profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
@@ -216,4 +418,12 @@ static void TestWindowsStore()
         Check(store.Read() is null, "store removal idempotent");
     }
     finally { store.Remove(); }
+}
+
+sealed class InMemoryCredentialStore : ICredentialStore
+{
+    private Credentials? _current;
+    public Credentials? Read() => _current;
+    public void Write(Credentials values) => _current = values;
+    public void Remove() => _current = null;
 }

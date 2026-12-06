@@ -8,6 +8,7 @@ internal static class CertificatePolicy
 {
     internal const string Subject = "CN=FamilyTree Developer Signing";
     internal const string MarkerOid = "1.3.6.1.4.1.57264.126.1";
+    internal const string SoftwareKeyStorageProvider = "Microsoft Software Key Storage Provider";
     private static readonly byte[] Marker = [0x05, 0x00];
 
     internal static CertificateRequest CreateRequest(RSA rsa)
@@ -39,24 +40,49 @@ internal static class CertificatePolicy
             throw new InvalidOperationException("Certificate is not a valid dedicated signing certificate.");
     }
 
+    internal static void ValidateKeyPolicy(
+        int keySize,
+        bool isEphemeral,
+        bool isMachineKey,
+        string? provider,
+        string? keyName,
+        CngExportPolicies exportPolicy,
+        CngKeyUsages keyUsage)
+    {
+        if (keySize < 2048 || isEphemeral || isMachineKey ||
+            provider != SoftwareKeyStorageProvider ||
+            !IsDedicatedKeyName(keyName) ||
+            exportPolicy != CngExportPolicies.None ||
+            (keyUsage & CngKeyUsages.Signing) == 0)
+            throw new InvalidOperationException("Private key is not a persisted nonexportable signing key.");
+    }
+
+    internal static void VerifySigningRoundTrip(RSA privateKey, RSA publicKey)
+    {
+        var challenge = RandomNumberGenerator.GetBytes(32);
+        var signature = privateKey.SignData(challenge, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        if (!publicKey.VerifyData(challenge, signature, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1))
+            throw new CryptographicException("Signing verification failed.");
+    }
+
     [SupportedOSPlatform("windows")]
     internal static void ValidateWindows(X509Certificate2 cert, DateTimeOffset now)
     {
         ValidateCertificate(cert, now);
         using var privateKey = cert.GetRSAPrivateKey();
         using var publicKey = cert.GetRSAPublicKey();
-        if (privateKey is not RSACng rsa || publicKey is null || rsa.KeySize < 2048 ||
-            rsa.Key.IsEphemeral || rsa.Key.IsMachineKey ||
-            rsa.Key.Provider?.Provider != CngProvider.MicrosoftSoftwareKeyStorageProvider.Provider ||
-            !IsDedicatedKeyName(rsa.Key.KeyName) ||
-            rsa.Key.ExportPolicy != CngExportPolicies.None ||
-            (rsa.Key.KeyUsage & CngKeyUsages.Signing) == 0)
+        if (privateKey is not RSACng rsa || publicKey is null)
             throw new InvalidOperationException("Private key is not a persisted nonexportable signing key.");
 
-        var challenge = RandomNumberGenerator.GetBytes(32);
-        var signature = rsa.SignData(challenge, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
-        if (!publicKey.VerifyData(challenge, signature, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1))
-            throw new CryptographicException("Signing verification failed.");
+        ValidateKeyPolicy(
+            rsa.KeySize,
+            rsa.Key.IsEphemeral,
+            rsa.Key.IsMachineKey,
+            rsa.Key.Provider?.Provider,
+            rsa.Key.KeyName,
+            rsa.Key.ExportPolicy,
+            rsa.Key.KeyUsage);
+        VerifySigningRoundTrip(rsa, publicKey);
     }
 
     internal static bool IsDedicatedKeyName(string? name)

@@ -1,6 +1,16 @@
+using System.ComponentModel;
 using System.Runtime.Versioning;
+using System.Security;
+using System.Text.Json;
 
 namespace FamilyTree.DevGoogle;
+
+internal interface ICredentialStore
+{
+    Credentials? Read();
+    void Write(Credentials values);
+    void Remove();
+}
 
 internal static class Program
 {
@@ -21,75 +31,116 @@ internal static class Program
         Windows Credential Manager. Sign-in does not grant family access.
         """;
 
-    private static async Task<int> Main(string[] args)
+    private static Task<int> Main(string[] args) =>
+        RunAsync(
+            args,
+            OperatingSystem.IsWindows(),
+            command => OperatingSystem.IsWindows()
+                ? RunWindows(command)
+                : throw new PlatformNotSupportedException(),
+            Console.Out,
+            Console.Error);
+
+    internal static async Task<int> RunAsync(
+        string[] args,
+        bool isWindows,
+        Func<string, Task<int>> runWindows,
+        TextWriter stdout,
+        TextWriter stderr)
     {
         if (args.Length == 1 && args[0] is "--help" or "-h")
         {
-            Console.WriteLine(Usage);
+            stdout.WriteLine(Usage);
             return 0;
         }
         if (args.Length != 1 || args[0] is not ("setup" or "update" or "status" or "remove" or "start"))
         {
-            Console.Error.WriteLine(Usage);
+            stderr.WriteLine(Usage);
             return 2;
         }
-        if (!OperatingSystem.IsWindows())
+        if (!isWindows)
         {
-            Console.Error.WriteLine("Windows Credential Manager and Windows are required.");
+            stderr.WriteLine("Windows Credential Manager and Windows are required.");
             return 1;
         }
         try
         {
-            return await RunWindows(args[0]);
+            return await runWindows(args[0]);
         }
-        catch (Exception)
-        {
-            Console.Error.WriteLine("Operation failed. No details were logged; check the credential store, API package, runtime and HTTPS development certificate.");
-            return 1;
-        }
+        catch (ArgumentException) { return ReportFailure(stderr); }
+        catch (InvalidOperationException) { return ReportFailure(stderr); }
+        catch (IOException) { return ReportFailure(stderr); }
+        catch (JsonException) { return ReportFailure(stderr); }
+        catch (NotSupportedException) { return ReportFailure(stderr); }
+        catch (OperationCanceledException) { return ReportFailure(stderr); }
+        catch (SecurityException) { return ReportFailure(stderr); }
+        catch (UnauthorizedAccessException) { return ReportFailure(stderr); }
+        catch (Win32Exception) { return ReportFailure(stderr); }
+    }
+
+    private static int ReportFailure(TextWriter stderr)
+    {
+        stderr.WriteLine("Operation failed. No details were logged; check the credential store, API package, runtime and HTTPS development certificate.");
+        return 1;
     }
 
     [SupportedOSPlatform("windows")]
-    private static async Task<int> RunWindows(string command)
+    private static Task<int> RunWindows(string command) =>
+        ExecuteCommandAsync(
+            command,
+            new WindowsCredentialStore(),
+            () => Console.IsInputRedirected || Console.IsOutputRedirected || Console.IsErrorRedirected,
+            prompt => ReadHidden(prompt, () => Console.ReadKey(intercept: true), Console.Out),
+            ApiLauncher.RunAsync,
+            Console.Out,
+            Console.Error);
+
+    internal static async Task<int> ExecuteCommandAsync(
+        string command,
+        ICredentialStore store,
+        Func<bool> isConsoleRedirected,
+        Func<string, string> readHidden,
+        Func<Credentials, Task<int>> launchApi,
+        TextWriter stdout,
+        TextWriter stderr)
     {
-        var store = new WindowsCredentialStore();
         if (command == "remove")
         {
             store.Remove();
-            Console.WriteLine("Credentials removed or already absent.");
+            stdout.WriteLine("Credentials removed or already absent.");
             return 0;
         }
         var current = store.Read();
         if (command == "status" || (command == "setup" && current is not null))
         {
-            Console.WriteLine(current is null ? "Credentials are not configured." : "Credentials are configured.");
+            stdout.WriteLine(current is null ? "Credentials are not configured." : "Credentials are configured.");
             return current is null ? 1 : 0;
         }
         if (command is "setup" or "update")
         {
-            if (Console.IsInputRedirected || Console.IsOutputRedirected || Console.IsErrorRedirected)
+            if (isConsoleRedirected())
                 throw new InvalidOperationException();
-            var id = ReadHidden("Google client ID: ");
-            var secret = ReadHidden("Google client secret: ");
+            var id = readHidden("Google client ID: ");
+            var secret = readHidden("Google client secret: ");
             store.Write(new Credentials(id, secret));
-            Console.WriteLine("Credentials saved.");
+            stdout.WriteLine("Credentials saved.");
             return 0;
         }
         if (current is null)
         {
-            Console.Error.WriteLine("Credentials are not configured.");
+            stderr.WriteLine("Credentials are not configured.");
             return 1;
         }
-        return await ApiLauncher.RunAsync(current);
+        return await launchApi(current);
     }
 
-    private static string ReadHidden(string prompt)
+    internal static string ReadHidden(string prompt, Func<ConsoleKeyInfo> readKey, TextWriter stdout)
     {
-        Console.Write(prompt);
+        stdout.Write(prompt);
         var value = new System.Text.StringBuilder();
         while (true)
         {
-            var key = Console.ReadKey(intercept: true);
+            var key = readKey();
             if (key.Key == ConsoleKey.Enter) break;
             if (key.Key == ConsoleKey.Escape) throw new OperationCanceledException();
             if (key.Key == ConsoleKey.Backspace)
@@ -101,7 +152,7 @@ internal static class Program
             else
                 throw new InvalidOperationException();
         }
-        Console.WriteLine();
+        stdout.WriteLine();
         var result = value.ToString();
         if (string.IsNullOrWhiteSpace(result) || result != result.Trim())
             throw new InvalidOperationException();

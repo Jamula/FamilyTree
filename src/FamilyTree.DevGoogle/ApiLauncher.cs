@@ -8,6 +8,38 @@ namespace FamilyTree.DevGoogle;
 
 internal static class ApiLauncher
 {
+    internal static string JoinChildPath(string basePath, params string[] segments)
+    {
+        if (string.IsNullOrWhiteSpace(basePath))
+            throw new InvalidOperationException();
+
+        var path = basePath;
+        foreach (var segment in segments)
+        {
+            if (string.IsNullOrWhiteSpace(segment) ||
+                segment is "." or ".." ||
+                Path.IsPathRooted(segment) ||
+                Path.IsPathFullyQualified(segment) ||
+                segment.Contains(Path.DirectorySeparatorChar) ||
+                segment.Contains(Path.AltDirectorySeparatorChar))
+                throw new InvalidOperationException();
+
+            path = Path.Join(path, segment);
+        }
+
+        return path;
+    }
+
+    internal static string ResolveSiblingApiPath(string baseDirectory)
+    {
+        if (string.IsNullOrWhiteSpace(baseDirectory))
+            throw new InvalidOperationException();
+
+        var normalized = Path.TrimEndingDirectorySeparator(Path.GetFullPath(baseDirectory));
+        var parent = Directory.GetParent(normalized)?.FullName ?? throw new InvalidOperationException();
+        return JoinChildPath(parent, "FamilyTree.Api", "FamilyTree.Api.dll");
+    }
+
     internal static ProcessStartInfo CreateStartInfo(string dotnet, string api, string contentRoot,
         string windows, string profile, string roaming, string local, Credentials credentials)
     {
@@ -30,7 +62,7 @@ internal static class ApiLauncher
         start.Environment.Clear();
         start.Environment["SystemRoot"] = windows;
         start.Environment["WINDIR"] = windows;
-        start.Environment["PATH"] = Path.Combine(windows, "System32");
+        start.Environment["PATH"] = string.IsNullOrWhiteSpace(windows) ? "System32" : JoinChildPath(windows, "System32");
         start.Environment["USERPROFILE"] = profile;
         start.Environment["APPDATA"] = roaming;
         start.Environment["LOCALAPPDATA"] = local;
@@ -50,15 +82,15 @@ internal static class ApiLauncher
     {
         var roots = new[]
         {
-            Path.Combine(local, "Microsoft", "dotnet"),
-            Path.Combine(programFiles, "dotnet")
+            JoinChildPath(local, "Microsoft", "dotnet"),
+            JoinChildPath(programFiles, "dotnet")
         };
         string? selected = null;
         Version? selectedCore = null;
         Version? selectedAspnet = null;
         foreach (var root in roots)
         {
-            var dotnet = Path.Combine(root, "dotnet.exe");
+            var dotnet = JoinChildPath(root, "dotnet.exe");
             var core = LatestRuntime(root, "Microsoft.NETCore.App");
             var aspnet = LatestRuntime(root, "Microsoft.AspNetCore.App");
             if (File.Exists(dotnet) && core is not null && aspnet is not null && core >= aspnet &&
@@ -75,13 +107,47 @@ internal static class ApiLauncher
 
     private static Version? LatestRuntime(string root, string framework)
     {
-        var path = Path.Combine(root, "shared", framework);
+        var path = JoinChildPath(root, "shared", framework);
         if (!Directory.Exists(path)) return null;
         return Directory.EnumerateDirectories(path)
             .Select(Path.GetFileName)
             .Select(name => Version.TryParse(name, out var version) ? version : null)
             .Where(version => version is { Major: 11, Build: >= 0 })
             .Max();
+    }
+
+    internal static async Task<int> RunProcessAsync(
+        ProcessStartInfo start,
+        CancellationToken stopToken,
+        TextWriter stdoutLog,
+        TextWriter stderrLog)
+    {
+        using var process = Process.Start(start) ?? throw new InvalidOperationException();
+        var stdout = process.StandardOutput.BaseStream.CopyToAsync(Stream.Null);
+        var stderr = process.StandardError.BaseStream.CopyToAsync(Stream.Null);
+        try
+        {
+            stdoutLog.WriteLine("Starting local API at https://localhost:5182. Press Ctrl+C to stop.");
+            try { await process.WaitForExitAsync(stopToken); }
+            catch (OperationCanceledException)
+            {
+                if (!process.HasExited) process.Kill(entireProcessTree: true);
+                await process.WaitForExitAsync();
+                return 0;
+            }
+            await Task.WhenAll(stdout, stderr);
+            stderrLog.WriteLine("API stopped. Check the package and HTTPS development certificate if startup failed.");
+            return process.ExitCode == 0 ? 0 : 1;
+        }
+        finally
+        {
+            if (!process.HasExited)
+            {
+                process.Kill(entireProcessTree: true);
+                await process.WaitForExitAsync();
+            }
+            await Task.WhenAll(stdout, stderr);
+        }
     }
 
     [SupportedOSPlatform("windows")]
@@ -95,10 +161,10 @@ internal static class ApiLauncher
         if (new[] { windows, profile, roaming, local, programFiles }.Any(string.IsNullOrWhiteSpace))
             throw new InvalidOperationException();
         var dotnet = FindDotnet(programFiles, local);
-        var api = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "FamilyTree.Api", "FamilyTree.Api.dll"));
+        var api = ResolveSiblingApiPath(AppContext.BaseDirectory);
         if (!File.Exists(api)) throw new InvalidOperationException();
 
-        var directory = Path.Combine(local, "FamilyTree.DevGoogle-" + Guid.NewGuid().ToString("N"));
+        var directory = JoinChildPath(local, "FamilyTree.DevGoogle-" + Guid.NewGuid().ToString("N"));
         var identity = WindowsIdentity.GetCurrent().User ?? throw new InvalidOperationException();
         var security = new DirectorySecurity();
         security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
@@ -110,35 +176,16 @@ internal static class ApiLauncher
         try
         {
             var start = CreateStartInfo(dotnet, api, directory, windows, profile, roaming, local, credentials);
-            using var process = Process.Start(start) ?? throw new InvalidOperationException();
-            var stdout = process.StandardOutput.BaseStream.CopyToAsync(Stream.Null);
-            var stderr = process.StandardError.BaseStream.CopyToAsync(Stream.Null);
             using var stop = new CancellationTokenSource();
             ConsoleCancelEventHandler handler = (_, e) => { e.Cancel = true; stop.Cancel(); };
             Console.CancelKeyPress += handler;
             try
             {
-                Console.WriteLine("Starting local API at https://localhost:5182. Press Ctrl+C to stop.");
-                try { await process.WaitForExitAsync(stop.Token); }
-                catch (OperationCanceledException)
-                {
-                    if (!process.HasExited) process.Kill(entireProcessTree: true);
-                    await process.WaitForExitAsync();
-                    return 0;
-                }
-                await Task.WhenAll(stdout, stderr);
-                Console.Error.WriteLine("API stopped. Check the package and HTTPS development certificate if startup failed.");
-                return process.ExitCode == 0 ? 0 : 1;
+                return await RunProcessAsync(start, stop.Token, Console.Out, Console.Error);
             }
             finally
             {
                 Console.CancelKeyPress -= handler;
-                if (!process.HasExited)
-                {
-                    process.Kill(entireProcessTree: true);
-                    await process.WaitForExitAsync();
-                }
-                await Task.WhenAll(stdout, stderr);
             }
         }
         finally { Directory.Delete(directory, recursive: true); }

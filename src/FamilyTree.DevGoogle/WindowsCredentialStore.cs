@@ -6,8 +6,33 @@ using System.Text.Json;
 
 namespace FamilyTree.DevGoogle;
 
+internal static class CredentialPayloadCodec
+{
+    internal const int MaxBlobBytes = 2560;
+
+    internal static byte[] Serialize(Credentials values)
+    {
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(new[] { values.ClientId, values.ClientSecret });
+        if (bytes.Length > MaxBlobBytes)
+        {
+            CryptographicOperations.ZeroMemory(bytes);
+            throw new InvalidOperationException();
+        }
+        return bytes;
+    }
+
+    internal static Credentials Deserialize(byte[] bytes)
+    {
+        if (bytes.Length is 0 or > MaxBlobBytes)
+            throw new InvalidOperationException();
+        var values = JsonSerializer.Deserialize<string[]>(bytes);
+        if (values is not { Length: 2 }) throw new InvalidOperationException();
+        return new Credentials(values[0], values[1]);
+    }
+}
+
 [SupportedOSPlatform("windows")]
-internal sealed class WindowsCredentialStore(string target = "FamilyTree.DevGoogle.v1")
+internal sealed class WindowsCredentialStore(string target = "FamilyTree.DevGoogle.v1") : ICredentialStore
 {
     private const int NotFound = 1168;
 
@@ -21,15 +46,14 @@ internal sealed class WindowsCredentialStore(string target = "FamilyTree.DevGoog
         try
         {
             var credential = Marshal.PtrToStructure<NativeCredential>(pointer);
-            if (credential.CredentialBlobSize is 0 or > 2560 || credential.CredentialBlob == IntPtr.Zero)
+            if (credential.CredentialBlobSize is 0 or > CredentialPayloadCodec.MaxBlobBytes ||
+                credential.CredentialBlob == IntPtr.Zero)
                 throw new InvalidOperationException();
             var bytes = new byte[credential.CredentialBlobSize];
             try
             {
                 Marshal.Copy(credential.CredentialBlob, bytes, 0, bytes.Length);
-                var values = JsonSerializer.Deserialize<string[]>(bytes);
-                if (values is not { Length: 2 }) throw new InvalidOperationException();
-                return new Credentials(values[0], values[1]);
+                return CredentialPayloadCodec.Deserialize(bytes);
             }
             finally
             {
@@ -43,11 +67,10 @@ internal sealed class WindowsCredentialStore(string target = "FamilyTree.DevGoog
 
     public void Write(Credentials values)
     {
-        var bytes = JsonSerializer.SerializeToUtf8Bytes(new[] { values.ClientId, values.ClientSecret });
+        var bytes = CredentialPayloadCodec.Serialize(values);
         IntPtr blob = IntPtr.Zero;
         try
         {
-            if (bytes.Length > 2560) throw new InvalidOperationException();
             blob = Marshal.AllocHGlobal(bytes.Length);
             Marshal.Copy(bytes, 0, blob, bytes.Length);
             var credential = new NativeCredential
