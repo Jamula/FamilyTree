@@ -73,18 +73,20 @@ public sealed record ContributionConsentState(
 public sealed record SourcedContributionPayload(
     string PrivateDetails,
     string SourceCitation,
-    SourcedMediaDescriptor? Media);
+    SourcedMediaDescriptor? Media,
+    DateOnly? OccurredOn = null);
 
 /// <summary>
 /// Sourced member contribution (life event, family story, or photo descriptor)
 /// with explicit subject/media/minor consent gates and independent moderation.
-/// Private narrative and source citations are never publicly serialized.
+/// Private narrative, event dates, and source citations are never publicly serialized.
 /// </summary>
 public sealed class SourcedContribution
 {
     private readonly string _privateDetails;
     private readonly string _sourceCitation;
     private readonly SourcedMediaDescriptor? _media;
+    private readonly DateOnly? _occurredOn;
 
     public Guid Id { get; }
     public Guid FamilyId { get; }
@@ -94,7 +96,6 @@ public sealed class SourcedContribution
     public MemberContributionKind Kind { get; }
     public Visibility Visibility { get; }
     public CollaborationContributionStatus Status { get; }
-    public DateOnly? OccurredOn { get; }
     public ContributionConsentState Consent { get; }
     public Guid? ModeratorPrincipalId { get; }
     public DateTimeOffset CreatedUtc { get; }
@@ -127,7 +128,7 @@ public sealed class SourcedContribution
         Kind = kind;
         Visibility = visibility;
         Status = status;
-        OccurredOn = occurredOn;
+        _occurredOn = occurredOn;
         Consent = consent;
         ModeratorPrincipalId = moderatorPrincipalId;
         CreatedUtc = createdUtc;
@@ -225,7 +226,7 @@ public sealed class SourcedContribution
             Id, FamilyId, BranchId, ContributorPrincipalId, SubjectPersonId, Kind,
             Visibility,
             approve ? CollaborationContributionStatus.Approved : CollaborationContributionStatus.Rejected,
-            OccurredOn, Consent, verifiedModeratorId, CreatedUtc, reviewedUtc,
+            _occurredOn, Consent, verifiedModeratorId, CreatedUtc, reviewedUtc,
             _privateDetails, _sourceCitation, _media);
     }
 
@@ -253,7 +254,7 @@ public sealed class SourcedContribution
         };
         return new SourcedContribution(
             Id, FamilyId, BranchId, ContributorPrincipalId, SubjectPersonId, Kind,
-            Visibility, Status, OccurredOn, updatedConsent, ModeratorPrincipalId,
+            Visibility, Status, _occurredOn, updatedConsent, ModeratorPrincipalId,
             CreatedUtc, ReviewedUtc, _privateDetails, _sourceCitation, _media);
     }
 
@@ -275,7 +276,7 @@ public sealed class SourcedContribution
         return new SourcedContribution(
             Id, FamilyId, BranchId, ContributorPrincipalId, SubjectPersonId, Kind,
             Visibility.PersonAndRecipient, CollaborationContributionStatus.Revoked,
-            OccurredOn, Consent with { SubjectConsentVerified = false, MediaOwnerConsentVerified = false, GuardianConsentVerified = false },
+            _occurredOn, Consent with { SubjectConsentVerified = false, MediaOwnerConsentVerified = false, GuardianConsentVerified = false },
             actorId == ContributorPrincipalId ? ModeratorPrincipalId : actorId,
             CreatedUtc, revokedUtc, _privateDetails, _sourceCitation, _media);
     }
@@ -322,7 +323,7 @@ public sealed class SourcedContribution
         bool viewerHasFieldPermission) =>
         CanView(viewerId, viewerFamilyId, viewerBranchId, isModerator,
             viewerHasBranchPermission, viewerHasFieldPermission)
-            ? new SourcedContributionPayload(_privateDetails, _sourceCitation, _media)
+            ? new SourcedContributionPayload(_privateDetails, _sourceCitation, _media, _occurredOn)
             : throw new UnauthorizedAccessException("Contribution details denied.");
 
     private static void ValidateCoreFields(

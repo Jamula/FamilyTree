@@ -122,16 +122,20 @@ internal static class CollaborationWorkflowAssertions
 
         Check(story.Status == CollaborationContributionStatus.PendingReview &&
             story.Visibility == Visibility.PersonAndRecipient &&
-            !story.HasMedia && story.OccurredOn == new DateOnly(1998, 9, 14) &&
+            !story.HasMedia &&
             story.CreatedUtc == BaseTime && story.ReviewedUtc is null &&
             story.ModeratorPrincipalId is null,
             "contribution starts private, pending, without consent");
 
         var json = JsonSerializer.Serialize(story);
-        Check(!json.Contains(secretStory, StringComparison.Ordinal) &&
+        var encodedSecretStory = JsonSerializer.Serialize(secretStory);
+        Check(!json.Contains("Pinehollow harvest", StringComparison.Ordinal) &&
+            !json.Contains(encodedSecretStory, StringComparison.Ordinal) &&
             !json.Contains(secretCitation, StringComparison.Ordinal) &&
+            !json.Contains("1998-09-14", StringComparison.Ordinal) &&
+            typeof(SourcedContribution).GetProperty("OccurredOn") is null &&
             typeof(SourcedContribution).GetConstructors().Length == 0,
-            "private contribution payload is never serialized");
+            "private contribution narrative, citation, and event date are never serialized");
 
         // Submission validation errors
         Expect<ArgumentException>(() => SourcedContribution.Submit(Guid.Empty, branch, contributor, subject, MemberContributionKind.Story, "a", "b", null, false, null, BaseTime), "empty family");
@@ -151,8 +155,10 @@ internal static class CollaborationWorkflowAssertions
         Expect<ArgumentException>(() => SourcedContribution.Submit(family, branch, contributor, subject, MemberContributionKind.LifeEvent, "ok", "cite", null, false, new DateOnly(2101, 1, 1), BaseTime), "year too late");
 
         // Access checks while pending
-        Check(story.RevealPayload(contributor, family, branch, false, false, false).PrivateDetails == secretStory,
-            "contributor can view own pending contribution");
+        var ownerPayload = story.RevealPayload(contributor, family, branch, false, false, false);
+        Check(ownerPayload.PrivateDetails == secretStory &&
+            ownerPayload.OccurredOn == new DateOnly(1998, 9, 14),
+            "contributor can view own pending contribution and event date");
         Check(story.CanView(moderator, family, branch, true, false, false),
             "moderator can inspect pending contribution");
         Check(!story.CanView(Guid.Empty, family, branch, true, true, true), "empty viewer denied");
@@ -828,7 +834,7 @@ internal static class CollaborationWorkflowAssertions
                 var (loadedStory, loadedStoryPayload) = reopened.ReadContribution(
                     familyA, branchA, storyId, viewer, false, true, true);
                 Check(loadedStory.Status == CollaborationContributionStatus.Approved &&
-                    loadedStory.OccurredOn == new DateOnly(1991, 10, 12) &&
+                    loadedStoryPayload.OccurredOn == new DateOnly(1991, 10, 12) &&
                     loadedStoryPayload.PrivateDetails == storySecret &&
                     loadedStoryPayload.SourceCitation == storyCitation,
                     "approved story and encrypted occurred-on date survive restart");

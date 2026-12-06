@@ -111,6 +111,14 @@ public sealed class SqliteCollaborationStore : IDisposable
                 content_hash TEXT NOT NULL,
                 submitted_unix_ms INTEGER NOT NULL
             );
+            CREATE INDEX IF NOT EXISTS ix_collab_rate_submitted
+                ON collab_feedback_rate_events(submitted_unix_ms);
+            CREATE INDEX IF NOT EXISTS ix_collab_rate_submitter_ts
+                ON collab_feedback_rate_events(submitter_id, submitted_unix_ms);
+            CREATE INDEX IF NOT EXISTS ix_collab_rate_family_ts
+                ON collab_feedback_rate_events(family_id, submitted_unix_ms);
+            CREATE INDEX IF NOT EXISTS ix_collab_rate_submitter_hash_ts
+                ON collab_feedback_rate_events(submitter_id, content_hash, submitted_unix_ms);
             CREATE TABLE IF NOT EXISTS collab_audit (
                 seq INTEGER PRIMARY KEY AUTOINCREMENT,
                 family_id TEXT NOT NULL,
@@ -718,7 +726,7 @@ public sealed class SqliteCollaborationStore : IDisposable
             contribution.ContributorPrincipalId, contribution.FamilyId, contribution.BranchId,
             isModerator: false, viewerHasBranchPermission: false, viewerHasFieldPermission: false);
         var envelope = new EncryptedContributionEnvelope(
-            payload.PrivateDetails, payload.SourceCitation, payload.Media, contribution.OccurredOn);
+            payload.PrivateDetails, payload.SourceCitation, payload.Media, payload.OccurredOn);
         return EncryptJson(BuildContributionAad(contribution), envelope);
     }
 
