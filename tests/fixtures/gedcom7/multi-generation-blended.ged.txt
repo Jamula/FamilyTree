@@ -1,0 +1,110 @@
+0 HEAD
+1 GEDC
+2 VERS 7.0
+1 SOUR FamilyTreeSyntheticCorpus
+0 @I1@ INDI
+1 NAME Rowan /Cedar/
+1 SEX M
+1 BIRT
+2 DATE ABT 1920
+2 PLAC Northbridge, Fictional
+2 SOUR @S1@
+3 PAGE p. 12
+3 DATA
+4 TEXT Synthetic birth ledger entry for Rowan Cedar
+1 DEAT
+2 DATE 14 NOV 1998
+2 PLAC Northbridge, Fictional
+1 BURI
+2 DATE 18 NOV 1998
+1 FAMS @F1@
+1 FAMS @F2@
+1 ASSO @I7@
+2 ROLE MENTOR
+3 PHRASE Apprenticeship instructor
+0 @I2@ INDI
+1 NAME Willow /Linden/
+1 SEX F
+1 BIRT
+2 DATE BET 1921 AND 1923
+1 DEAT
+2 DATE 1960
+1 FAMS @F1@
+0 @I3@ INDI
+1 NAME Briar /Meadow/
+1 SEX F
+1 BIRT
+2 DATE 1928
+1 FAMS @F2@
+0 @I4@ INDI
+1 NAME Alder /Cedar/
+1 SEX M
+1 BIRT
+2 DATE 1948
+2 SOUR @S1@
+1 FAMC @F1@
+1 FAMS @F3@
+0 @I5@ INDI
+1 NAME Laurel /Aster/
+1 SEX F
+1 BIRT
+2 DATE 1950
+1 FAMS @F3@
+0 @I6@ INDI
+1 NAME Sage /Cedar/
+1 SEX X
+1 BIRT
+2 DATE 1976
+1 ADOP
+2 DATE 1979
+2 FAMC @F3@
+1 FAMC @F3@
+2 PEDI ADOPTED
+0 @I7@ INDI
+1 NAME Cypress /Maple/
+1 SEX U
+1 BIRT
+2 DATE JULIAN 12 MAR 1750
+1 OCCU Clockmaker
+1 RESI
+2 DATE 1940
+2 PLAC Southhaven, Fictional
+1 ASSO @I1@
+2 ROLE FRIEND
+3 PHRASE Lifelong workshop friend
+0 @I8@ INDI
+1 NAME Fern /Cedar/
+1 SEX F
+1 BIRT
+2 DATE 1982
+1 FAMC @F3@
+2 PEDI FOSTER
+0 @F1@ FAM
+1 HUSB @I1@
+1 WIFE @I2@
+1 CHIL @I4@
+1 MARR
+2 DATE 10 JUN 1945
+2 PLAC Northbridge, Fictional
+2 SOUR @S2@
+1 DIV
+2 DATE 1955
+0 @F2@ FAM
+1 HUSB @I1@
+1 WIFE @I3@
+1 MARR
+2 DATE 1962
+0 @F3@ FAM
+1 HUSB @I4@
+1 WIFE @I5@
+1 CHIL @I6@
+1 CHIL @I8@
+1 MARR
+2 DATE 1972
+0 @S1@ SOUR
+1 TITL Fictional Municipal Register
+1 AUTH Synthetic Archivist
+1 PUBL Northbridge Press
+0 @S2@ SOUR
+1 TITL Synthetic Civil Marriage Book
+0 TRLR

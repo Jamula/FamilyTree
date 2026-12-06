@@ -1,0 +1,54 @@
+0 HEAD
+1 SOUR SyntheticLegacyApp
+2 VERS 2.3
+1 GEDC
+2 VERS 5.5.1
+2 FORM LINEAGE-LINKED
+1 CHAR UTF-8
+0 @I1@ INDI
+1 NAME Rowan /Cedar/
+1 SEX M
+1 BIRT
+2 DATE @#DJULIAN@ 12 MAR 1750
+2 PLAC Oldtown, Fictional
+2 SOUR @S1@
+3 PAGE Folio 7
+1 DEAT
+2 DATE 1810
+1 BURI
+2 DATE 1810
+1 FAMS @F1@
+1 ASSO @I3@
+2 RELA Friend
+3 PHRASE Harbor guild colleague
+0 @I2@ INDI
+1 NAME Willow /Linden/
+1 SEX F
+1 BIRT
+2 DATE ABT 1754
+1 FAMS @F1@
+0 @I3@ INDI
+1 NAME Cypress /Maple/
+1 SEX U
+1 BIRT
+2 DATE 1752
+0 @I4@ INDI
+1 NAME Sage /Cedar/
+1 SEX F
+1 BIRT
+2 DATE 1780
+1 FAMC @F1@
+2 PEDI adopted
+0 @F1@ FAM
+1 HUSB @I1@
+1 WIFE @I2@
+1 CHIL @I4@
+1 MARR
+2 DATE 1775
+2 SOUR @S1@
+0 @S1@ SOUR
+1 TITL Fictional Legacy Parish
+2 CONT Register Volume One
+2 CONC (Synthetic)
+1 AUTH Synthetic Clerk
+0 TRLR
