@@ -71,7 +71,7 @@ public static class PrivateApiBoundary
         });
     }
 
-    private static bool IsLoopbackRequest(HttpContext context)
+    internal static bool IsLoopbackRequest(HttpContext context)
     {
         var address = context.Connection.RemoteIpAddress;
         if (address is null ||

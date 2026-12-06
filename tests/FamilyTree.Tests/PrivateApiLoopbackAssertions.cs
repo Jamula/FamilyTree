@@ -584,6 +584,7 @@ internal static class PrivateApiLoopbackAssertions
             Directory.Delete(directory, recursive: true);
         }
 
+        await PrivateApiMutationsAndClaimsAssertions.RunAsync();
     }
 
     private static async Task<string> CreateCookieAsync(WebApplication app,

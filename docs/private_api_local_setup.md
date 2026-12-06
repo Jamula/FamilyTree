@@ -141,27 +141,64 @@ not identity-provider profile data. Lists are bounded to 100 entries.
 Granted person lookup, bounded display-name search, and center-scoped tree
 reads use #100's persisted membership/branch/person/field checks inside the
 read transaction. Tree results contain only explicitly granted people;
-relationship edges remain absent. Membership and visibility are rechecked
-from SQLite for each listing request; a verified session alone grants no
-family or branch access.
+relationship edges remain absent from the tree projection endpoint. Membership
+and visibility are rechecked from SQLite for each listing request; a verified
+session alone grants no family or branch access.
+
+## Scoped mutations and profile claims (#105, #110, #112, #117)
+
+When private mode is explicitly enabled over loopback HTTPS, the composed API
+also enables branch-scoped mutation routes backed by #117's transactional
+SQLite stores and profile-claim routes backed by #112's `ProfileClaimService`:
+
+- **Capabilities (`/api/v1/capabilities`)**: over HTTPS loopback in enabled
+  private mode, advertises `privateApi: true`, `publicFamilyRecords: false`,
+  `membershipActions` (`invite`, `accept`, `approve`, `revoke`),
+  `mutationCapabilities` (`scoped-person-*`, `scoped-relationship-*`), and
+  `profileClaimCapabilities` (`propose`, `list-pending`, `review`, `withdraw`,
+  `audit`) with `Cache-Control: no-store`. Default-off mode and plain HTTP
+  requests continue advertising `privateApi: false` with empty capability
+  arrays.
+- **Scoped person mutations (`/api/v1/families/{familyId}/branches/{branchId}/people/proposals...`
+  and `.../permissions/people...`)**: explicit per-branch `CreatePerson`,
+  `ReviewPerson`, and `UndoPerson` grants, proposal submission, pending review
+  listing (excluding the reviewer's own proposals), independent approval or
+  rejection, corrupted-payload quarantine, and durable independent undo.
+- **Scoped relationship mutations and visibility
+  (`/api/v1/families/{familyId}/branches/{branchId}/relationships...` and
+  `.../permissions/relationships...`)**: explicit per-branch `Propose`,
+  `Review`, and `Undo` grants combined with transactional `person_visibility`
+  and `person_display_name_visibility` endpoint checks, independent approval,
+  rejection, quarantine, durable undo, and explicit per-relationship visibility
+  grants/revokes/reads.
+- **Profile claims (`/api/v1/families/{familyId}/profile-claims...`)**:
+  propose, list pending (admin only), independent admin approve/reject
+  (blocking self-approval), claimant withdraw, and admin audit reads. Identity
+  is bound strictly to the verified signed session cookie; 1:1 active
+  person/principal uniqueness and `person_visibility` grants are enforced
+  transactionally in SQLite.
+
+Every mutation route enforces a verified OIDC session cookie, same-origin
+validation, antiforgery (`X-CSRF-TOKEN` + `__Host-FamilyTreeAntiforgery`),
+`Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, bounded JSON
+parsing after auth/CSRF checks, and identical empty `404` responses for
+unknown, forbidden, cross-family, cross-branch, expired, or revoked requests.
 
 ## Deliberately unavailable
 
-Relationship persistence and review transactions from #94 enforce family
-membership but do not enforce branch/person/field grants. Relationship
-proposal, review, undo, and read routes therefore remain `501` until those
-grants are checked transactionally and independent moderation remains
-enforced. Family bootstrap is available only for the exact owner identity
-explicitly configured above; an ordinary verified OIDC login does not create a
-family or grant membership. GEDCOM routes remain disabled pending #104; #103's
-process-level baseline remains separately scoped.
+Legacy unscoped family-level relationship routes from #94
+(`/api/v1/families/{familyId}/relationships/...`) remain closed `501` because
+only the branch-scoped #117 handlers enforce branch/person/field grants.
+Family bootstrap is available only for the exact owner identity explicitly
+configured above; an ordinary verified OIDC login does not create a family or
+grant membership. GEDCOM import/export routes remain disabled pending #104;
+media, stories, gratitude, AI, and remote MCP routes remain closed `501`;
+#103's process-level baseline remains separately scoped.
 
-Despite the local owner and read contracts, the reviewed durable mutation
-contract (#117), profile-claim integration (#112), and private web integration
-(#108) remain separate dependencies. This is not a private-family deployment
-and must not be used with real family records. The default configuration and
-all unsupported private paths continue to return an empty, `no-store` `501`.
-The HTTP assertions use signed test cookies through ASP.NET Core's cookie
-handler; they do not verify a live external OIDC provider login. The current CI
-runner is Linux-only, so Windows ACL runtime and enabled-private-mode Aspire
-acceptance remain unverified.
+This is not a private-family deployment and must not be used with real family
+records. The default configuration and all unsupported private paths continue
+to return an empty, `no-store` `501`. The HTTP assertions use signed test
+cookies through ASP.NET Core's cookie handler; they do not verify a live
+external OIDC provider login. The current CI runner is Linux-only, so Windows
+ACL runtime and enabled-private-mode Aspire acceptance remain separately
+verified.

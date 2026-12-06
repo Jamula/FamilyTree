@@ -59,16 +59,55 @@ public static class ApiApplication
         
         app.MapGet("/health", () => Results.Ok(new { status = "ok", service = "FamilyTree.Api" }))
            .WithName("Health");
-        app.MapGet("/api/v1/capabilities", () => Results.Ok(new {
-            genealogyExchange = "GEDCOM 7 (planned adapter)",
-            treeDefaults = new TreeOptions(),
-            authorization = "not yet configured",
-            publicFamilyRecords = false
-        })).WithName("Capabilities");
-        
-        // Fail closed: do not expose records before OIDC and per-record authorization exist.
-        app.MapGet("/api/v1/people", () => Results.StatusCode(StatusCodes.Status501NotImplemented));
-        app.MapGet("/api/v1/tree", () => Results.StatusCode(StatusCodes.Status501NotImplemented));
+        app.MapGet("/api/v1/capabilities", (HttpContext context) =>
+        {
+            if (privateApiEnabled && context.Request.IsHttps &&
+                PrivateApiBoundary.IsLoopbackRequest(context))
+            {
+                context.Response.Headers.CacheControl = "no-store";
+                return Results.Ok(new
+                {
+                    genealogyExchange = "GEDCOM 7 (planned adapter)",
+                    treeDefaults = new TreeOptions(),
+                    authorization = "local-loopback-oidc-cookie",
+                    publicFamilyRecords = false,
+                    privateApi = true,
+                    membershipActions = new[] { "invite", "accept", "approve", "revoke" },
+                    mutationCapabilities = new[]
+                    {
+                        "scoped-person-propose",
+                        "scoped-person-review",
+                        "scoped-person-quarantine",
+                        "scoped-person-undo",
+                        "scoped-relationship-propose",
+                        "scoped-relationship-review",
+                        "scoped-relationship-quarantine",
+                        "scoped-relationship-undo",
+                        "scoped-relationship-visibility"
+                    },
+                    profileClaimCapabilities = new[]
+                    {
+                        "propose",
+                        "list-pending",
+                        "review",
+                        "withdraw",
+                        "audit"
+                    }
+                });
+            }
+
+            return Results.Ok(new
+            {
+                genealogyExchange = "GEDCOM 7 (planned adapter)",
+                treeDefaults = new TreeOptions(),
+                authorization = "not yet configured",
+                publicFamilyRecords = false,
+                privateApi = false,
+                membershipActions = Array.Empty<string>(),
+                mutationCapabilities = Array.Empty<string>(),
+                profileClaimCapabilities = Array.Empty<string>()
+            });
+        }).WithName("Capabilities");
         return app;
     }
 }
