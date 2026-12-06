@@ -83,7 +83,8 @@ public sealed record McpOperationResult<T>(
 /// </summary>
 public sealed class McpProposalWorkflow
 {
-    private const int MaxProposalsPerTenant = 100;
+    private const int MaxPendingProposalsPerTenant = 100;
+    private const int MaxTerminalProposalsPerTenant = 100;
     private const int MaxAuditEntriesPerTenant = 1000;
     private const int MaxTrackedAuditTenants = 100;
     private readonly object _gate = new();
@@ -129,10 +130,11 @@ public sealed class McpProposalWorkflow
             if (!CanTrackAuditTenantLocked(session.Identity.TenantFamilyId))
                 return Deny<McpManagedProposal>("audit_capacity_reached");
 
-            var tenantCount = _proposals.Values.Count(
-                p => string.Equals(p.TenantFamilyId, session.Identity.TenantFamilyId,
-                    StringComparison.Ordinal));
-            if (tenantCount >= MaxProposalsPerTenant)
+            var pendingCount = _proposals.Values.Count(
+                p => p.Status == McpProposalStatus.PendingReview &&
+                     string.Equals(p.TenantFamilyId, session.Identity.TenantFamilyId,
+                         StringComparison.Ordinal));
+            if (pendingCount >= MaxPendingProposalsPerTenant)
             {
                 AppendAuditLocked(nowUtc, "ProposalStageDenied", session.Identity.TenantFamilyId,
                     session.Identity.UserId, session.Identity.AgentId, null, request.Action,
@@ -240,6 +242,7 @@ public sealed class McpProposalWorkflow
 
             var updated = proposal with { Status = McpProposalStatus.Withdrawn };
             _proposals[proposalId] = updated;
+            PruneTerminalProposalsLocked(updated.TenantFamilyId);
             AppendAuditLocked(nowUtc, "ProposalWithdrawn", updated.TenantFamilyId,
                 session.Identity.UserId, session.Identity.AgentId, updated.Id,
                 updated.Action, "allowed", "withdrawn");
@@ -269,6 +272,58 @@ public sealed class McpProposalWorkflow
     }
 
     /// <summary>
+    /// Allows an authorized same-tenant human moderator to inspect the stored
+    /// proposal details before making a review decision. Returns identical
+    /// redacted denials for nonexistent and cross-tenant proposals.
+    /// </summary>
+    public McpOperationResult<McpManagedProposal> GetProposalForReview(
+        McpHumanReviewerIdentity? reviewer,
+        Guid proposalId,
+        DateTimeOffset nowUtc)
+    {
+        if (!IsAuthorizedHumanReviewer(reviewer))
+            return Deny<McpManagedProposal>("reviewer_unauthorized");
+
+        lock (_gate)
+        {
+            if (!_proposals.TryGetValue(proposalId, out var proposal) ||
+                !string.Equals(proposal.TenantFamilyId, reviewer!.TenantFamilyId,
+                    StringComparison.Ordinal))
+            {
+                AppendAuditLocked(nowUtc, "ReviewReadDenied", reviewer!.TenantFamilyId,
+                    reviewer.ReviewerUserId, null, null, null,
+                    "denied", "not_found_or_denied", allowCreateTenantSlot: false);
+                return Deny<McpManagedProposal>("not_found_or_denied");
+            }
+
+            return Ok(proposal, "ok");
+        }
+    }
+
+    /// <summary>
+    /// Lists pending proposals in the moderator's tenant that the moderator is
+    /// independently eligible to review (excluding self-proposed drafts).
+    /// </summary>
+    public McpOperationResult<IReadOnlyList<McpManagedProposal>> ListPendingProposalsForReview(
+        McpHumanReviewerIdentity? reviewer)
+    {
+        if (!IsAuthorizedHumanReviewer(reviewer))
+            return Deny<IReadOnlyList<McpManagedProposal>>("reviewer_unauthorized");
+
+        lock (_gate)
+        {
+            IReadOnlyList<McpManagedProposal> pending = _proposals.Values
+                .Where(p =>
+                    p.Status == McpProposalStatus.PendingReview &&
+                    string.Equals(p.TenantFamilyId, reviewer!.TenantFamilyId,
+                        StringComparison.Ordinal) &&
+                    !IsSelfReviewer(reviewer.ReviewerUserId, p))
+                .ToArray();
+            return Ok(pending, "ok");
+        }
+    }
+
+    /// <summary>
     /// Independent human moderator decision on a staged proposal. Strictly
     /// rejects self-approval, automated agents, unverified reviewers, and
     /// cross-tenant lookups. Approved proposals remain un-published drafts
@@ -280,30 +335,22 @@ public sealed class McpProposalWorkflow
         bool approve,
         DateTimeOffset nowUtc)
     {
-        if (reviewer is null ||
-            !reviewer.IsServerVerified ||
-            !reviewer.IsHumanModerator ||
-            reviewer.IsAutomatedAgent ||
-            !McpIdentityBinder.IsValidIdentifier(reviewer.ReviewerUserId) ||
-            !McpIdentityBinder.IsValidIdentifier(reviewer.TenantFamilyId))
+        if (!IsAuthorizedHumanReviewer(reviewer))
             return Deny<McpManagedProposal>("reviewer_unauthorized");
 
         lock (_gate)
         {
             if (!_proposals.TryGetValue(proposalId, out var proposal) ||
-                !string.Equals(proposal.TenantFamilyId, reviewer.TenantFamilyId,
+                !string.Equals(proposal.TenantFamilyId, reviewer!.TenantFamilyId,
                     StringComparison.Ordinal))
             {
-                AppendAuditLocked(nowUtc, "ReviewDenied", reviewer.TenantFamilyId,
+                AppendAuditLocked(nowUtc, "ReviewDenied", reviewer!.TenantFamilyId,
                     reviewer.ReviewerUserId, null, null, null,
                     "denied", "not_found_or_denied", allowCreateTenantSlot: false);
                 return Deny<McpManagedProposal>("not_found_or_denied");
             }
 
-            if (string.Equals(reviewer.ReviewerUserId, proposal.ProposingUserId,
-                    StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(reviewer.ReviewerUserId, proposal.ProposingAgentId,
-                    StringComparison.OrdinalIgnoreCase))
+            if (IsSelfReviewer(reviewer.ReviewerUserId, proposal))
             {
                 AppendAuditLocked(nowUtc, "SelfApprovalDenied", proposal.TenantFamilyId,
                     reviewer.ReviewerUserId, null, proposal.Id, proposal.Action,
@@ -331,6 +378,7 @@ public sealed class McpProposalWorkflow
                 ReviewedAtUtc = nowUtc
             };
             _proposals[proposalId] = updated;
+            PruneTerminalProposalsLocked(updated.TenantFamilyId);
 
             var eventKind = approve ? "ProposalApprovedForHandoff" : "ProposalRejected";
             var reasonCode = approve ? "approved_for_handoff" : "rejected_by_human";
@@ -350,6 +398,34 @@ public sealed class McpProposalWorkflow
             return _auditByTenant.TryGetValue(tenantFamilyId, out var queue)
                 ? queue.ToArray()
                 : Array.Empty<McpAuditEntry>();
+    }
+
+    private static bool IsAuthorizedHumanReviewer(McpHumanReviewerIdentity? reviewer) =>
+        reviewer is not null &&
+        reviewer.IsServerVerified &&
+        reviewer.IsHumanModerator &&
+        !reviewer.IsAutomatedAgent &&
+        McpIdentityBinder.IsValidIdentifier(reviewer.ReviewerUserId) &&
+        McpIdentityBinder.IsValidIdentifier(reviewer.TenantFamilyId);
+
+    private static bool IsSelfReviewer(string reviewerUserId, McpManagedProposal proposal) =>
+        string.Equals(reviewerUserId, proposal.ProposingUserId,
+            StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(reviewerUserId, proposal.ProposingAgentId,
+            StringComparison.OrdinalIgnoreCase);
+
+    private void PruneTerminalProposalsLocked(string tenantFamilyId)
+    {
+        var terminalIds = _proposals.Values
+            .Where(p => p.Status != McpProposalStatus.PendingReview &&
+                        string.Equals(p.TenantFamilyId, tenantFamilyId,
+                            StringComparison.Ordinal))
+            .OrderBy(p => p.ReviewedAtUtc ?? p.CreatedAtUtc)
+            .Select(p => p.Id)
+            .ToArray();
+        var overflow = terminalIds.Length - MaxTerminalProposalsPerTenant;
+        for (var i = 0; i < overflow; i++)
+            _proposals.Remove(terminalIds[i]);
     }
 
     private static string RequiredScopeFor(McpProposalAction action) => action switch

@@ -73,16 +73,22 @@ internal static class McpSecurityAdversarialSuiteAssertions
               missingForBeta.PublicError == McpToolErrors.Redact(),
             "unknown, cross-tenant, and cross-user proposal lookups return identical redacted responses");
 
-        // Cross-tenant human review returns identical response to unknown proposal
+        // Cross-tenant human review & pre-review inspection return identical response to unknown proposal
         var betaMod = new McpHumanReviewerIdentity(
             "human-mod-beta", "family-beta", IsServerVerified: true, IsHumanModerator: true);
         var missingReview = workflow.SubmitHumanReview(betaMod, Guid.NewGuid(), true, now);
         var crossTenantReview = workflow.SubmitHumanReview(betaMod, targetProposal.Id, true, now);
+        var missingInspect = workflow.GetProposalForReview(betaMod, Guid.NewGuid(), now);
+        var crossTenantInspect = workflow.GetProposalForReview(betaMod, targetProposal.Id, now);
         Check(!missingReview.Succeeded && !crossTenantReview.Succeeded &&
               missingReview.ReasonCode == crossTenantReview.ReasonCode &&
               missingReview.PublicError == crossTenantReview.PublicError &&
-              missingReview.PublicError == McpToolErrors.Redact(),
-            "cross-tenant review fails identically to unknown proposal ID");
+              missingReview.PublicError == McpToolErrors.Redact() &&
+              !missingInspect.Succeeded && !crossTenantInspect.Succeeded &&
+              missingInspect.ReasonCode == crossTenantInspect.ReasonCode &&
+              missingInspect.PublicError == crossTenantInspect.PublicError &&
+              workflow.ListPendingProposalsForReview(betaMod).Value!.Count == 0,
+            "cross-tenant review and inspection fail identically to unknown proposal ID");
 
         // Cross-tenant list returns zero records from other tenants/users
         var betaList = workflow.ListProposals(familyBUser1, now);
@@ -148,7 +154,28 @@ internal static class McpSecurityAdversarialSuiteAssertions
             McpProposalAction.CreatePerson, "Overflow"), now);
         Check(!overflow.Succeeded && overflow.ReasonCode == "tenant_draft_limit_reached" &&
               overflow.PublicError == McpToolErrors.Redact(),
-            "tenant proposal overflow rejected with redacted error");
+            "tenant pending proposal overflow rejected with redacted error");
+
+        // Reclaiming capacity: withdrawing/rejecting pending proposals releases pending capacity while pruning terminal history at 100
+        var capMod = new McpHumanReviewerIdentity(
+            "human-mod-cap", "family-cap", IsServerVerified: true, IsHumanModerator: true);
+        var pendingBatch = capWorkflow.ListProposals(capSession, now).Value!.ToArray();
+        for (var i = 0; i < pendingBatch.Length; i++)
+        {
+            if (i % 2 == 0)
+                Check(capWorkflow.WithdrawProposal(capSession, pendingBatch[i].Id, now.AddSeconds(i)).Succeeded,
+                    "withdrawing pending proposal succeeds");
+            else
+                Check(capWorkflow.SubmitHumanReview(capMod, pendingBatch[i].Id, approve: false, now.AddSeconds(i)).Succeeded,
+                    "rejecting pending proposal succeeds");
+        }
+        var postReclaim = capWorkflow.StageProposal(capSession, new McpProposalRequest(
+            McpProposalAction.CreatePerson, "Post-reclaim draft"), now.AddMinutes(5));
+        Check(postReclaim.Succeeded &&
+              capWorkflow.WithdrawProposal(capSession, postReclaim.Value!.Id, now.AddMinutes(6)).Succeeded &&
+              capWorkflow.ListProposals(capSession, now.AddMinutes(6)).Value!.Count == 100,
+            "reclaiming terminal proposals releases pending capacity and bounds terminal history while keeping audit trail");
+
         for (var i = 0; i < 1050; i++)
             capWorkflow.AttemptDirectWrite(capSession, Guid.NewGuid(), now);
         Check(capWorkflow.GetSanitizedAuditLog("family-cap").Count == 1000,

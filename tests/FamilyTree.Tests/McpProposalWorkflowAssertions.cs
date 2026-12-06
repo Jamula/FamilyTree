@@ -222,6 +222,18 @@ internal static class McpProposalWorkflowAssertions
 
         var independentMod = new McpHumanReviewerIdentity(
             "human-mod-bob", "family-fictional-1", IsServerVerified: true, IsHumanModerator: true);
+
+        // Authorized moderator can inspect pending proposals before deciding; unauthorized/self/cross-tenant stay isolated
+        var reviewList = workflow.ListPendingProposalsForReview(independentMod);
+        var reviewItem = workflow.GetProposalForReview(independentMod, createdProposal.Id, now);
+        Check(reviewList.Succeeded && reviewList.Value!.Count == 3 &&
+              reviewItem.Succeeded && reviewItem.Value!.Summary == "Add fictional cousin Mira" &&
+              reviewItem.Value.Note == "Cited in demo notes" &&
+              !workflow.GetProposalForReview(unverifiedReviewer, createdProposal.Id, now).Succeeded &&
+              !workflow.ListPendingProposalsForReview(unverifiedReviewer).Succeeded &&
+              workflow.ListPendingProposalsForReview(selfReviewer).Value!.Count == 0,
+            "independent human moderator inspects stored proposals prior to deciding");
+
         var approved = workflow.SubmitHumanReview(independentMod, createdProposal.Id, approve: true, now);
         Check(approved.Succeeded &&
               approved.Value!.Status == McpProposalStatus.ApprovedForHandoff &&
