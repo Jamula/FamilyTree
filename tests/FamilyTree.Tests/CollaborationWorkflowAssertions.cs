@@ -547,7 +547,7 @@ internal static class CollaborationWorkflowAssertions
 
         // Deterministic PII / member-ID / family-name scrubber tests (including day-first dates & obfuscated GUIDs)
         var forbiddenTerms = new[] { "Oakridge", "Avery North", "Pinehollow Branch", "x", " ", "---" };
-        var leakedId = Guid.NewGuid();
+        var leakedId = Guid.Parse("a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d");
         var adversarialInput =
             $"User A\u200bvery N\u00f3rth from Óakridge ({leakedId:D} / {leakedId:N} / {leakedId:B} / {leakedId:P}) " +
             $"reported keyboard focus trap. Contact avery.north@example.invalid or avery [at] example [dot] invalid, " +
