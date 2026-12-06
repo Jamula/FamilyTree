@@ -440,14 +440,18 @@ public sealed class SqliteReviewedGedcomImportProvider : IReviewedGedcomImportRe
                 JOIN people AS p
                   ON p.family_id=v.family_id AND p.id=v.person_id
                 WHERE v.family_id=$f AND v.branch_id=$b AND v.principal_id=$p
-                ORDER BY p.id;
+                ORDER BY p.id
+                LIMIT $limit;
                 """,
                 ("$f", familyId.ToString("D")),
                 ("$b", branchId.ToString("D")),
-                ("$p", principalId.ToString("D")));
+                ("$p", principalId.ToString("D")),
+                ("$limit", GedcomInteroperability.MaxRecords + 1));
             using var reader = cmd.ExecuteReader();
             while (reader.Read())
             {
+                if (list.Count >= GedcomInteroperability.MaxRecords)
+                    throw new InvalidOperationException("Authorized candidate count exceeds safe bounds.");
                 var idText = reader.GetString(0);
                 var personId = Guid.Parse(idText);
                 var displayName = Decrypt(familyId, personId, reader.GetFieldValue<byte[]>(1));
@@ -641,18 +645,23 @@ public sealed class SqliteReviewedGedcomImportProvider : IReviewedGedcomImportRe
 
     private static void FailClosedIfScopedFamilyMode(SqliteConnection con, SqliteTransaction tx, Guid familyId)
     {
-        var scopedRel = Scalar<long>(con, tx,
-            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='scoped_relationship_families';") == 1 &&
-            Scalar<long>(con, tx,
-                "SELECT COUNT(*) FROM scoped_relationship_families WHERE family_id=$f;",
-                ("$f", familyId.ToString("D"))) != 0;
-        var scopedPerson = Scalar<long>(con, tx,
-            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='scoped_person_grants';") == 1 &&
-            Scalar<long>(con, tx,
-                "SELECT COUNT(*) FROM scoped_person_grants WHERE family_id=$f;",
-                ("$f", familyId.ToString("D"))) != 0;
-        if (scopedRel || scopedPerson)
-            throw new InvalidOperationException("Scoped-mode family requires scoped GEDCOM integration.");
+        var familyText = familyId.ToString("D");
+        foreach (var table in new[]
+        {
+            "scoped_relationship_families",
+            "scoped_person_grants",
+            "scoped_person_proposals",
+            "scoped_person_grant_audit"
+        })
+        {
+            var exists = Scalar<long>(con, tx,
+                "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=$t;",
+                ("$t", table)) == 1;
+            if (exists && Scalar<long>(con, tx,
+                $"SELECT COUNT(*) FROM {table} WHERE family_id=$f;",
+                ("$f", familyText)) != 0)
+                throw new InvalidOperationException("Scoped-mode family requires scoped GEDCOM integration.");
+        }
     }
 
     private static bool HasBranchAuthority(SqliteConnection con, SqliteTransaction tx,
@@ -668,14 +677,36 @@ public sealed class SqliteReviewedGedcomImportProvider : IReviewedGedcomImportRe
             ("$sub", requireSubmit ? 1 : 0),
             ("$rev", requireReview ? 1 : 0)) == 1;
 
-    private void RequireMergeTargetVisibility(SqliteConnection con, SqliteTransaction tx,
+    private static void RequireMergeTargetVisibility(SqliteConnection con, SqliteTransaction tx,
         Guid familyId, Guid branchId, Guid actorId, IReadOnlyList<GedcomPlannedMerge> merges)
     {
         if (merges.Count == 0) return;
-        var (visible, _) = LoadAuthorizedCandidates(con, tx, familyId, branchId, actorId);
-        var visibleIds = visible.Select(c => c.CandidateId).ToHashSet(StringComparer.Ordinal);
-        if (merges.Any(m => !visibleIds.Contains(m.ExistingPersonId.ToString("D"))))
+        var hasGrants = Scalar<long>(con, tx, """
+            SELECT COUNT(*) FROM sqlite_master
+            WHERE type='table' AND name IN ('person_visibility','person_display_name_visibility');
+            """) == 2;
+        if (!hasGrants)
             throw new UnauthorizedAccessException("Proposal unavailable.");
+
+        foreach (var merge in merges)
+        {
+            var visible = Scalar<long>(con, tx, """
+                SELECT COUNT(*)
+                FROM person_visibility AS v
+                JOIN person_display_name_visibility AS d
+                  ON d.family_id=v.family_id AND d.branch_id=v.branch_id
+                 AND d.principal_id=v.principal_id AND d.person_id=v.person_id
+                JOIN people AS p
+                  ON p.family_id=v.family_id AND p.id=v.person_id
+                WHERE v.family_id=$f AND v.branch_id=$b AND v.principal_id=$actor AND p.id=$target;
+                """,
+                ("$f", familyId.ToString("D")),
+                ("$b", branchId.ToString("D")),
+                ("$actor", actorId.ToString("D")),
+                ("$target", merge.ExistingPersonId.ToString("D"))) == 1;
+            if (!visible)
+                throw new UnauthorizedAccessException("Proposal unavailable.");
+        }
     }
 
     private string VerifyAndDecryptProposal(ProposalRow row)

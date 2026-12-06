@@ -88,7 +88,11 @@ fail-closed .NET 11 interoperability engine**:
      501 until authorized end-to-end).
   2. Offline validation of exported synthetic fixtures with external tools
      (`ArmidaleSoftware/gedcom7` `GedValidate`, Gramps, and webtrees).
-  3. GEDZIP archive ingestion (deferred pending zip-slip, decompression-bomb,
+  3. Coordinated `SqliteRecovery.cs` schema-whitelist update for the GEDCOM
+     tables and `gedcom_branch_authority_membership_change` revocation trigger
+     (alongside #117's scoped-mode tables/triggers), plus backup/restore tests
+     after staging and approval.
+  4. GEDZIP archive ingestion (deferred pending zip-slip, decompression-bomb,
      and media permission gates).
-  4. Full #90 private-family MVP end-to-end acceptance.
+  5. Full #90 private-family MVP end-to-end acceptance.
 

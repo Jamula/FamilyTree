@@ -1394,6 +1394,10 @@ internal static class GedcomCompleteAssertions
             store.GrantScopedPersonPermission(scopedFam, brId, adm1, adm1, SqliteFamilyStore.ScopedPersonPermission.CreatePerson);
             Throws<InvalidOperationException>(() => prov.StageAsync(scopedFam, brId, Encoding.UTF8.GetBytes(validBase)).GetAwaiter().GetResult(),
                 "scoped-mode family fails closed on legacy GEDCOM provider");
+            // Revoking the last scoped-person permission MUST still keep the family fail-closed via durable audit history!
+            store.RevokeScopedPersonPermission(scopedFam, brId, adm1, adm1, SqliteFamilyStore.ScopedPersonPermission.CreatePerson);
+            Throws<InvalidOperationException>(() => prov.StageAsync(scopedFam, brId, Encoding.UTF8.GetBytes(validBase)).GetAwaiter().GetResult(),
+                "scoped-mode family stays fail-closed even after last scoped grant is revoked");
             actor = mem;
             Throws<ArgumentException>(() => prov.StageAsync(Guid.Empty, brId, ReadOnlyMemory<byte>.Empty).GetAwaiter().GetResult(), "empty familyId");
             Throws<ArgumentException>(() => prov.StageAsync(famId, Guid.Empty, ReadOnlyMemory<byte>.Empty).GetAwaiter().GetResult(), "empty branchId");
