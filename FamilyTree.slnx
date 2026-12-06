@@ -15,5 +15,9 @@
     <Project Path="tests/FamilyTree.DevCert.Tests/FamilyTree.DevCert.Tests.csproj" />
     <Project Path="tests/FamilyTree.DevGoogle.Tests/FamilyTree.DevGoogle.Tests.csproj" />
     <Project Path="tests/FamilyTree.Tests/FamilyTree.Tests.csproj" />
+    <Project Path="tests/FamilyTree.RecoveryTests/FamilyTree.RecoveryTests.csproj" />
+  </Folder>
+  <Folder Name="/tools/">
+    <Project Path="tools/recovery/FamilyTree.RecoveryTool.csproj" />
   </Folder>
 </Solution>
