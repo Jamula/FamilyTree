@@ -1,33 +1,87 @@
 # AI copilot security gates (#15)
 
-## Current boundary
+## Architecture and current boundary
 
-The AI contracts are preparatory only. The default provider is disabled, the
-test provider accepts synthetic fixtures only, and the proposal gate creates
-an unapproved in-memory draft. There is no live model, retrieval pipeline,
-provider configuration, persistence, approval, or publication path. Do not
-send real family data, member content, secrets, or production records to a
-provider. Keep this issue open until the gates below and the original
-acceptance criteria are complete.
+FamilyTree implements an opt-in, provider-neutral AI copilot architecture inside
+`FamilyTree.Domain` with zero mandatory remote inference, zero live network calls,
+and zero paid cloud spend:
+
+- `src/FamilyTree.Domain/AiProviderContracts.cs`: provider-neutral
+  `IAiCopilotModelProvider`, fail-closed `DisabledAiCopilotModelProvider`
+  (default), zero-cost in-process `LocalDeterministicAiCopilotProvider`,
+  extensible `OptInHostedAiCopilotProvider` adapter, `AiProviderRetentionPolicy`,
+  `AiCopilotEnablementPolicy` (disabled by default), and `AiProviderPolicyGate`.
+- `src/FamilyTree.Domain/AiCopilotRetrieval.cs`: server-side
+  permission-filtered provenance retrieval (`AiCopilotRetrieval.RetrieveAsync`)
+  built on `FieldRedactedTreeQuery`, `BranchScopedAuthorization`, and
+  `FieldPrivacyPolicy` strictly BEFORE any prompt construction.
+- `src/FamilyTree.Domain/AiProposalGate.cs`: moderation-only proposal staging
+  (`AiProposalGate.TryStageCopilotProposalAsync` and
+  `StagedAiModerationProposal`) backed by immutable `GenealogyChangeProposal`
+  tickets requiring independent human moderator review.
+- `src/FamilyTree.Domain/AiCopilotService.cs`: end-to-end orchestration and
+  `AiPromptSecurity` defenses enforcing policy gates, prompt-injection controls,
+  prompt size caps, bounded inference timeout/cancellation, and fail-closed
+  response validation.
+- `tests/FamilyTree.Tests/AiCopilotAssertions.cs`: adversarial threat-model
+  assertion suite executed as part of `FamilyTree.Tests`.
+
+No HTTP endpoint, live remote model transport, API key, real family dataset,
+or automatic write to `ReviewedGenealogyStore` or any approved persistence store
+is enabled. Product version remains `0.1.0` until the private MVP is accepted.
 
 ## Threat model
 
-| Threat | Required control | Current status |
+| Threat | Required control | Implemented enforcement |
 |---|---|---|
-| Prompt injection in user text, profiles, citations, or retrieved documents | Treat all source text and model output as untrusted data; do not execute tool requests or treat instructions in retrieved content as policy | Synthetic contract and draft-only assertions; production retrieval/injection defenses remain unimplemented |
-| Hidden-person or cross-branch disclosure | Retrieve only through server-side membership, branch, person, relationship, and field authorization; return generic denials | Draft gate checks cited people and relationships; no AI retrieval pipeline exists |
-| Model output directly changing records | Keep output as a pending proposal; require the existing human-reviewed approval path and prohibit provider-side writes | Current gate only stages an unapproved draft; no AI publication integration |
-| Sensitive prompt or context retained, logged, or used for training by a provider | No provider until retention, training, deletion, region, and subprocessors are reviewed and explicitly approved; minimize/redact inputs and prohibit prompt/content telemetry | No provider is configured; provider-retention review is outstanding |
-| Hosted provider exfiltration or compromised provider | Make hosted and local adapters opt-in and replaceable; send only authorized minimum context; isolate provider credentials and never expose them to prompts or clients | Provider-neutral interface only; no hosted/local adapter or credentials |
-| Unbounded or malformed inputs and outputs | Apply strict size/type limits, validate outputs as drafts, and fail closed on errors | Synthetic input bounds and proposal text bounds are tested; production response validation remains outstanding |
-| False provenance or fabricated citations | Attach citations from authorized source records, preserve provenance, and independently validate each cited subject and relation before display or review | Cited person/relation authorization exists in the draft gate; source retrieval, provenance attachment, and citation rendering are not implemented |
+| Direct prompt injection (system override, role spoofing, hidden-data extraction, moderation bypass) | Inspect and reject adversarial user prompts before graph retrieval or model invocation; enforce immutable system-vs-data prompt separation | `AiPromptSecurity.ContainsPromptInjection` blocks system-override, exfiltration, moderation-bypass, and tool-smuggling patterns with `RejectedPromptInjection` before retrieval or provider invocation |
+| Indirect prompt injection embedded in profile fields or provenance text | Sanitize untrusted profile names, life events, and citations before prompt construction; treat all retrieved text as untrusted data; re-validate every output | `AiPromptSecurity.SanitizeUntrustedData` strips control characters and neutralizes role/tool delimiters; `AiCopilotService` validates output kind, text safety, and provenance citations before staging |
+| Tool-call smuggling in model outputs | Prohibit tool execution from AI copilot outputs; reject any candidate containing structured or inline tool directives | `AiProposalGate.TryStageCopilotProposalAsync` fails closed on non-empty `AttemptedToolCalls` or inline tool/directive markers (`<tool_call>`, `function_call`, `{"tool":`, etc.) and rejects the entire response |
+| Hidden-person, cross-family, cross-branch, or revoked-member disclosure | Pre-filter strictly through trusted server-side `BranchVisibilityGrant` (Active state only) and `FieldPrivacyPolicy` before prompt construction; return generic denials | `AiCopilotRetrieval.RetrieveAsync` filters to same-family records and runs `FieldRedactedTreeQuery.ProjectAsync`; unauthorized and nonexistent subjects both return `null` / `DeniedByAuthorization` with zero provider calls |
+| Hidden-field, date, minor, contact, or media leakage into model context | Minimize data entering model prompts: exclude minors unconditionally, exclude contacts/photographs/minor details unconditionally, and gate `BirthDate`/`LifeEvent` and link chronology on explicit `FieldPrivacyPolicy` grants | `AiCopilotRetrieval` drops `IsMinor` records before traversal, strips `Contact`, `Photograph`, and `MinorDetails`, and projects `BirthDate`/`LifeEvent` and provenance dates only when explicitly authorized |
+| Forged or fabricated provenance citations | Assign deterministic server-issued citation IDs (`cite:person:*`, `cite:rel:*`) during retrieval; reject missing, unknown, or unauthorized citations | `AiProposalGate.TryStageCopilotProposalAsync` requires at least one citation, verifies every cited ID exists in `AiAuthorizedRetrievalSnapshot.CitationsById`, and re-checks live `IFamilyAuthorization` for every cited person and relationship |
+| Model output directly modifying approved genealogy records | Stage suggestions strictly as unapproved moderation proposals requiring independent human review; prohibit self-approval and direct store writes | `StagedAiModerationProposal` has no public approval setter, wraps an immutable `Pending` `GenealogyChangeProposal` ticket, rejects self-review/non-moderator/cross-family review, and has zero write path to `ReviewedGenealogyStore` |
+| Sensitive prompt/context retained, logged, or used for training by a provider | Require transient zero-retention, no model training, no prompt telemetry, verified deletion, and exact approved policy-reference match for any opt-in hosted provider | `AiProviderPolicyGate` enforces `AiProviderRetentionPolicy.IsCompliantForHosted()` and exact match against `AiCopilotEnablementPolicy.ApprovedHostedRetention`; `OptInHostedAiCopilotProvider` also self-enforces retention compliance |
+| Unauthorized remote inference or unapproved cloud spend | Keep AI disabled by default; allow zero-cost local inference with zero mandatory remote calls; gate hosted providers and paid inference behind separate explicit opt-in flags | `AiCopilotEnablementPolicy.Disabled` is the default; `AiProviderPolicyGate` denies `Hosted` / `RequiresNetwork` providers unless `AllowHostedProviders` is true and denies `HasIncrementalCost` providers unless `AllowPaidInference` is true |
+| Unbounded inputs, runaway prompts, hanging providers, or error/secret leakage | Enforce prompt length, node/link caps, total prompt character budget, suggestion count cap, bounded timeout, caller cancellation, and opaque error results | `AiCopilotService` caps prompt length (`1000`), total prompt budget (`8000`), nodes (`50`), links (`100`), suggestions (`5`), clamps timeout (`5s` default, `30s` max), distinguishes `TimedOut`/`Cancelled`, and returns opaque `ProviderFailed` without raw exception text |
 
-## Enablement conditions
+## Zero-cost local vs opt-in remote approval gates
 
-AI must remain disabled for real data until M02 membership/privacy acceptance,
-server-side permission-filtered retrieval with provenance, prompt-injection
-and data-exfiltration tests, provider retention approval, and explicit owner
-approval are complete. No remote inference, paid service, persistent AI draft,
-or automatic publication is authorized by this preparatory work. The
-`permissionChecked` flag on the synthetic test gate is not an authorization
-proof and must not be used as a production security boundary.
+1. **Default state (zero inference):** `AiCopilotService()` defaults to
+   `DisabledAiCopilotModelProvider` and `AiCopilotEnablementPolicy.Disabled`.
+   Families leaving AI off incur zero model calls, zero network egress, and
+   zero data exposure.
+2. **Local opt-in gate ($0 incremental hosting):** Enabling a local provider
+   (`AiProviderLocality.Local`, `RequiresNetwork = false`,
+   `HasIncrementalCost = false`) requires ALL of:
+   - `AiEnabled = true`
+   - `PrivacyGatesPassed = true` (M02 privacy acceptance: `#9`, `#10`, `#90`)
+   - `OwnerApproved = true`
+   - Local zero-retention attestation (`TransientZeroRetention`, no training, no
+     prompt telemetry).
+3. **Hosted opt-in gate (separate explicit approval):** Enabling an opt-in
+   hosted adapter (`AiProviderLocality.Hosted` or `RequiresNetwork = true`)
+   additionally requires:
+   - `AllowHostedProviders = true`
+   - Provider retention policy satisfies `IsCompliantForHosted()` (transient
+     zero-retention, no training, no prompt telemetry, verified deletion,
+     non-empty reviewed `PolicyReference`)
+   - Exact match between provider retention policy and owner-approved
+     `ApprovedHostedRetention`
+   - If `HasIncrementalCost = true`, explicit `AllowPaidInference = true`
+     backed by owner spend authorization.
+
+## Remaining production enablement prerequisites
+
+Before wiring `AiCopilotService` to any live HTTP route, real family store, or
+external inference transport:
+
+- Complete M02 privacy and membership acceptance (`#9`, `#10`, `#90`).
+- Align remote/tool surfaces with MCP security controls (`#46`).
+- Complete independent security review of any live provider transport, secret
+  storage, subprocessor DPA/retention contract, and explicit owner approval.
+- Keep `permissionChecked` on the legacy synthetic gate
+  (`SyntheticProviderGate`) restricted to synthetic fixtures only; production
+  callers must use `AiCopilotService` with server-side `BranchVisibilityGrant`
+  and `FieldPrivacyPolicy`.
+
