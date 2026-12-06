@@ -311,17 +311,13 @@ public sealed class AccountDeletionWorkflow
 
         var expectedBytes = Encoding.UTF8.GetBytes(
             ComputePrincipalDigest(tenantId, candidatePrincipalId, tombstoneKey));
-        foreach (var tombstone in activeTombstones)
-        {
-            if (tombstone is null || tombstone.TenantId != tenantId ||
-                string.IsNullOrEmpty(tombstone.SaltedPrincipalHash))
-                continue;
-            var storedBytes = Encoding.UTF8.GetBytes(tombstone.SaltedPrincipalHash);
-            if (CryptographicOperations.FixedTimeEquals(storedBytes, expectedBytes))
-                return false;
-        }
-
-        return true;
+        return !activeTombstones
+            .Where(t => t is not null &&
+                        t.TenantId == tenantId &&
+                        !string.IsNullOrEmpty(t.SaltedPrincipalHash))
+            .Any(t => CryptographicOperations.FixedTimeEquals(
+                Encoding.UTF8.GetBytes(t.SaltedPrincipalHash),
+                expectedBytes));
     }
 
     public static bool IsBackupRetentionExpired(AccountTombstone tombstone, DateTimeOffset nowUtc)
