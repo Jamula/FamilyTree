@@ -268,7 +268,7 @@ public sealed partial class SqliteFamilyStore
             familyId, branchId, preview.Document, preview.Warnings,
             resolutionMap, snapshot, candidatesDigest);
 
-        if (plan.PeopleToAdd.Count > 0)
+        if (plan.PeopleToAdd.Count > 0 || plan.PeopleToMerge.Count > 0)
             RequireScopedPersonPermission(con, tx, familyId, branchId, submitterId, ScopedPersonPermission.CreatePerson);
         if (plan.RelationshipsToAdd.Count > 0 && Scalar<long>(con, tx, """
             SELECT COUNT(*) FROM scoped_relationship_grants
@@ -376,7 +376,7 @@ public sealed partial class SqliteFamilyStore
         var plan = JsonSerializer.Deserialize<GedcomImportCommitPlan>(canonicalPayload, GedcomPlanJsonOptions)
             ?? throw new InvalidDataException("Proposal commit plan invalid.");
 
-        if (plan.PeopleToAdd.Count > 0)
+        if (plan.PeopleToAdd.Count > 0 || plan.PeopleToMerge.Count > 0)
         {
             RequireScopedPersonPermission(con, tx, familyId, branchId, submitterId, ScopedPersonPermission.CreatePerson);
             RequireScopedPersonPermission(con, tx, familyId, branchId, reviewerId, ScopedPersonPermission.ReviewPerson);
