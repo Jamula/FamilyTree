@@ -1,0 +1,16 @@
+name: SoftwareFactory KPI telemetry shadow
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+  issues: read
+  pull-requests: read
+  checks: read
+jobs:
+  kpi-telemetry:
+    uses: Jamula/SoftwareFactory/.github/workflows/reusable-kpi-telemetry.yml@e4f970140a047d2231da93d0417f4841b87ea589
+    with:
+      factory_ref: e4f970140a047d2231da93d0417f4841b87ea589
+      policy_path: .github/softwarefactory-policy.json
+      enabled: false
+      share_with_software_factory: false
