@@ -6,19 +6,27 @@ namespace FamilyTree.Domain;
 
 public enum GedcomVersion { Gedcom70, Gedcom551 }
 public enum GedcomPedigree { Birth, Adopted, Foster, Sealing, Other }
+public enum GedcomAdoptedBy { Both, Husband, Wife }
 
-public sealed record GedcomSourceCitation(string SourcePointer, string? Page = null, string? Quote = null);
+public sealed record GedcomSourceCitation(string SourcePointer, string? Page = null,
+    IReadOnlyList<string>? Quotes = null)
+{
+    public IReadOnlyList<string> Quotes { get; init; } = Quotes ?? [];
+    public string? Quote => Quotes.Count > 0 ? Quotes[0] : null;
+}
 public sealed record GedcomSourceRecord(string Pointer, string Title, string? Author = null, string? Publication = null);
 public sealed record GedcomEvent(string Kind, string? DateText, string? Place, string? Description,
-    IReadOnlyList<GedcomSourceCitation> Citations);
-public sealed record GedcomFamilyChildLink(string FamilyPointer, GedcomPedigree Pedigree = GedcomPedigree.Birth);
+    IReadOnlyList<GedcomSourceCitation> Citations, string? EventType = null);
+public sealed record GedcomFamilyChildLink(string FamilyPointer, GedcomPedigree Pedigree = GedcomPedigree.Birth,
+    GedcomAdoptedBy AdoptedBy = GedcomAdoptedBy.Both);
 public sealed record GedcomAssociation(string TargetPersonPointer, string Role, string? Phrase = null);
 public sealed record GedcomPersonRecord(string Pointer, string DisplayName, string RawName, string? Sex,
     IReadOnlyList<GedcomEvent> Events, IReadOnlyList<GedcomFamilyChildLink> ChildOfFamilies,
     IReadOnlyList<string> SpouseOfFamilies, IReadOnlyList<GedcomAssociation> Associations,
     IReadOnlyList<GedcomSourceCitation> Citations);
 public sealed record GedcomFamilyParent(string Role, string PersonPointer);
-public sealed record GedcomFamilyChild(string PersonPointer, GedcomPedigree Pedigree = GedcomPedigree.Birth);
+public sealed record GedcomFamilyChild(string PersonPointer, GedcomPedigree Pedigree = GedcomPedigree.Birth,
+    GedcomAdoptedBy AdoptedBy = GedcomAdoptedBy.Both);
 public sealed record GedcomFamilyRecord(string Pointer, IReadOnlyList<GedcomFamilyParent> Parents,
     IReadOnlyList<GedcomFamilyChild> Children, IReadOnlyList<GedcomEvent> Events,
     IReadOnlyList<GedcomSourceCitation> Citations);
@@ -216,6 +224,7 @@ public static class GedcomInteroperability
         CitationState? currentCitation = null;
         int citationLevel = -1;
         bool inCitationData = false;
+        string? currentAdoptionFamc = null;
         AssociationState? currentAssociation = null;
         FamilyChildState? currentFamc = null;
         bool inSourceTitle = false;
@@ -223,7 +232,8 @@ public static class GedcomInteroperability
         void FlushCitation()
         {
             if (currentCitation is null) return;
-            var citation = new GedcomSourceCitation(currentCitation.Pointer, currentCitation.Page, currentCitation.Quote);
+            var citation = new GedcomSourceCitation(currentCitation.Pointer, currentCitation.Page,
+                currentCitation.Quotes.ToArray());
             if (currentEvent is not null)
             {
                 if (currentEvent.Citations.Count >= MaxCitationsPerScope)
@@ -253,7 +263,8 @@ public static class GedcomInteroperability
             if (currentEvent is not null)
             {
                 var built = new GedcomEvent(currentEvent.Kind, currentEvent.DateText,
-                    currentEvent.Place, currentEvent.Description, currentEvent.Citations.ToArray());
+                    currentEvent.Place, currentEvent.Description, currentEvent.Citations.ToArray(),
+                    currentEvent.EventType);
                 if (currentPerson is not null)
                 {
                     if (currentPerson.Events.Count >= MaxEventsPerRecord)
@@ -267,6 +278,7 @@ public static class GedcomInteroperability
                     currentFamily.Events.Add(built);
                 }
                 currentEvent = null;
+                currentAdoptionFamc = null;
             }
             if (currentAssociation is not null && currentPerson is not null)
             {
@@ -470,8 +482,8 @@ public static class GedcomInteroperability
             if (currentPerson is not null)
             {
                 HandlePersonLine(currentPerson, parsedVersion, level, tag, value, warnings,
-                    ref currentEvent, ref currentCitation, ref citationLevel, ref inCitationData,
-                    ref currentAssociation, ref currentFamc);
+                    ref currentEvent, ref currentAdoptionFamc, ref currentCitation, ref citationLevel,
+                    ref inCitationData, ref currentAssociation, ref currentFamc);
                 previousLevel = level;
                 continue;
             }
@@ -508,8 +520,9 @@ public static class GedcomInteroperability
 
     private static void HandlePersonLine(PersonState person, GedcomVersion version, int level,
         string tag, string value, HashSet<string> warnings,
-        ref EventState? currentEvent, ref CitationState? currentCitation, ref int citationLevel,
-        ref bool inCitationData, ref AssociationState? currentAssociation, ref FamilyChildState? currentFamc)
+        ref EventState? currentEvent, ref string? currentAdoptionFamc, ref CitationState? currentCitation,
+        ref int citationLevel, ref bool inCitationData, ref AssociationState? currentAssociation,
+        ref FamilyChildState? currentFamc)
     {
         if (level == 1)
         {
@@ -600,9 +613,23 @@ public static class GedcomInteroperability
             {
                 if (!IsPointer(value))
                     throw new FormatException("Malformed adoption FAMC pointer.");
-                person.AdoptedFamilies.Add(value);
+                currentAdoptionFamc = value;
+                person.AdoptedFamilies.TryAdd(value, GedcomAdoptedBy.Both);
                 return;
             }
+            if (level == 3 && tag == "ADOP" && currentEvent.Kind == "ADOP" && currentAdoptionFamc is not null)
+            {
+                person.AdoptedFamilies[currentAdoptionFamc] = value.Trim().ToUpperInvariant() switch
+                {
+                    "BOTH" => GedcomAdoptedBy.Both,
+                    "HUSB" => GedcomAdoptedBy.Husband,
+                    "WIFE" => GedcomAdoptedBy.Wife,
+                    _ => throw new FormatException("Unsupported ADOP selector.")
+                };
+                return;
+            }
+            if (level == 2)
+                currentAdoptionFamc = null;
             HandleEventSubLine(currentEvent, version, level, tag, value, warnings,
                 ref currentCitation, ref citationLevel, ref inCitationData);
             return;
@@ -677,7 +704,9 @@ public static class GedcomInteroperability
         if (version == GedcomVersion.Gedcom551 && IsSafeText(value))
         {
             warnings.Add(InlineSourceWarning);
-            return new CitationState("") { Quote = value.Trim() };
+            var state = new CitationState("");
+            state.Quotes.Add(value.Trim());
+            return state;
         }
         throw new FormatException("Malformed source citation pointer.");
     }
@@ -702,9 +731,9 @@ public static class GedcomInteroperability
             }
             else if (tag == "TYPE")
             {
-                if (!IsSafeText(value, 200))
+                if (evt.EventType is not null || !IsSafeText(value, 200))
                     throw new FormatException("Malformed event type.");
-                evt.Description = value.Trim();
+                evt.EventType = value.Trim();
             }
             else if (tag == "SOUR")
             {
@@ -738,9 +767,17 @@ public static class GedcomInteroperability
         }
         else if (level == baseLevel + 2 && inCitationData && tag == "TEXT")
         {
-            if (!IsSafeText(value))
+            if (citation.Quotes.Count >= MaxCitationsPerScope || !IsSafeText(value))
                 throw new FormatException("Malformed citation text.");
-            citation.Quote = value.Trim();
+            citation.Quotes.Add(value.Trim());
+        }
+        else if (level == baseLevel + 3 && inCitationData && citation.Quotes.Count > 0 && tag is "CONT" or "CONC")
+        {
+            var separator = tag == "CONT" ? " " : "";
+            var combined = citation.Quotes[^1] + separator + value;
+            if (!IsSafeText(combined))
+                throw new FormatException("Citation text exceeds safe bounds.");
+            citation.Quotes[^1] = combined.Trim();
         }
     }
 
@@ -789,7 +826,7 @@ public static class GedcomInteroperability
                 ValidateCitations(evt.Citations);
         }
 
-        var childPedigreeMap = new Dictionary<(string FamilyId, string ChildId), GedcomPedigree>();
+        var childPedigreeMap = new Dictionary<(string FamilyId, string ChildId), (GedcomPedigree Pedigree, GedcomAdoptedBy AdoptedBy)>();
         var builtPeople = new List<GedcomPersonRecord>(people.Count);
         foreach (var person in people)
         {
@@ -807,19 +844,19 @@ public static class GedcomInteroperability
                     !fam.Parents.Any(p => p.PersonPointer == person.Id))
                     throw new FormatException("Inconsistent FAMS family link.");
 
-            var famcMap = new Dictionary<string, GedcomPedigree>(StringComparer.Ordinal);
+            var famcMap = new Dictionary<string, (GedcomPedigree Pedigree, GedcomAdoptedBy AdoptedBy)>(StringComparer.Ordinal);
             foreach (var link in person.FamcLinks)
             {
                 if (!familyMap.TryGetValue(link.FamilyPointer, out var fam) ||
                     !fam.Children.Contains(person.Id) ||
-                    !famcMap.TryAdd(link.FamilyPointer, link.Pedigree))
+                    !famcMap.TryAdd(link.FamilyPointer, (link.Pedigree, GedcomAdoptedBy.Both)))
                     throw new FormatException("Inconsistent or duplicate FAMC family link.");
             }
-            foreach (var adoptedFam in person.AdoptedFamilies)
+            foreach (var (adoptedFam, adoptedBy) in person.AdoptedFamilies)
             {
                 if (!familyMap.TryGetValue(adoptedFam, out var fam) || !fam.Children.Contains(person.Id))
                     throw new FormatException("Inconsistent adoption FAMC pointer.");
-                famcMap[adoptedFam] = GedcomPedigree.Adopted;
+                famcMap[adoptedFam] = (GedcomPedigree.Adopted, adoptedBy);
             }
             foreach (var pair in famcMap)
                 childPedigreeMap[(pair.Key, person.Id)] = pair.Value;
@@ -837,7 +874,7 @@ public static class GedcomInteroperability
                 person.Sex,
                 person.Events.ToArray(),
                 famcMap.OrderBy(k => k.Key, StringComparer.Ordinal)
-                    .Select(k => new GedcomFamilyChildLink(k.Key, k.Value)).ToArray(),
+                    .Select(k => new GedcomFamilyChildLink(k.Key, k.Value.Pedigree, k.Value.AdoptedBy)).ToArray(),
                 person.FamsLinks.OrderBy(x => x, StringComparer.Ordinal).ToArray(),
                 person.Associations.ToArray(),
                 person.Citations.ToArray()));
@@ -846,8 +883,12 @@ public static class GedcomInteroperability
         var builtFamilies = families.Select(f => new GedcomFamilyRecord(
             f.Id,
             f.Parents.ToArray(),
-            f.Children.Select(childId => new GedcomFamilyChild(childId,
-                childPedigreeMap.GetValueOrDefault((f.Id, childId), GedcomPedigree.Birth))).ToArray(),
+            f.Children.Select(childId =>
+            {
+                var (pedigree, adoptedBy) = childPedigreeMap.GetValueOrDefault(
+                    (f.Id, childId), (GedcomPedigree.Birth, GedcomAdoptedBy.Both));
+                return new GedcomFamilyChild(childId, pedigree, adoptedBy);
+            }).ToArray(),
             f.Events.ToArray(),
             f.Citations.ToArray())).ToArray();
 
@@ -954,7 +995,7 @@ public static class GedcomInteroperability
         public string? Sex;
         public List<GedcomEvent> Events { get; } = [];
         public List<GedcomFamilyChildLink> FamcLinks { get; } = [];
-        public HashSet<string> AdoptedFamilies { get; } = new(StringComparer.Ordinal);
+        public Dictionary<string, GedcomAdoptedBy> AdoptedFamilies { get; } = new(StringComparer.Ordinal);
         public List<string> FamsLinks { get; } = [];
         public List<GedcomAssociation> Associations { get; } = [];
         public List<GedcomSourceCitation> Citations { get; } = [];
@@ -983,6 +1024,7 @@ public static class GedcomInteroperability
         public string? DateText;
         public string? Place;
         public string? Description { get; set; } = description;
+        public string? EventType;
         public List<GedcomSourceCitation> Citations { get; } = [];
     }
 
@@ -990,7 +1032,7 @@ public static class GedcomInteroperability
     {
         public string Pointer { get; } = pointer;
         public string? Page;
-        public string? Quote;
+        public List<string> Quotes { get; } = [];
     }
 
     private sealed class AssociationState(string targetPointer)
@@ -1027,24 +1069,62 @@ public static class GedcomGraphNormalizer
 
         string FormatCitations(IReadOnlyList<GedcomSourceCitation> citations) =>
             string.Join(";", citations
-                .Select(c => $"{(c.SourcePointer.Length == 0 ? "" : sourceKeys[c.SourcePointer])}|{c.Page ?? ""}|{c.Quote ?? ""}")
+                .Select(c =>
+                {
+                    var quotes = string.Join(",", c.Quotes);
+                    return $"{(c.SourcePointer.Length == 0 ? "" : sourceKeys[c.SourcePointer])}|{c.Page ?? ""}|{quotes}";
+                })
                 .OrderBy(x => x, StringComparer.Ordinal));
 
         string FormatEvents(IReadOnlyList<GedcomEvent> events) =>
             string.Join(";", events
-                .Select(e => $"{e.Kind}|{e.DateText ?? ""}|{e.Place ?? ""}|{e.Description ?? ""}|[{FormatCitations(e.Citations)}]")
+                .Select(e => $"{e.Kind}|{e.DateText ?? ""}|{e.Place ?? ""}|{e.Description ?? ""}|{e.EventType ?? ""}|[{FormatCitations(e.Citations)}]")
                 .OrderBy(x => x, StringComparer.Ordinal));
 
+        // Base pointer-independent signature per person.
+        var baseSigs = document.People.ToDictionary(
+            p => p.Pointer,
+            p => $"{GedcomInteroperability.NormalizeNameKey(p.RawName)}|{p.Sex ?? ""}|{FormatEvents(p.Events)}|[{FormatCitations(p.Citations)}]",
+            StringComparer.Ordinal);
+
+        // Two-pass pointer-independent structural refinement so identical people
+        // with different relationships disambiguate regardless of pointer labels.
+        var labels = new Dictionary<string, string>(baseSigs, StringComparer.Ordinal);
+        for (var round = 0; round < 2; round++)
+        {
+            var prev = labels;
+            var next = new Dictionary<string, string>(prev.Count, StringComparer.Ordinal);
+            foreach (var p in document.People)
+            {
+                var famContext = document.Families
+                    .Where(f => f.Parents.Any(par => par.PersonPointer == p.Pointer) ||
+                                f.Children.Any(ch => ch.PersonPointer == p.Pointer))
+                    .Select(f =>
+                    {
+                        var parRoles = string.Join(",", f.Parents.Select(par => $"{par.Role}:{prev[par.PersonPointer]}")
+                            .OrderBy(x => x, StringComparer.Ordinal));
+                        var chRoles = string.Join(",", f.Children.Select(ch => $"{ch.Pedigree}/{ch.AdoptedBy}:{prev[ch.PersonPointer]}")
+                            .OrderBy(x => x, StringComparer.Ordinal));
+                        return $"F({parRoles}|{chRoles}|{FormatEvents(f.Events)})";
+                    })
+                    .OrderBy(x => x, StringComparer.Ordinal);
+                var assocContext = p.Associations
+                    .Select(a => $"A({a.Role}|{a.Phrase ?? ""}|{prev[a.TargetPersonPointer]})")
+                    .OrderBy(x => x, StringComparer.Ordinal);
+                next[p.Pointer] = $"{baseSigs[p.Pointer]}|[{string.Join(";", famContext)}]|[{string.Join(";", assocContext)}]";
+            }
+            labels = next;
+        }
+
         var personKeys = new Dictionary<string, string>(StringComparer.Ordinal);
-        var personSignatureCounts = new Dictionary<string, int>(StringComparer.Ordinal);
-        foreach (var person in document.People.OrderBy(p => GedcomInteroperability.NormalizeNameKey(p.RawName), StringComparer.Ordinal)
-            .ThenBy(p => p.Events.FirstOrDefault(e => e.Kind == "BIRT")?.DateText ?? "", StringComparer.Ordinal)
+        var signatureCounts = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var person in document.People.OrderBy(p => labels[p.Pointer], StringComparer.Ordinal)
             .ThenBy(p => p.Pointer, StringComparer.Ordinal))
         {
-            var baseSig = $"{GedcomInteroperability.NormalizeNameKey(person.RawName)}|{person.Sex ?? ""}|{FormatEvents(person.Events)}|[{FormatCitations(person.Citations)}]";
-            var index = personSignatureCounts.GetValueOrDefault(baseSig);
-            personSignatureCounts[baseSig] = index + 1;
-            personKeys[person.Pointer] = $"{baseSig}#{index}";
+            var sig = labels[person.Pointer];
+            var index = signatureCounts.GetValueOrDefault(sig);
+            signatureCounts[sig] = index + 1;
+            personKeys[person.Pointer] = $"{sig}#{index}";
         }
 
         var normalizedPeople = document.People
@@ -1065,7 +1145,7 @@ public static class GedcomGraphNormalizer
                     .Select(p => $"{p.Role}:{personKeys[p.PersonPointer]}")
                     .OrderBy(x => x, StringComparer.Ordinal));
                 var children = string.Join(";", f.Children
-                    .Select(c => $"{c.Pedigree}:{personKeys[c.PersonPointer]}")
+                    .Select(c => $"{c.Pedigree}/{c.AdoptedBy}:{personKeys[c.PersonPointer]}")
                     .OrderBy(x => x, StringComparer.Ordinal));
                 return $"P=[{parents}]|C=[{children}]|E=[{FormatEvents(f.Events)}]|S=[{FormatCitations(f.Citations)}]";
             })

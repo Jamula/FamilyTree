@@ -46,6 +46,8 @@ public sealed record GedcomImportCommitPlan(
     Guid FamilyId,
     Guid BranchId,
     GedcomVersion SourceVersion,
+    GedcomDocument ParsedDocument,
+    IReadOnlyList<GedcomConflictResolution> Resolutions,
     IReadOnlyList<GedcomPlannedPerson> PeopleToAdd,
     IReadOnlyList<GedcomPlannedMerge> PeopleToMerge,
     IReadOnlyList<GedcomPlannedRelationship> RelationshipsToAdd,

@@ -71,8 +71,8 @@ internal static class GedcomCompleteAssertions
             birt.Citations.Single().Page == "p. 12" &&
             birt.Citations.Single().Quote == "Synthetic birth ledger entry for Rowan Cedar",
             "approximate date, place, page, and quote citation preserved");
-        Check(rowan.Associations.Single() == new GedcomAssociation("@I7@", "MENTOR", "Apprenticeship instructor"),
-            "ASSO mentor preserved on individual");
+        Check(rowan.Associations.Single() == new GedcomAssociation("@I7@", "OTHER", "Mentor: Apprenticeship instructor"),
+            "ASSO mentor preserved on individual using conforming GEDCOM 7 ROLE OTHER + PHRASE");
 
         var fam1 = blendedDoc.Families.Single(f => f.Pointer == "@F1@");
         Check(fam1.Events.Any(e => e.Kind == "MARR" && e.DateText == "10 JUN 1945") &&
@@ -99,12 +99,96 @@ internal static class GedcomCompleteAssertions
         Check(renumbered.Valid && GedcomGraphNormalizer.AreEquivalent(blendedDoc, renumbered.Document!),
             "normalized graph comparison is pointer-independent");
 
-        // Social-and-events fixture keeps ASSO separate from FAM ancestry.
+        // Social-and-events fixture keeps ASSO separate from FAM ancestry, preserves OCCU payload + TYPE separately.
         var social = GedcomInteroperability.PreviewText(ReadFixture("social-and-events.ged.txt")).Document!;
         Check(social.Families.Count == 0 && social.People[0].Associations.Count == 4 &&
-            social.People[0].Events.Any(e => e.Kind == "EVEN" && e.Description == "Community Award") &&
+            social.People[0].Events.Any(e => e.Kind == "EVEN" && e.EventType == "Community Award") &&
+            social.People[0].Events.Any(e => e.Kind == "OCCU" && e.Description == "Botanist" && e.EventType == "Employment") &&
             social.People[0].Citations.Count == 1,
-            "social associations remain outside FAM and custom EVEN/TYPE + person citation preserved");
+            "social associations remain outside FAM and OCCU payload + TYPE + EVEN/TYPE + person citation preserved");
+
+        // Regression: identical people with different relationships remain equivalent when pointers are swapped!
+        var twinA = """
+            0 HEAD
+            1 GEDC
+            2 VERS 7.0
+            0 @I1@ INDI
+            1 NAME Same /Cedar/
+            1 FAMS @F1@
+            0 @I2@ INDI
+            1 NAME Same /Cedar/
+            0 @I3@ INDI
+            1 NAME Child /Cedar/
+            1 FAMC @F1@
+            0 @F1@ FAM
+            1 HUSB @I1@
+            1 CHIL @I3@
+            0 TRLR
+            """.Replace("\r\n", "\n", StringComparison.Ordinal);
+        var twinB = twinA
+            .Replace("@I1@", "@TEMP@", StringComparison.Ordinal)
+            .Replace("@I2@", "@I1@", StringComparison.Ordinal)
+            .Replace("@TEMP@", "@I2@", StringComparison.Ordinal);
+        Check(GedcomGraphNormalizer.AreEquivalent(
+            GedcomInteroperability.PreviewText(twinA).Document!,
+            GedcomInteroperability.PreviewText(twinB).Document!),
+            "pointer swap of identical-name people with distinct relationships compares equal");
+
+        // Regression: one-parent adoption selector (3 ADOP HUSB / WIFE) + multiple DATA/TEXT quotes + CONT/CONC!
+        var adopAndQuotes = """
+            0 HEAD
+            1 GEDC
+            2 VERS 7.0
+            0 @I1@ INDI
+            1 NAME Rowan /Cedar/
+            1 FAMS @F1@
+            0 @I2@ INDI
+            1 NAME Willow /Linden/
+            1 FAMS @F1@
+            0 @I3@ INDI
+            1 NAME Sage /Cedar/
+            1 BIRT
+            2 DATE 1990
+            2 SOUR @S1@
+            3 DATA
+            4 TEXT First quote line
+            5 CONT continued
+            5 CONC !
+            3 DATA
+            4 TEXT Second independent quote
+            1 ADOP
+            2 DATE 1995
+            2 FAMC @F1@
+            3 ADOP HUSB
+            1 FAMC @F1@
+            2 PEDI ADOPTED
+            0 @F1@ FAM
+            1 HUSB @I1@
+            1 WIFE @I2@
+            1 CHIL @I3@
+            0 @S1@ SOUR
+            1 TITL Dual Quote Ledger
+            0 TRLR
+            """.Replace("\r\n", "\n", StringComparison.Ordinal);
+        var adopDoc = GedcomInteroperability.PreviewText(adopAndQuotes).Document!;
+        Check(adopDoc.Families[0].Children[0].AdoptedBy == GedcomAdoptedBy.Husband &&
+            adopDoc.People[2].Events[0].Citations[0].Quotes.Count == 2 &&
+            adopDoc.People[2].Events[0].Citations[0].Quotes[0] == "First quote line continued!" &&
+            adopDoc.People[2].Events[0].Citations[0].Quotes[1] == "Second independent quote",
+            "ADOP HUSB selector and multiple DATA/TEXT quotes with CONT/CONC parsed");
+        var adopRoundTrip = GedcomInteroperability.PreviewText(GedcomAuthorizedExporter.ExportDocument(adopDoc)).Document!;
+        Check(GedcomGraphNormalizer.AreEquivalent(adopDoc, adopRoundTrip) &&
+            adopRoundTrip.Families[0].Children[0].AdoptedBy == GedcomAdoptedBy.Husband &&
+            adopRoundTrip.People[2].Events[0].Citations[0].Quotes.Count == 2,
+            "ADOP HUSB selector and multiple quotes survive export round-trip");
+        var wifeAdop = adopAndQuotes.Replace("3 ADOP HUSB", "3 ADOP WIFE", StringComparison.Ordinal);
+        Check(GedcomInteroperability.PreviewText(GedcomAuthorizedExporter.ExportDocument(
+            GedcomInteroperability.PreviewText(wifeAdop).Document!)).Document!.Families[0].Children[0].AdoptedBy == GedcomAdoptedBy.Wife,
+            "ADOP WIFE selector survives round-trip");
+        Check(GedcomInteroperability.PreviewText(adopAndQuotes.Replace("3 ADOP HUSB", "3 ADOP BOTH", StringComparison.Ordinal)).Valid,
+            "ADOP BOTH accepted");
+        Check(!GedcomInteroperability.PreviewText(adopAndQuotes.Replace("3 ADOP HUSB", "3 ADOP BAD", StringComparison.Ordinal)).Valid,
+            "invalid ADOP selector rejected");
     }
 
     private static void RunLegacy551AndNormalizationTests()
@@ -172,6 +256,14 @@ internal static class GedcomCompleteAssertions
             calPreview.Document.People[0].Events[1].DateText == "FRENCH_R 5 VEND 10" &&
             calPreview.Document.People[0].Events[2].DateText == "GREGORIAN 1805",
             "all 5.5.1 calendars converted cleanly");
+
+        // Regression: 5.5.1 inline SOUR citations convert to referenced @S_INLINE_N@ records instead of being dropped!
+        var convertedInline70 = GedcomAuthorizedExporter.ExportDocument(calPreview.Document);
+        var reimportedInline = GedcomInteroperability.PreviewText(convertedInline70).Document!;
+        Check(reimportedInline.Sources.Count == 2 &&
+            reimportedInline.Sources.Any(s => s.Title == "Inline legacy note source") &&
+            reimportedInline.Sources.Any(s => s.Title == "Inline family citation"),
+            "5.5.1 inline SOUR citations converted to referenced GEDCOM 7 SOUR records");
 
         // 5.5.1 negative encoding/calendar cases.
         Check(!GedcomInteroperability.PreviewText(legacyText.Replace("1 CHAR UTF-8\n", "", StringComparison.Ordinal)).Valid,
@@ -392,7 +484,8 @@ internal static class GedcomCompleteAssertions
             "restricted birth date omitted while permitted place retained");
 
         var rePip = reDoc.People.Single(p => p.DisplayName == "Pip Cedar");
-        Check(rePip.Events.Count == 0, "minor details omitted without MinorDetails field grant");
+        Check(rePip.Events.Count == 0 && rePip.Sex is null,
+            "minor details and SEX omitted without MinorDetails field grant");
 
         Check(reDoc.Families.Any(f => f.Children.Any(c => c.Pedigree == GedcomPedigree.Adopted)) &&
             reDoc.Families.Any(f => f.Children.Any(c => c.Pedigree == GedcomPedigree.Foster)),
@@ -402,11 +495,13 @@ internal static class GedcomCompleteAssertions
         var parsedSidecar = GedcomAuthorizedExporter.ParseSidecar(result.SidecarJson);
         Check(parsedSidecar.SchemaVersion == GedcomAuthorizedExporter.SidecarSchemaVersion &&
             parsedSidecar.PeopleMetadata.Count == 5 &&
+            parsedSidecar.CoupleLinks.Count == 1 &&
+            parsedSidecar.CoupleLinks[0].Kind == "Spouse" &&
             parsedSidecar.SocialLinks.Count == 3 &&
             parsedSidecar.SocialLinks.Any(s => s.Kind == "Friend" && s.Citation == "Workshop chronicle") &&
             parsedSidecar.Provenance.Count == 2 &&
             result.Warnings.Count == 2,
-            "versioned sidecar JSON round-trips social links, provenance, and visibility metadata");
+            "versioned sidecar JSON round-trips couple kinds, social links, provenance, and visibility metadata");
 
         // Security regressions: GEDCOM line/record injection & cross-branch provenance denied!
         var injectedLabelRel = Relationship.Create(pParent1.Id, pFriend.Id, RelationKind.Friend,
@@ -443,21 +538,60 @@ internal static class GedcomCompleteAssertions
             request with { Relationships = [new(relSpouse, Provenance: wrongBranchProv)] }).GetAwaiter().GetResult(),
             "cross-branch RelationshipProvenance rejected");
 
-        // Co-parents without explicit Spouse edge also group into one FAM.
+        // Regression: co-parents WITHOUT Spouse/Partner edge stay in separate single-parent FAMs (no invented couple!),
+        // multiple pedigrees for the same child+parent survive export, and explicit Sibling + Partner + Neighbor (NGHBR) preserved!
         var coParentRel1 = Relationship.Create(pParent1.Id, pChild.Id, RelationKind.Parent);
         var coParentRel2 = Relationship.Create(pParent2.Id, pChild.Id, RelationKind.Parent);
+        var secondPedRel = Relationship.Create(pParent1.Id, pChild.Id, RelationKind.Parent);
+        var siblingRel = Relationship.Create(pChild.Id, pFriend.Id, RelationKind.Sibling, "Half-sibling");
+        var partnerRel = Relationship.Create(pParent1.Id, pFriend.Id, RelationKind.Partner);
+        var neighborRel = Relationship.Create(pParent2.Id, pFriend.Id, RelationKind.Neighbor, "Across street");
         var coGrants = new[]
         {
             new BranchVisibilityGrant(viewer, family, branch, MembershipState.Active,
-                new HashSet<Guid> { pParent1.Id, pParent2.Id, pChild.Id },
-                new HashSet<Guid> { coParentRel1.Id, coParentRel2.Id })
+                new HashSet<Guid> { pParent1.Id, pParent2.Id, pChild.Id, pFriend.Id },
+                new HashSet<Guid> { coParentRel1.Id, coParentRel2.Id, secondPedRel.Id, siblingRel.Id, partnerRel.Id, neighborRel.Id })
         };
         var coResult = GedcomAuthorizedExporter.ExportAuthorizedAsync(new GedcomAuthorizedExportRequest(
             viewer, family, branch,
-            [new(pParent1, Sex: "F"), new(pParent2, Sex: "M"), new(pChild)],
-            [new(coParentRel1), new(coParentRel2)], [], coGrants, fieldPolicy)).GetAwaiter().GetResult();
-        Check(GedcomInteroperability.PreviewText(coResult.GedcomText).Document!.Families.Count == 1,
-            "two co-parents with same pedigree group into one family");
+            [new(pParent1, Sex: "F"), new(pParent2, Sex: "M"), new(pChild), new(pFriend)],
+            [
+                new(coParentRel1, GedcomPedigree.Birth),
+                new(secondPedRel, GedcomPedigree.Adopted),
+                new(coParentRel2, GedcomPedigree.Birth),
+                new(siblingRel),
+                new(partnerRel),
+                new(neighborRel)
+            ], [], coGrants, fieldPolicy)).GetAwaiter().GetResult();
+        var coDoc = GedcomInteroperability.PreviewText(coResult.GedcomText).Document!;
+        Check(coDoc.Families.Count == 4 &&
+            coDoc.Families.Count(f => f.Parents.Count == 1) == 3 &&
+            coDoc.Families.Any(f => f.Children.Any(c => c.Pedigree == GedcomPedigree.Birth)) &&
+            coDoc.Families.Any(f => f.Children.Any(c => c.Pedigree == GedcomPedigree.Adopted)) &&
+            coResult.Sidecar.CoupleLinks.Single().Kind == "Partner" &&
+            coResult.Sidecar.SiblingLinks.Single().Label == "Half-sibling" &&
+            coDoc.People.Any(p => p.Associations.Any(a => a.Role == "NGHBR" && a.Phrase == "Across street")),
+            "unrelated co-parents never invent couples, dual pedigrees survive, Sibling/Partner preserved, Neighbor uses NGHBR");
+
+        // Regression: sidecar size cap > 256 KiB fails closed on export even when GEDCOM fits!
+        var bigSocialLinks = Enumerable.Range(0, 600)
+            .Select(_ =>
+            {
+                var link = Relationship.Create(pParent1.Id, pFriend.Id, RelationKind.Friend, new string('L', 100));
+                var prov = RelationshipProvenance.Create(family, branch, link, AssociationCategory.Social, new string('C', 400));
+                return new GedcomExportRelationship(link, GedcomPedigree.Birth, prov);
+            })
+            .ToArray();
+        var bigSocialGrants = new[]
+        {
+            new BranchVisibilityGrant(viewer, family, branch, MembershipState.Active,
+                new HashSet<Guid> { pParent1.Id, pFriend.Id },
+                bigSocialLinks.Select(r => r.Link.Id).ToHashSet())
+        };
+        Throws<InvalidOperationException>(() => GedcomAuthorizedExporter.ExportAuthorizedAsync(
+            new GedcomAuthorizedExportRequest(viewer, family, branch,
+                [new(pParent1), new(pFriend)], bigSocialLinks, [], bigSocialGrants, fieldPolicy)).GetAwaiter().GetResult(),
+            "oversized sidecar JSON > 256 KiB fails closed");
 
         // Negative export and sidecar tests.
         Throws<UnauthorizedAccessException>(() =>
@@ -519,7 +653,7 @@ internal static class GedcomCompleteAssertions
             grants.GrantDisplayName(family, branch, admin1, member, existingVisible.Id);
             // Notice: existingHidden is NOT granted to member!
 
-            var currentActor = member;
+            var currentActor = admin1;
             using var provider = new SqliteReviewedGedcomImportProvider(dbPath, key, () => currentActor);
 
             var gedcomNoConflict = """
@@ -541,15 +675,34 @@ internal static class GedcomCompleteAssertions
                 1 FAMS @F1@
                 0 @I3@ INDI
                 1 NAME Juniper /Oak/
+                1 ADOP
+                2 FAMC @F1@
+                3 ADOP HUSB
                 1 FAMC @F1@
                 2 PEDI ADOPTED
                 0 @F1@ FAM
                 1 HUSB @I1@
                 1 WIFE @I2@
                 1 CHIL @I3@
+                1 MARR
+                2 DATE 1995
                 0 TRLR
-                """;
+                """.Replace("\r\n", "\n", StringComparison.Ordinal);
             var cleanBytes = Encoding.UTF8.GetBytes(gedcomNoConflict);
+
+            // 0. Branch authority required: member without branch grant is denied!
+            currentActor = member;
+            Throws<UnauthorizedAccessException>(() => provider.StageAsync(family, branch, cleanBytes).GetAwaiter().GetResult(),
+                "membership alone without branch submission authority denied");
+
+            // Grant branch submit/review authorities via active admin1.
+            currentActor = admin1;
+            provider.GrantBranchAuthority(family, branch, member, canSubmit: true, canReview: false);
+            provider.GrantBranchAuthority(family, branch, admin1, canSubmit: true, canReview: true);
+            provider.GrantBranchAuthority(family, branch, admin2, canSubmit: true, canReview: true);
+            grants.GrantPerson(family, branch, admin1, admin1, existingVisible.Id);
+            grants.GrantDisplayName(family, branch, admin1, admin1, existingVisible.Id);
+            currentActor = member;
 
             // 1. Stage writes ZERO rows to people/relationships.
             var peopleBefore = store.ReadPeople(family, admin1).Count;
@@ -573,6 +726,14 @@ internal static class GedcomCompleteAssertions
             currentActor = admin1;
             Throws<UnauthorizedAccessException>(() => provider.ReadForReviewAsync(Guid.NewGuid()).GetAwaiter().GetResult(),
                 "missing proposal returns same UnauthorizedAccessException");
+
+            // Admin2 without branch review authority is denied!
+            provider.RevokeBranchAuthority(family, branch, admin2);
+            currentActor = admin2;
+            Throws<UnauthorizedAccessException>(() => provider.ReadForReviewAsync(proposalId).GetAwaiter().GetResult(),
+                "admin without branch review authority denied");
+            currentActor = admin1;
+            provider.GrantBranchAuthority(family, branch, admin2, canSubmit: true, canReview: true);
 
             // 3. Independent admin reads review material and approves atomically.
             var material = provider.ReadForReviewAsync(proposalId).GetAwaiter().GetResult();
@@ -611,16 +772,18 @@ internal static class GedcomCompleteAssertions
             var relsAfter = store.ReadRelationships(family, admin1);
             Check(peopleAfter.Count == peopleBefore + 3, "approval atomically commits all 3 people");
             Check(relsAfter.Count == relsBefore + 4,
-                "approval atomically commits 1 spouse + 2 adopted parent + 1 social friend link");
-            Check(relsAfter.Any(r => r.Kind == RelationKind.Parent && r.Label == "Adopted") &&
+                "approval atomically commits 1 spouse + 1 adopted parent (HUSB) + 1 birth parent (WIFE) + 1 social friend link");
+            Check(relsAfter.Count(r => r.Kind == RelationKind.Parent && r.Label == "Adopted") == 1 &&
+                relsAfter.Count(r => r.Kind == RelationKind.Parent && r.Label is null) == 1 &&
                 relsAfter.Any(r => r.Kind == RelationKind.Friend && r.Label == "Cycling partner") &&
                 relsAfter.Any(r => r.Kind == RelationKind.Spouse),
-                "SqliteFamilyStore decrypts all approved GEDCOM relationships");
+                "SqliteFamilyStore decrypts all approved GEDCOM relationships with ADOP HUSB selectivity");
             var appliedPlan = provider.ReadAppliedPlanAsync(family, branch, proposalId).GetAwaiter().GetResult();
-            Check(appliedPlan is not null && appliedPlan.PeopleToAdd.Count == 3,
-                "encrypted imported metadata readable by active administrator for matching branch");
-            Check(provider.ReadAppliedPlanAsync(family, Guid.NewGuid(), proposalId).GetAwaiter().GetResult() is null,
-                "cross-branch ReadAppliedPlanAsync returns null");
+            Check(appliedPlan is not null && appliedPlan.PeopleToAdd.Count == 3 &&
+                appliedPlan.ParsedDocument.Families[0].Events.Any(e => e.Kind == "MARR" && e.DateText == "1995"),
+                "encrypted imported metadata preserves full ParsedDocument including MARR event");
+            Throws<UnauthorizedAccessException>(() => provider.ReadAppliedPlanAsync(family, Guid.NewGuid(), proposalId).GetAwaiter().GetResult(),
+                "cross-branch ReadAppliedPlanAsync without branch review authority denied");
             currentActor = member;
             Throws<UnauthorizedAccessException>(() => provider.ReadAppliedPlanAsync(family, branch, proposalId).GetAwaiter().GetResult(),
                 "non-admin member denied unredacted ReadAppliedPlanAsync");
@@ -630,7 +793,8 @@ internal static class GedcomCompleteAssertions
             Throws<InvalidOperationException>(() => provider.ApproveAsync(proposalId, material.PayloadBinding).GetAwaiter().GetResult(),
                 "approved proposal cannot be replayed");
 
-            // 4. Conflict resolution: unresolved duplicate fails closed; MergeIntoExisting + SkipIncoming works; merging into hidden person denied!
+            // 4. Conflict resolution: unresolved duplicate fails closed; MergeIntoExisting + SkipIncoming works; merging into hidden person denied;
+            // admin without visibility to merge target denied!
             var gedcomWithConflict = """
                 0 HEAD
                 1 GEDC
@@ -651,7 +815,7 @@ internal static class GedcomCompleteAssertions
                 1 WIFE @I2@
                 1 CHIL @I4@
                 0 TRLR
-                """;
+                """.Replace("\r\n", "\n", StringComparison.Ordinal);
             var conflictBytes = Encoding.UTF8.GetBytes(gedcomWithConflict);
             currentActor = member;
 
@@ -674,12 +838,18 @@ internal static class GedcomCompleteAssertions
                 new("@I3@", null, GedcomConflictResolutionAction.SkipIncoming)
             ]).GetAwaiter().GetResult();
 
+            // Admin2 has branch review authority, but does NOT have visibility to existingVisible -> denied!
+            currentActor = admin2;
+            Throws<UnauthorizedAccessException>(() => provider.ReadForReviewAsync(resolvedProposal).GetAwaiter().GetResult(),
+                "admin without visibility to merge target denied on ReadForReviewAsync");
+
             currentActor = admin1;
             var resolvedMaterial = provider.ReadForReviewAsync(resolvedProposal).GetAwaiter().GetResult();
             var countBeforeMerge = store.ReadPeople(family, admin1).Count;
             provider.ApproveAsync(resolvedProposal, resolvedMaterial.PayloadBinding).GetAwaiter().GetResult();
-            Check(store.ReadPeople(family, admin1).Count == countBeforeMerge + 2,
-                "merged person not duplicated and skipped duplicate not inserted");
+            Check(store.ReadPeople(family, admin1).Count == countBeforeMerge + 2 &&
+                store.ReadRelationships(family, admin1).Any(r => r.Kind == RelationKind.Partner),
+                "merged person not duplicated, skipped duplicate not inserted, 2-parent FAM without MARR maps to Partner (not Spouse)");
 
             // 5. Stale reconciliation detection: changing submitter's authorized candidates invalidates pending proposal!
             currentActor = member;
@@ -1085,8 +1255,13 @@ internal static class GedcomCompleteAssertions
             store.PromoteAdministrator(famId, adm1, adm2);
             EnrollActive(store, famId, adm1, mem);
 
-            var actor = mem;
+            var actor = adm1;
             using var prov = new SqliteReviewedGedcomImportProvider(dbPath, key, () => actor);
+            prov.GrantBranchAuthority(famId, brId, mem, canSubmit: true, canReview: false);
+            prov.GrantBranchAuthority(famId, brId, adm1, canSubmit: true, canReview: true);
+            Throws<ArgumentException>(() => prov.GrantBranchAuthority(Guid.Empty, brId, mem, true, false), "empty family on grant");
+            Throws<ArgumentException>(() => prov.RevokeBranchAuthority(Guid.Empty, brId, mem), "empty family on revoke");
+            actor = mem;
 
             // Empty argument validations.
             Throws<ArgumentException>(() => prov.StageAsync(Guid.Empty, brId, ReadOnlyMemory<byte>.Empty).GetAwaiter().GetResult(), "empty familyId");
@@ -1117,14 +1292,18 @@ internal static class GedcomCompleteAssertions
                 1 DEAT
                 2 DATE 2001
                 1 ASSO @I2@
-                2 ROLE NEIGHBOR
+                2 ROLE NGHBR
                 3 PHRASE Next door
                 1 ASSO @I2@
                 2 ROLE MENTOR
+                3 PHRASE Legacy advisor
+                1 ASSO @I2@
+                2 ROLE OTHER
+                3 PHRASE Mentor: Guide
                 1 ASSO @I2@
                 2 ROLE CUSTOMROLE
                 1 ASSO @I2@
-                2 ROLE NEIGHBOR
+                2 ROLE NGHBR
                 3 PHRASE Next door
                 0 @I2@ INDI
                 1 NAME Same /Pine/
@@ -1148,9 +1327,9 @@ internal static class GedcomCompleteAssertions
             prov.ApproveAsync(pDupId, dupMat.PayloadBinding).GetAwaiter().GetResult();
             var rels = store.ReadRelationships(famId, adm1);
             Check(rels.Any(r => r.Kind == RelationKind.Neighbor && r.Label == "Next door") &&
-                rels.Any(r => r.Kind == RelationKind.Mentor) &&
+                rels.Count(r => r.Kind == RelationKind.Mentor) == 2 &&
                 rels.Any(r => r.Kind == RelationKind.Other && r.Label == "CUSTOMROLE") &&
-                rels.Count == 3,
+                rels.Count == 4,
                 "neighbor/mentor/other associations committed and duplicate edge deduplicated");
             Check(store.ReadPeople(famId, adm1).Any(p => !p.IsLiving),
                 "DEAT sets IsLiving=false");
@@ -1189,6 +1368,8 @@ internal static class GedcomCompleteAssertions
             var edgeGrants = new SqliteGraphGrantStore(dbPath);
             edgeGrants.GrantPerson(famId, brId, adm1, mem, mergePerson.Id);
             edgeGrants.GrantDisplayName(famId, brId, adm1, mem, mergePerson.Id);
+            edgeGrants.GrantPerson(famId, brId, adm1, adm1, mergePerson.Id);
+            edgeGrants.GrantDisplayName(famId, brId, adm1, adm1, mergePerson.Id);
             actor = mem;
             var mergeGed = "0 HEAD\n1 GEDC\n2 VERS 7.0\n0 @I1@ INDI\n1 NAME MergeTarget /Cedar/\n0 TRLR\n";
             var mergePropId = prov.StageWithResolutionsAsync(famId, brId, Encoding.UTF8.GetBytes(mergeGed),

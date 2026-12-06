@@ -16,6 +16,7 @@
 2 DATE 1987
 2 PLAC Fictional Polytechnic
 1 OCCU Botanist
+2 TYPE Employment
 1 RESI
 2 DATE 1995
 2 PLAC Eastbrook, Fictional
@@ -27,11 +28,11 @@
 2 ROLE FRIEND
 3 PHRASE University study partner
 1 ASSO @I3@
-2 ROLE NEIGHBOR
+2 ROLE NGHBR
 3 PHRASE Next-door gardener
 1 ASSO @I3@
-2 ROLE MENTOR
-3 PHRASE Lab advisor
+2 ROLE OTHER
+3 PHRASE Mentor: Lab advisor
 1 ASSO @I2@
 2 ROLE OTHER
 3 PHRASE Choir accompanist

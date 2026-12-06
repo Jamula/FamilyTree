@@ -6,7 +6,8 @@ namespace FamilyTree.Domain;
 
 public sealed record GedcomExportCitation(Guid SourceId, string? Page = null, string? Quote = null);
 public sealed record GedcomExportEvent(string Kind, string? DateText = null, string? Place = null,
-    string? Description = null, IReadOnlyList<GedcomExportCitation>? Citations = null);
+    string? Description = null, IReadOnlyList<GedcomExportCitation>? Citations = null,
+    string? EventType = null);
 public sealed record GedcomExportSource(Guid SourceId, string Title, string? Author = null,
     string? Publication = null);
 public sealed record GedcomExportPerson(Person Person, string? Sex = null, bool IsMinor = false,
@@ -28,6 +29,10 @@ public sealed record GedcomAuthorizedExportRequest(
 
 public sealed record GedcomSidecarPersonMetadata(string Pointer, string VisibilityScope,
     IReadOnlyList<string> AuthorizedFields);
+public sealed record GedcomSidecarCoupleLink(string FamilyPointer, string FromPointer,
+    string ToPointer, string Kind);
+public sealed record GedcomSidecarSiblingLink(string FromPointer, string ToPointer,
+    string? Label, string? Citation, string? StartDate, string? EndDate);
 public sealed record GedcomSidecarSocialLink(string FromPointer, string ToPointer, string Kind,
     string? Label, string? Citation, string? StartDate, string? EndDate);
 public sealed record GedcomSidecarProvenance(string FromPointer, string ToPointer, string Kind,
@@ -37,6 +42,8 @@ public sealed record GedcomExportSidecar(
     string SchemaVersion,
     string GedcomVersion,
     IReadOnlyList<GedcomSidecarPersonMetadata> PeopleMetadata,
+    IReadOnlyList<GedcomSidecarCoupleLink> CoupleLinks,
+    IReadOnlyList<GedcomSidecarSiblingLink> SiblingLinks,
     IReadOnlyList<GedcomSidecarSocialLink> SocialLinks,
     IReadOnlyList<GedcomSidecarProvenance> Provenance);
 
@@ -63,6 +70,31 @@ public static class GedcomAuthorizedExporter
         "Media, private notes, contact details, and unauthorized records or fields are omitted from GEDCOM export.";
     private const string SidecarWarning =
         "Application-specific social links, provenance citations, and visibility metadata require the versioned JSON sidecar for lossless backup.";
+
+    private static readonly HashSet<string> StandardGedcom7Roles = new(StringComparer.Ordinal)
+    {
+        "CHIL", "CLERGY", "FATH", "FRIEND", "GODP", "HUSB", "MOTH", "MULTIPLE",
+        "NGHBR", "OFFICIATOR", "PARENT", "SPOU", "WIFE", "WITN", "OTHER"
+    };
+
+    private static readonly HashSet<string> AttributePayloadTags = new(StringComparer.Ordinal)
+    {
+        "OCCU", "EDUC", "RESI", "EVEN", "CAST", "DSCR", "IDNO", "NATI", "NMR", "PROP", "RELI", "SSN", "TITL"
+    };
+
+    private static (string Role, string? Phrase) NormalizeGedcom7Role(string role, string? phrase)
+    {
+        var upper = role.Trim().ToUpperInvariant();
+        if (upper == "NEIGHBOR")
+            return ("NGHBR", phrase);
+        if (StandardGedcom7Roles.Contains(upper))
+            return (upper, phrase);
+        var label = char.ToUpperInvariant(role.Trim()[0]) + role.Trim()[1..].ToLowerInvariant();
+        var mergedPhrase = string.IsNullOrWhiteSpace(phrase) ? label : $"{label}: {phrase.Trim()}";
+        if (mergedPhrase.Length > 200)
+            mergedPhrase = mergedPhrase[..200];
+        return ("OTHER", mergedPhrase);
+    }
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -109,7 +141,10 @@ public static class GedcomAuthorizedExporter
             {
                 if (visiblePeople.Count >= GedcomInteroperability.MaxRecords)
                     throw new InvalidOperationException("Exported people exceed safe bounds.");
-                visiblePeople.Add(entry);
+                var canSeeMinor = !entry.IsMinor ||
+                    fieldPolicy.CanRead(request.ViewerId, entry.Person.Id, ProfileField.MinorDetails);
+                var safeSex = canSeeMinor && entry.Sex is "M" or "F" or "X" or "U" ? entry.Sex : null;
+                visiblePeople.Add(entry with { Sex = safeSex });
             }
         }
 
@@ -178,7 +213,8 @@ public static class GedcomAuthorizedExporter
                 if (c is null || (c.Page is not null && !GedcomInteroperability.IsSafeText(c.Page, 200)) ||
                     (c.Quote is not null && !GedcomInteroperability.IsSafeText(c.Quote)))
                     throw new InvalidOperationException("Export contains malformed citation.");
-                mapped.Add(new(RegisterSource(c.SourceId), c.Page?.Trim(), c.Quote?.Trim()));
+                mapped.Add(new(RegisterSource(c.SourceId), c.Page?.Trim(),
+                    c.Quote is null ? [] : [c.Quote.Trim()]));
             }
             return mapped;
         }
@@ -209,17 +245,21 @@ public static class GedcomAuthorizedExporter
             var date = allowDate ? evt.DateText?.Trim() : null;
             var place = allowDetails ? evt.Place?.Trim() : null;
             var desc = allowDetails ? evt.Description?.Trim() : null;
+            var evtType = allowDetails ? evt.EventType?.Trim() : null;
             if ((date is not null && !GedcomInteroperability.IsSafeText(date, 120)) ||
                 (place is not null && !GedcomInteroperability.IsSafeText(place)) ||
-                (desc is not null && !GedcomInteroperability.IsSafeText(desc)))
+                (desc is not null && !GedcomInteroperability.IsSafeText(desc)) ||
+                (evtType is not null && !GedcomInteroperability.IsSafeText(evtType, 200)))
                 throw new InvalidOperationException("Export contains unsafe event text.");
             var cites = allowDetails ? MapCitations(evt.Citations) : [];
-            return new(evt.Kind, date, place, desc, cites);
+            return new(evt.Kind, date, place, desc, cites, evtType);
         }
 
         // Group authorized genealogical links into GEDCOM FAM records and collect social links/provenance.
         var familyUnits = new List<FamilyUnit>();
         var socialByFrom = new Dictionary<Guid, List<GedcomAssociation>>();
+        var sidecarCouples = new List<(FamilyUnit Unit, Guid FromId, Guid ToId, string Kind)>();
+        var sidecarSiblings = new List<GedcomSidecarSiblingLink>();
         var sidecarSocial = new List<GedcomSidecarSocialLink>();
         var sidecarProvenance = new List<GedcomSidecarProvenance>();
 
@@ -227,17 +267,34 @@ public static class GedcomAuthorizedExporter
         {
             var a = first.CompareTo(second) <= 0 ? first : second;
             var b = first.CompareTo(second) <= 0 ? second : first;
-            var existing = familyUnits.FirstOrDefault(u => u.ParentIds.Count == 2 &&
+            var existing = familyUnits.FirstOrDefault(u => u.IsExplicitCouple && u.ParentIds.Count == 2 &&
                 u.ParentIds.Contains(a) && u.ParentIds.Contains(b));
             if (existing is not null) return existing;
-            var created = new FamilyUnit([a, b]);
+            var created = new FamilyUnit([a, b], isExplicitCouple: true);
             familyUnits.Add(created);
             return created;
+        }
+
+        void AttachChildWithPedigree(List<Guid> parentIds, bool isExplicitCouple, Guid childId, GedcomPedigree pedigree)
+        {
+            var candidate = familyUnits.FirstOrDefault(u =>
+                u.IsExplicitCouple == isExplicitCouple &&
+                u.ParentIds.Count == parentIds.Count &&
+                parentIds.All(u.ParentIds.Contains) &&
+                !u.Children.Any(c => c.PersonId == childId && c.Pedigree != pedigree));
+            if (candidate is null)
+            {
+                candidate = new FamilyUnit(parentIds, isExplicitCouple);
+                familyUnits.Add(candidate);
+            }
+            if (!candidate.Children.Any(c => c.PersonId == childId && c.Pedigree == pedigree))
+                candidate.Children.Add((childId, pedigree));
         }
 
         foreach (var rel in visibleRels.Where(r => r.Link.Kind is RelationKind.Spouse or RelationKind.Partner))
         {
             var unit = GetOrCreateCoupleFamily(rel.Link.FromPersonId, rel.Link.ToPersonId);
+            sidecarCouples.Add((unit, rel.Link.FromPersonId, rel.Link.ToPersonId, rel.Link.Kind.ToString()));
             var p1 = personById[rel.Link.FromPersonId];
             var p2 = personById[rel.Link.ToPersonId];
             var allowPairEvents = CanReadLifeEvents(p1) && CanReadLifeEvents(p2);
@@ -261,7 +318,27 @@ public static class GedcomAuthorizedExporter
             }
         }
 
-        // Group visible parent edges per child to preserve multi-parent families.
+        // Preserve explicit sibling links in sidecar without inventing unknown parents.
+        foreach (var rel in visibleRels.Where(r => r.Link.Kind == RelationKind.Sibling))
+        {
+            var p1 = personById[rel.Link.FromPersonId];
+            var p2 = personById[rel.Link.ToPersonId];
+            var allowMinor = CanReadMinor(p1) && CanReadMinor(p2);
+            var safeLabel = allowMinor && rel.Link.Label is not null ? rel.Link.Label.Trim() : null;
+            if (safeLabel is not null && !GedcomInteroperability.IsSafeText(safeLabel, 200))
+                throw new InvalidOperationException("Export contains unsafe relationship label.");
+            var prov = allowMinor && CanReadLifeEvents(p1) && CanReadLifeEvents(p2) ? rel.Provenance : null;
+            sidecarSiblings.Add(new(
+                pointerByPersonId[rel.Link.FromPersonId],
+                pointerByPersonId[rel.Link.ToPersonId],
+                safeLabel,
+                prov?.Citation,
+                prov?.StartDate?.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture),
+                prov?.EndDate?.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture)));
+        }
+
+        // Group visible parent edges per child; only pair co-parents into one FAM
+        // when an authorized Spouse/Partner link exists between them.
         var parentEdgesByChild = visibleRels
             .Where(r => r.Link.Kind == RelationKind.Parent)
             .GroupBy(r => r.Link.ToPersonId)
@@ -293,35 +370,20 @@ public static class GedcomAuthorizedExporter
                 remaining.RemoveAt(0);
                 var paired = remaining.FirstOrDefault(other =>
                     other.Pedigree == first.Pedigree &&
-                    familyUnits.Any(u => u.ParentIds.Count == 2 &&
+                    familyUnits.Any(u => u.IsExplicitCouple && u.ParentIds.Count == 2 &&
                         u.ParentIds.Contains(first.Link.FromPersonId) &&
                         u.ParentIds.Contains(other.Link.FromPersonId)));
                 if (paired is not null)
                 {
                     remaining.Remove(paired);
-                    var unit = GetOrCreateCoupleFamily(first.Link.FromPersonId, paired.Link.FromPersonId);
-                    if (!unit.Children.Any(c => c.PersonId == childId))
-                        unit.Children.Add((childId, first.Pedigree));
-                }
-                else if (remaining.Count > 0 && remaining[0].Pedigree == first.Pedigree)
-                {
-                    var second = remaining[0];
-                    remaining.RemoveAt(0);
-                    var unit = GetOrCreateCoupleFamily(first.Link.FromPersonId, second.Link.FromPersonId);
-                    if (!unit.Children.Any(c => c.PersonId == childId))
-                        unit.Children.Add((childId, first.Pedigree));
+                    var a = first.Link.FromPersonId.CompareTo(paired.Link.FromPersonId) <= 0
+                        ? first.Link.FromPersonId : paired.Link.FromPersonId;
+                    var b = a == first.Link.FromPersonId ? paired.Link.FromPersonId : first.Link.FromPersonId;
+                    AttachChildWithPedigree([a, b], isExplicitCouple: true, childId, first.Pedigree);
                 }
                 else
                 {
-                    var single = familyUnits.FirstOrDefault(u => u.ParentIds.Count == 1 &&
-                        u.ParentIds[0] == first.Link.FromPersonId);
-                    if (single is null)
-                    {
-                        single = new FamilyUnit([first.Link.FromPersonId]);
-                        familyUnits.Add(single);
-                    }
-                    if (!single.Children.Any(c => c.PersonId == childId))
-                        single.Children.Add((childId, first.Pedigree));
+                    AttachChildWithPedigree([first.Link.FromPersonId], isExplicitCouple: false, childId, first.Pedigree);
                 }
             }
         }
@@ -339,13 +401,13 @@ public static class GedcomAuthorizedExporter
 
             var fromPtr = pointerByPersonId[rel.Link.FromPersonId];
             var toPtr = pointerByPersonId[rel.Link.ToPersonId];
-            var role = rel.Link.Kind.ToString().ToUpperInvariant();
+            var (gedRole, gedPhrase) = NormalizeGedcom7Role(rel.Link.Kind.ToString(), safeLabel);
             if (!socialByFrom.TryGetValue(rel.Link.FromPersonId, out var list))
             {
                 list = [];
                 socialByFrom[rel.Link.FromPersonId] = list;
             }
-            list.Add(new GedcomAssociation(toPtr, role, safeLabel));
+            list.Add(new GedcomAssociation(toPtr, gedRole, gedPhrase));
             var prov = allowMinorDetails && CanReadLifeEvents(fromPerson) && CanReadLifeEvents(toPerson)
                 ? rel.Provenance : null;
             sidecarSocial.Add(new(
@@ -358,11 +420,13 @@ public static class GedcomAuthorizedExporter
         var famsByPerson = new Dictionary<Guid, List<string>>();
         var famcByPerson = new Dictionary<Guid, List<GedcomFamilyChildLink>>();
         var builtFamilies = new List<GedcomFamilyRecord>(familyUnits.Count);
+        var pointerByUnit = new Dictionary<FamilyUnit, string>(familyUnits.Count);
 
         for (var i = 0; i < familyUnits.Count; i++)
         {
             var famPtr = $"@F{i + 1}@";
             var unit = familyUnits[i];
+            pointerByUnit[unit] = famPtr;
             var roles = AssignParentRoles(unit.ParentIds, personById, pointerByPersonId);
             foreach (var parentId in unit.ParentIds)
             {
@@ -406,7 +470,8 @@ public static class GedcomAuthorizedExporter
                         var mapped = ValidateAndMapEvent(evt, GedcomInteroperability.IndividualEventTags,
                             allowDate: allowBirth, allowDetails: allowEvents);
                         if (mapped.DateText is not null || mapped.Place is not null ||
-                            mapped.Description is not null || mapped.Citations.Count > 0)
+                            mapped.Description is not null || mapped.EventType is not null ||
+                            mapped.Citations.Count > 0)
                             exportedEvents.Add(mapped);
                     }
                     else if (allowEvents)
@@ -418,13 +483,12 @@ public static class GedcomAuthorizedExporter
             }
 
             var personCitations = allowEvents ? MapCitations(entry.Citations) : [];
-            var sex = entry.Sex is "M" or "F" or "X" or "U" ? entry.Sex : null;
 
             builtPeople.Add(new GedcomPersonRecord(
                 ptr,
                 GedcomInteroperability.FormatDisplayName(entry.Person.DisplayName),
                 entry.Person.DisplayName.Trim(),
-                sex,
+                entry.Sex,
                 exportedEvents,
                 famcByPerson.GetValueOrDefault(id) ?? [],
                 famsByPerson.GetValueOrDefault(id) ?? [],
@@ -446,9 +510,17 @@ public static class GedcomAuthorizedExporter
         var doc = new GedcomDocument(GedcomVersion.Gedcom70, builtPeople, builtFamilies, builtSources);
         var gedcomText = ExportDocument(doc, cancellationToken);
 
+        var mappedCouples = sidecarCouples
+            .Select(c => new GedcomSidecarCoupleLink(
+                pointerByUnit[c.Unit], pointerByPersonId[c.FromId], pointerByPersonId[c.ToId], c.Kind))
+            .ToArray();
+
         var sidecar = new GedcomExportSidecar(
-            SidecarSchemaVersion, "7.0", sidecarPeople, sidecarSocial, sidecarProvenance);
+            SidecarSchemaVersion, "7.0", sidecarPeople, mappedCouples,
+            sidecarSiblings, sidecarSocial, sidecarProvenance);
         var sidecarJson = JsonSerializer.Serialize(sidecar, JsonOptions);
+        if (Encoding.UTF8.GetByteCount(sidecarJson) > MaxSidecarBytes)
+            throw new InvalidOperationException("Exported sidecar JSON exceeds safe bounds.");
         var warnings = new List<string> { PrivacyOmissionWarning, SidecarWarning };
 
         return new GedcomAuthorizedExportResult(gedcomText, sidecar, sidecarJson, warnings);
@@ -458,6 +530,25 @@ public static class GedcomAuthorizedExporter
     {
         ArgumentNullException.ThrowIfNull(document);
         cancellationToken.ThrowIfCancellationRequested();
+
+        // Synthesize deterministic @S...@ source records for any legacy inline citations.
+        var existingSourceIds = document.Sources.Select(s => s.Pointer).ToHashSet(StringComparer.Ordinal);
+        var inlineSources = new Dictionary<string, string>(StringComparer.Ordinal);
+        var extraSources = new List<GedcomSourceRecord>();
+        string ResolveCitationPointer(GedcomSourceCitation citation)
+        {
+            if (!string.IsNullOrEmpty(citation.SourcePointer))
+                return citation.SourcePointer;
+            var title = citation.Quotes.Count > 0 ? citation.Quotes[0] : "Legacy inline citation";
+            if (!inlineSources.TryGetValue(title, out var ptr))
+            {
+                var n = inlineSources.Count + 1;
+                do { ptr = $"@S_INLINE_{n++}@"; } while (!existingSourceIds.Add(ptr));
+                inlineSources[title] = ptr;
+                extraSources.Add(new GedcomSourceRecord(ptr, title));
+            }
+            return ptr;
+        }
 
         var sb = new StringBuilder();
         void Line(string text)
@@ -472,33 +563,64 @@ public static class GedcomAuthorizedExporter
 
         void WriteCitations(int level, IReadOnlyList<GedcomSourceCitation> citations)
         {
-            foreach (var c in citations.Where(c => !string.IsNullOrEmpty(c.SourcePointer)))
+            foreach (var c in citations)
             {
-                Line($"{level} SOUR {c.SourcePointer}");
+                var pointer = ResolveCitationPointer(c);
+                Line($"{level} SOUR {pointer}");
                 if (!string.IsNullOrWhiteSpace(c.Page))
                     Line($"{level + 1} PAGE {c.Page}");
-                if (!string.IsNullOrWhiteSpace(c.Quote))
+                if (!string.IsNullOrEmpty(c.SourcePointer))
                 {
-                    Line($"{level + 1} DATA");
-                    Line($"{level + 2} TEXT {c.Quote}");
+                    foreach (var quote in c.Quotes.Where(q => !string.IsNullOrWhiteSpace(q)))
+                    {
+                        Line($"{level + 1} DATA");
+                        Line($"{level + 2} TEXT {quote}");
+                    }
                 }
             }
         }
 
-        void WriteEvents(IReadOnlyList<GedcomEvent> events)
+        void WriteEvents(IReadOnlyList<GedcomEvent> events, IReadOnlyList<GedcomFamilyChildLink>? childLinks = null)
         {
+            var emittedAdoptionSelectors = new HashSet<string>(StringComparer.Ordinal);
             foreach (var e in events)
             {
-                var useType = !string.IsNullOrWhiteSpace(e.Description) && e.Kind == "EVEN";
-                var payload = !string.IsNullOrWhiteSpace(e.Description) && !useType ? $" {e.Description}" : "";
+                var allowPayload = !string.IsNullOrWhiteSpace(e.Description) && AttributePayloadTags.Contains(e.Kind);
+                var payload = allowPayload ? $" {e.Description}" : "";
                 Line($"1 {e.Kind}{payload}");
-                if (useType)
-                    Line($"2 TYPE {e.Description}");
+                var typeValue = !string.IsNullOrWhiteSpace(e.EventType)
+                    ? e.EventType
+                    : (!allowPayload && !string.IsNullOrWhiteSpace(e.Description) ? e.Description : null);
+                if (!string.IsNullOrWhiteSpace(typeValue))
+                    Line($"2 TYPE {typeValue}");
                 if (!string.IsNullOrWhiteSpace(e.DateText))
                     Line($"2 DATE {e.DateText}");
                 if (!string.IsNullOrWhiteSpace(e.Place))
                     Line($"2 PLAC {e.Place}");
+                if (e.Kind == "ADOP" && childLinks is not null)
+                {
+                    foreach (var adopted in childLinks.Where(l =>
+                        l.Pedigree == GedcomPedigree.Adopted && emittedAdoptionSelectors.Add(l.FamilyPointer)))
+                    {
+                        Line($"2 FAMC {adopted.FamilyPointer}");
+                        if (adopted.AdoptedBy != GedcomAdoptedBy.Both)
+                            Line($"3 ADOP {(adopted.AdoptedBy == GedcomAdoptedBy.Husband ? "HUSB" : "WIFE")}");
+                    }
+                }
                 WriteCitations(2, e.Citations);
+            }
+
+            if (childLinks is not null)
+            {
+                foreach (var adopted in childLinks.Where(l =>
+                    l.Pedigree == GedcomPedigree.Adopted &&
+                    l.AdoptedBy != GedcomAdoptedBy.Both &&
+                    emittedAdoptionSelectors.Add(l.FamilyPointer)))
+                {
+                    Line("1 ADOP");
+                    Line($"2 FAMC {adopted.FamilyPointer}");
+                    Line($"3 ADOP {(adopted.AdoptedBy == GedcomAdoptedBy.Husband ? "HUSB" : "WIFE")}");
+                }
             }
         }
 
@@ -513,7 +635,7 @@ public static class GedcomAuthorizedExporter
             Line($"1 NAME {p.RawName}");
             if (p.Sex is not null)
                 Line($"1 SEX {p.Sex}");
-            WriteEvents(p.Events);
+            WriteEvents(p.Events, p.ChildOfFamilies);
             foreach (var fams in p.SpouseOfFamilies)
                 Line($"1 FAMS {fams}");
             foreach (var famc in p.ChildOfFamilies)
@@ -524,10 +646,11 @@ public static class GedcomAuthorizedExporter
             }
             foreach (var assoc in p.Associations)
             {
+                var (role, phrase) = NormalizeGedcom7Role(assoc.Role, assoc.Phrase);
                 Line($"1 ASSO {assoc.TargetPersonPointer}");
-                Line($"2 ROLE {assoc.Role}");
-                if (!string.IsNullOrWhiteSpace(assoc.Phrase))
-                    Line($"3 PHRASE {assoc.Phrase}");
+                Line($"2 ROLE {role}");
+                if (!string.IsNullOrWhiteSpace(phrase))
+                    Line($"3 PHRASE {phrase}");
             }
             WriteCitations(1, p.Citations);
         }
@@ -543,7 +666,7 @@ public static class GedcomAuthorizedExporter
             WriteCitations(1, f.Citations);
         }
 
-        foreach (var s in document.Sources)
+        foreach (var s in document.Sources.Concat(extraSources))
         {
             Line($"0 {s.Pointer} SOUR");
             Line($"1 TITL {s.Title}");
@@ -572,7 +695,8 @@ public static class GedcomAuthorizedExporter
 
         if (parsed is null || parsed.SchemaVersion != SidecarSchemaVersion ||
             parsed.GedcomVersion != "7.0" ||
-            parsed.PeopleMetadata is null || parsed.SocialLinks is null || parsed.Provenance is null)
+            parsed.PeopleMetadata is null || parsed.CoupleLinks is null ||
+            parsed.SiblingLinks is null || parsed.SocialLinks is null || parsed.Provenance is null)
             throw new InvalidDataException("Unsupported or incomplete sidecar schema.");
         return parsed;
     }
@@ -594,9 +718,10 @@ public static class GedcomAuthorizedExporter
         return [new("HUSB", pointerByPersonId[first]), new("WIFE", pointerByPersonId[second])];
     }
 
-    private sealed class FamilyUnit(List<Guid> parentIds)
+    private sealed class FamilyUnit(List<Guid> parentIds, bool isExplicitCouple)
     {
         public List<Guid> ParentIds { get; } = parentIds;
+        public bool IsExplicitCouple { get; } = isExplicitCouple;
         public List<(Guid PersonId, GedcomPedigree Pedigree)> Children { get; } = [];
         public List<GedcomEvent> Events { get; } = [];
         public List<GedcomSourceCitation> Citations { get; } = [];

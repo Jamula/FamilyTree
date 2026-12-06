@@ -19,6 +19,11 @@ public sealed class SqliteReviewedGedcomImportProvider : IReviewedGedcomImportRe
 {
     public const string CommitPlanSchemaVersion = "familytree.gedcom-import-plan.v1";
 
+    private static readonly HashSet<string> MaritalEventTags = new(StringComparer.Ordinal)
+    {
+        "MARR", "DIV", "DIVF", "ANUL", "ENGA", "MARB", "MARC", "MARL", "MARS"
+    };
+
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
@@ -48,6 +53,16 @@ public sealed class SqliteReviewedGedcomImportProvider : IReviewedGedcomImportRe
         using var tx = con.BeginTransaction(deferred: false);
         VerifyDatabaseKey(con, tx);
         Exec(con, tx, """
+            CREATE TABLE IF NOT EXISTS gedcom_branch_authority (
+                family_id TEXT NOT NULL,
+                branch_id TEXT NOT NULL,
+                principal_id TEXT NOT NULL,
+                can_submit INTEGER NOT NULL CHECK(can_submit IN (0,1)),
+                can_review INTEGER NOT NULL CHECK(can_review IN (0,1)),
+                PRIMARY KEY(family_id, branch_id, principal_id),
+                FOREIGN KEY(family_id, principal_id)
+                    REFERENCES memberships(family_id, principal_id)
+            );
             CREATE TABLE IF NOT EXISTS gedcom_import_proposals (
                 id TEXT PRIMARY KEY NOT NULL,
                 family_id TEXT NOT NULL,
@@ -73,6 +88,50 @@ public sealed class SqliteReviewedGedcomImportProvider : IReviewedGedcomImportRe
         tx.Commit();
     }
 
+    public void GrantBranchAuthority(Guid familyId, Guid branchId, Guid recipientPrincipalId,
+        bool canSubmit, bool canReview)
+    {
+        if (familyId == Guid.Empty || branchId == Guid.Empty || recipientPrincipalId == Guid.Empty)
+            throw new ArgumentException("Family, branch, and recipient identifiers are required.");
+        var adminId = ResolveVerifiedActor();
+        using var con = Open();
+        using var tx = con.BeginTransaction(deferred: false);
+        RequireMember(con, tx, familyId, adminId, administrator: true);
+        RequireMember(con, tx, familyId, recipientPrincipalId, administrator: false);
+        Exec(con, tx, """
+            INSERT INTO gedcom_branch_authority(family_id, branch_id, principal_id, can_submit, can_review)
+            VALUES($f, $b, $p, $submit, $review)
+            ON CONFLICT(family_id, branch_id, principal_id)
+            DO UPDATE SET can_submit=$submit, can_review=$review;
+            """,
+            ("$f", familyId.ToString("D")),
+            ("$b", branchId.ToString("D")),
+            ("$p", recipientPrincipalId.ToString("D")),
+            ("$submit", canSubmit ? 1 : 0),
+            ("$review", canReview ? 1 : 0));
+        Audit(con, tx, familyId, recipientPrincipalId, adminId, "gedcom-branch-authority-granted");
+        tx.Commit();
+    }
+
+    public void RevokeBranchAuthority(Guid familyId, Guid branchId, Guid recipientPrincipalId)
+    {
+        if (familyId == Guid.Empty || branchId == Guid.Empty || recipientPrincipalId == Guid.Empty)
+            throw new ArgumentException("Family, branch, and recipient identifiers are required.");
+        var adminId = ResolveVerifiedActor();
+        using var con = Open();
+        using var tx = con.BeginTransaction(deferred: false);
+        RequireMember(con, tx, familyId, adminId, administrator: true);
+        Exec(con, tx, """
+            DELETE FROM gedcom_branch_authority
+            WHERE family_id=$f AND branch_id=$b AND principal_id=$p;
+            """,
+            ("$f", familyId.ToString("D")),
+            ("$b", branchId.ToString("D")),
+            ("$p", recipientPrincipalId.ToString("D")));
+        Audit(con, tx, familyId, recipientPrincipalId, adminId, "gedcom-branch-authority-revoked");
+        tx.Commit();
+    }
+
     public Task<Guid> StageAsync(Guid familyId, Guid branchId, ReadOnlyMemory<byte> gedcom,
         CancellationToken cancellationToken = default) =>
         StageWithResolutionsAsync(familyId, branchId, gedcom, [], cancellationToken);
@@ -92,6 +151,8 @@ public sealed class SqliteReviewedGedcomImportProvider : IReviewedGedcomImportRe
         using var con = Open();
         using var tx = con.BeginTransaction(deferred: false);
         RequireMember(con, tx, familyId, submitterId, administrator: false);
+        if (!HasBranchAuthority(con, tx, familyId, branchId, submitterId, requireSubmit: true, requireReview: false))
+            throw new UnauthorizedAccessException("Branch submission authority required.");
 
         var (candidates, candidatesDigest) = LoadAuthorizedCandidates(con, tx, familyId, branchId, submitterId);
         var preview = GedcomInteroperability.Preview(snapshot, candidates, cancellationToken);
@@ -144,6 +205,8 @@ public sealed class SqliteReviewedGedcomImportProvider : IReviewedGedcomImportRe
         using var tx = con.BeginTransaction(deferred: true);
         var row = LoadProposalForModerator(con, tx, proposalId, reviewerId);
         var payload = VerifyAndDecryptProposal(row);
+        var plan = JsonSerializer.Deserialize<GedcomImportCommitPlan>(payload, JsonOptions)!;
+        RequireMergeTargetVisibility(con, tx, row.FamilyId, row.BranchId, reviewerId, plan.PeopleToMerge);
         tx.Commit();
         return Task.FromResult(new GedcomImportReviewMaterial(proposalId, payload, row.PayloadBinding));
     }
@@ -164,8 +227,9 @@ public sealed class SqliteReviewedGedcomImportProvider : IReviewedGedcomImportRe
         if (row.State != "Pending")
             throw new InvalidOperationException("Proposal is no longer pending.");
 
-        if (!IsActiveMember(con, tx, row.FamilyId, row.SubmitterId, administrator: false))
-            throw new UnauthorizedAccessException("Submitter membership is no longer active.");
+        if (!IsActiveMember(con, tx, row.FamilyId, row.SubmitterId, administrator: false) ||
+            !HasBranchAuthority(con, tx, row.FamilyId, row.BranchId, row.SubmitterId, requireSubmit: true, requireReview: false))
+            throw new UnauthorizedAccessException("Submitter membership or branch authority is no longer active.");
 
         var canonicalPayload = VerifyAndDecryptProposal(row);
         VerifyBindingEquals(payloadBinding, row.PayloadBinding);
@@ -177,6 +241,7 @@ public sealed class SqliteReviewedGedcomImportProvider : IReviewedGedcomImportRe
         var plan = JsonSerializer.Deserialize<GedcomImportCommitPlan>(canonicalPayload, JsonOptions)!;
         if (plan.SchemaVersion != CommitPlanSchemaVersion)
             throw new InvalidDataException("Proposal commit plan failed integrity verification.");
+        RequireMergeTargetVisibility(con, tx, row.FamilyId, row.BranchId, reviewerId, plan.PeopleToMerge);
 
         foreach (var person in plan.PeopleToAdd)
         {
@@ -285,6 +350,8 @@ public sealed class SqliteReviewedGedcomImportProvider : IReviewedGedcomImportRe
         using var con = Open();
         using var tx = con.BeginTransaction(deferred: true);
         RequireMember(con, tx, familyId, actorId, administrator: true);
+        if (!HasBranchAuthority(con, tx, familyId, branchId, actorId, requireSubmit: false, requireReview: true))
+            throw new UnauthorizedAccessException("Branch review authority required.");
 
         byte[] encrypted;
         using (var cmd = Cmd(con, tx, """
@@ -303,9 +370,10 @@ public sealed class SqliteReviewedGedcomImportProvider : IReviewedGedcomImportRe
         }
 
         var json = Decrypt(familyId, proposalId, encrypted, MetadataContext(branchId));
-        var plan = JsonSerializer.Deserialize<GedcomImportCommitPlan>(json, JsonOptions);
+        var plan = JsonSerializer.Deserialize<GedcomImportCommitPlan>(json, JsonOptions)!;
+        RequireMergeTargetVisibility(con, tx, familyId, branchId, actorId, plan.PeopleToMerge);
         tx.Commit();
-        return Task.FromResult(plan);
+        return Task.FromResult<GedcomImportCommitPlan?>(plan);
     }
 
     private Guid ResolveVerifiedActor()
@@ -436,19 +504,31 @@ public sealed class SqliteReviewedGedcomImportProvider : IReviewedGedcomImportRe
         {
             var resolvedParents = family.Parents
                 .Where(p => resolvedIds.ContainsKey(p.PersonPointer))
-                .Select(p => resolvedIds[p.PersonPointer])
-                .Distinct()
+                .Select(p => (p.Role, PersonId: resolvedIds[p.PersonPointer]))
                 .ToArray();
+            var distinctParentIds = resolvedParents.Select(p => p.PersonId).Distinct().ToArray();
 
-            if (resolvedParents.Length == 2)
-                AddEdge(resolvedParents[0], resolvedParents[1], RelationKind.Spouse, null, GedcomPedigree.Birth);
+            if (distinctParentIds.Length == 2)
+            {
+                var hasMaritalEvent = family.Events.Any(e => MaritalEventTags.Contains(e.Kind));
+                AddEdge(distinctParentIds[0], distinctParentIds[1],
+                    hasMaritalEvent ? RelationKind.Spouse : RelationKind.Partner,
+                    null, GedcomPedigree.Birth);
+            }
 
             foreach (var child in family.Children.Where(c => resolvedIds.ContainsKey(c.PersonPointer)))
             {
                 var childId = resolvedIds[child.PersonPointer];
-                var label = child.Pedigree == GedcomPedigree.Birth ? null : child.Pedigree.ToString();
-                foreach (var parentId in resolvedParents)
-                    AddEdge(parentId, childId, RelationKind.Parent, label, child.Pedigree);
+                foreach (var (parentRole, parentId) in resolvedParents)
+                {
+                    var effectivePedigree = child.Pedigree == GedcomPedigree.Adopted &&
+                        ((child.AdoptedBy == GedcomAdoptedBy.Husband && parentRole != "HUSB") ||
+                         (child.AdoptedBy == GedcomAdoptedBy.Wife && parentRole != "WIFE"))
+                        ? GedcomPedigree.Birth
+                        : child.Pedigree;
+                    var label = effectivePedigree == GedcomPedigree.Birth ? null : effectivePedigree.ToString();
+                    AddEdge(parentId, childId, RelationKind.Parent, label, effectivePedigree);
+                }
             }
         }
 
@@ -462,8 +542,11 @@ public sealed class SqliteReviewedGedcomImportProvider : IReviewedGedcomImportRe
                 var (kind, label) = assoc.Role switch
                 {
                     "FRIEND" => (RelationKind.Friend, assoc.Phrase),
-                    "NEIGHBOR" => (RelationKind.Neighbor, assoc.Phrase),
+                    "NGHBR" or "NEIGHBOR" => (RelationKind.Neighbor, assoc.Phrase),
                     "MENTOR" => (RelationKind.Mentor, assoc.Phrase),
+                    "OTHER" when assoc.Phrase is not null &&
+                        assoc.Phrase.StartsWith("Mentor:", StringComparison.OrdinalIgnoreCase) =>
+                        (RelationKind.Mentor, assoc.Phrase["Mentor:".Length..].Trim()),
                     _ => (RelationKind.Other, assoc.Phrase ?? assoc.Role)
                 };
                 AddEdge(fromId, toId, kind, label, GedcomPedigree.Birth);
@@ -473,6 +556,7 @@ public sealed class SqliteReviewedGedcomImportProvider : IReviewedGedcomImportRe
         var sourceSha = Convert.ToHexStringLower(SHA256.HashData(sourceBytes));
         return new GedcomImportCommitPlan(
             CommitPlanSchemaVersion, familyId, branchId, document.SourceVersion,
+            document, resolutions.Values.OrderBy(r => r.IncomingPointer, StringComparer.Ordinal).ToArray(),
             peopleToAdd, peopleToMerge, relationships, document.Sources,
             warnings, sourceSha, candidatesDigest);
     }
@@ -505,10 +589,34 @@ public sealed class SqliteReviewedGedcomImportProvider : IReviewedGedcomImportRe
 
         if (row is null ||
             row.SubmitterId == reviewerId ||
-            !IsActiveMember(con, tx, row.FamilyId, reviewerId, administrator: true))
+            !IsActiveMember(con, tx, row.FamilyId, reviewerId, administrator: true) ||
+            !HasBranchAuthority(con, tx, row.FamilyId, row.BranchId, reviewerId, requireSubmit: false, requireReview: true))
             throw new UnauthorizedAccessException("Proposal unavailable.");
 
         return row;
+    }
+
+    private static bool HasBranchAuthority(SqliteConnection con, SqliteTransaction tx,
+        Guid familyId, Guid branchId, Guid principalId, bool requireSubmit, bool requireReview) =>
+        Scalar<long>(con, tx, """
+            SELECT COUNT(*) FROM gedcom_branch_authority
+            WHERE family_id=$f AND branch_id=$b AND principal_id=$p
+              AND ($sub=0 OR can_submit=1) AND ($rev=0 OR can_review=1);
+            """,
+            ("$f", familyId.ToString("D")),
+            ("$b", branchId.ToString("D")),
+            ("$p", principalId.ToString("D")),
+            ("$sub", requireSubmit ? 1 : 0),
+            ("$rev", requireReview ? 1 : 0)) == 1;
+
+    private void RequireMergeTargetVisibility(SqliteConnection con, SqliteTransaction tx,
+        Guid familyId, Guid branchId, Guid actorId, IReadOnlyList<GedcomPlannedMerge> merges)
+    {
+        if (merges.Count == 0) return;
+        var (visible, _) = LoadAuthorizedCandidates(con, tx, familyId, branchId, actorId);
+        var visibleIds = visible.Select(c => c.CandidateId).ToHashSet(StringComparer.Ordinal);
+        if (merges.Any(m => !visibleIds.Contains(m.ExistingPersonId.ToString("D"))))
+            throw new UnauthorizedAccessException("Proposal unavailable.");
     }
 
     private string VerifyAndDecryptProposal(ProposalRow row)

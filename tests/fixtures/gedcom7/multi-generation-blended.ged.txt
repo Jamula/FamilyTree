@@ -20,8 +20,8 @@
 1 FAMS @F1@
 1 FAMS @F2@
 1 ASSO @I7@
-2 ROLE MENTOR
-3 PHRASE Apprenticeship instructor
+2 ROLE OTHER
+3 PHRASE Mentor: Apprenticeship instructor
 0 @I2@ INDI
 1 NAME Willow /Linden/
 1 SEX F
