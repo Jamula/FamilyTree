@@ -271,19 +271,19 @@ public static class GedcomAuthorizedExporter
         {
             var childId = childGroup.Key;
             var parents = childGroup.OrderBy(e => e.Link.FromPersonId).ToArray();
-            foreach (var pEdge in parents)
+            foreach (var pEdge in parents.Where(e =>
+                e.Provenance is not null &&
+                CanReadLifeEvents(personById[e.Link.FromPersonId]) &&
+                CanReadLifeEvents(personById[e.Link.ToPersonId])))
             {
-                if (pEdge.Provenance is not null &&
-                    CanReadLifeEvents(personById[pEdge.Link.FromPersonId]) &&
-                    CanReadLifeEvents(personById[pEdge.Link.ToPersonId]))
-                    sidecarProvenance.Add(new(
-                        pointerByPersonId[pEdge.Link.FromPersonId],
-                        pointerByPersonId[pEdge.Link.ToPersonId],
-                        pEdge.Link.Kind.ToString(),
-                        pEdge.Pedigree.ToString(),
-                        pEdge.Provenance.Citation,
-                        pEdge.Provenance.StartDate?.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture),
-                        pEdge.Provenance.EndDate?.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture)));
+                sidecarProvenance.Add(new(
+                    pointerByPersonId[pEdge.Link.FromPersonId],
+                    pointerByPersonId[pEdge.Link.ToPersonId],
+                    pEdge.Link.Kind.ToString(),
+                    pEdge.Pedigree.ToString(),
+                    pEdge.Provenance!.Citation,
+                    pEdge.Provenance.StartDate?.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture),
+                    pEdge.Provenance.EndDate?.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture)));
             }
 
             var remaining = parents.ToList();
@@ -472,9 +472,8 @@ public static class GedcomAuthorizedExporter
 
         void WriteCitations(int level, IReadOnlyList<GedcomSourceCitation> citations)
         {
-            foreach (var c in citations)
+            foreach (var c in citations.Where(c => !string.IsNullOrEmpty(c.SourcePointer)))
             {
-                if (string.IsNullOrEmpty(c.SourcePointer)) continue;
                 Line($"{level} SOUR {c.SourcePointer}");
                 if (!string.IsNullOrWhiteSpace(c.Page))
                     Line($"{level + 1} PAGE {c.Page}");

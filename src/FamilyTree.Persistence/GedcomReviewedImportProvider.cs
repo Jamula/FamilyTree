@@ -387,12 +387,10 @@ public sealed class SqliteReviewedGedcomImportProvider : IReviewedGedcomImportRe
                 !Enum.IsDefined(resolution.Action) || !map.TryAdd(resolution.IncomingPointer, resolution))
                 throw new InvalidOperationException("Invalid or duplicate conflict resolution.");
 
-            if (resolution.Action == GedcomConflictResolutionAction.MergeIntoExisting)
-            {
-                if (resolution.TargetCandidateId is null || !candidateIds.Contains(resolution.TargetCandidateId) ||
-                    !Guid.TryParse(resolution.TargetCandidateId, out var targetGuid) || targetGuid == Guid.Empty)
-                    throw new UnauthorizedAccessException("Merge target is not in authorized candidates.");
-            }
+            if (resolution.Action == GedcomConflictResolutionAction.MergeIntoExisting &&
+                (resolution.TargetCandidateId is null || !candidateIds.Contains(resolution.TargetCandidateId) ||
+                 !Guid.TryParse(resolution.TargetCandidateId, out var targetGuid) || targetGuid == Guid.Empty))
+                throw new UnauthorizedAccessException("Merge target is not in authorized candidates.");
         }
 
         foreach (var match in matches)
@@ -458,24 +456,22 @@ public sealed class SqliteReviewedGedcomImportProvider : IReviewedGedcomImportRe
             if (resolvedParents.Length == 2)
                 AddEdge(resolvedParents[0], resolvedParents[1], RelationKind.Spouse, null, GedcomPedigree.Birth);
 
-            foreach (var child in family.Children)
+            foreach (var child in family.Children.Where(c => resolvedIds.ContainsKey(c.PersonPointer)))
             {
-                if (!resolvedIds.TryGetValue(child.PersonPointer, out var childId))
-                    continue;
+                var childId = resolvedIds[child.PersonPointer];
                 var label = child.Pedigree == GedcomPedigree.Birth ? null : child.Pedigree.ToString();
                 foreach (var parentId in resolvedParents)
                     AddEdge(parentId, childId, RelationKind.Parent, label, child.Pedigree);
             }
         }
 
-        foreach (var person in document.People.OrderBy(p => p.Pointer, StringComparer.Ordinal))
+        foreach (var person in document.People.OrderBy(p => p.Pointer, StringComparer.Ordinal)
+            .Where(p => resolvedIds.ContainsKey(p.Pointer)))
         {
-            if (!resolvedIds.TryGetValue(person.Pointer, out var fromId))
-                continue;
-            foreach (var assoc in person.Associations)
+            var fromId = resolvedIds[person.Pointer];
+            foreach (var assoc in person.Associations.Where(a => resolvedIds.ContainsKey(a.TargetPersonPointer)))
             {
-                if (!resolvedIds.TryGetValue(assoc.TargetPersonPointer, out var toId))
-                    continue;
+                var toId = resolvedIds[assoc.TargetPersonPointer];
                 var (kind, label) = assoc.Role switch
                 {
                     "FRIEND" => (RelationKind.Friend, assoc.Phrase),

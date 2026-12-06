@@ -842,9 +842,8 @@ internal static class GedcomCompleteAssertions
             validBase.Replace("0 @I2@ INDI\n1 NAME Sage /Cedar/", "0 @I2@ INDI", StringComparison.Ordinal)
         };
 
-        foreach (var bad in invalidInputs)
+        foreach (var res in invalidInputs.Select(bad => GedcomInteroperability.PreviewText(bad)))
         {
-            var res = GedcomInteroperability.PreviewText(bad);
             Check(!res.Valid && res.Document is null && res.Errors.Count > 0, "malformed GEDCOM rejected");
             Check(res.Errors.All(e => !e.Contains(secretToken, StringComparison.Ordinal)),
                 "errors never echo raw input");
