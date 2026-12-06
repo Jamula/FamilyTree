@@ -1,12 +1,25 @@
 # Pre-MVP Family API security boundary (#9, #10, #46)
 
 ## Shipping state: closed by design
-The public API intentionally exposes only `/health` and
-`/api/v1/capabilities`. The family-data HTTP namespaces are reserved by
-`PrivateApiBoundary`, which returns a uniform **501 and an empty body**
-regardless of method, person ID, forged `Authorization`, `X-Family-ID`
-or `X-Forwarded-User` header. Sensitive data must not be provided to the
-public web demo, which only uses the 32-person fictional catalog.
+The default public API intentionally exposes only `/health` and
+`/api/v1/capabilities` (advertising `publicFamilyRecords: false`,
+`privateApi: false`, and empty private capability lists). The family-data HTTP
+namespaces are reserved by `PrivateApiBoundary`, which returns a uniform
+**501 and an empty body** regardless of method, person ID, forged
+`Authorization`, `X-Family-ID` or `X-Forwarded-User` header. Sensitive data
+must not be provided to the public web demo, which only uses the 32-person
+fictional catalog.
+
+In explicitly opt-in local Development loopback HTTPS mode
+(`FAMILYTREE_PRIVATE_API_ENABLED=true`; see
+[private_api_local_setup.md](private_api_local_setup.md)), `PrivateApiBoundary`
+allows only explicitly marked endpoints over HTTPS from loopback hosts:
+verified-cookie session/bootstrap/membership routes, grant-filtered reads,
+branch-scoped person and relationship mutation/visibility routes (#117), and
+independently reviewed profile-claim routes (#110/#112). All unmarked routes
+(including legacy unscoped relationship paths, media, stories, gratitude,
+exports, imports, AI, and MCP) continue returning uniform empty `no-store`
+`501` responses.
 
 The release gate applies to people, tree, family, membership, media,
 search, admin, invitations, person claims, relationships, import/export,

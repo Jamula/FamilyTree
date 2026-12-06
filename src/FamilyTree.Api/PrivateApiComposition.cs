@@ -3,6 +3,7 @@ using System.Security.AccessControl;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Security.Principal;
+using System.Text.Json;
 using FamilyTree.Domain;
 using FamilyTree.Persistence;
 using Microsoft.AspNetCore.Antiforgery;
@@ -40,6 +41,10 @@ internal static class PrivateApiComposition
             builder.Services.AddSingleton<PrivateTreeReadService>(_ =>
                 throw new InvalidOperationException("The private API is disabled."));
             builder.Services.AddSingleton<SqliteFamilyStore>(_ =>
+                throw new InvalidOperationException("The private API is disabled."));
+            builder.Services.AddSingleton<SqliteGraphGrantStore>(_ =>
+                throw new InvalidOperationException("The private API is disabled."));
+            builder.Services.AddSingleton<ProfileClaimService>(_ =>
                 throw new InvalidOperationException("The private API is disabled."));
             builder.Services.AddSingleton<PrivateApiBootstrapOwner>(_ =>
                 throw new InvalidOperationException("The private API is disabled."));
@@ -101,6 +106,7 @@ internal static class PrivateApiComposition
             }
             var familyStore = resources.Track(
                 new SqliteFamilyStore(databasePath, encryptionKey));
+            var grantStore = new SqliteGraphGrantStore(databasePath);
             var registry = resources.Track(
                 new SqlitePrincipalRegistry(databasePath, identityKey));
             var readSource = resources.Track(
@@ -113,6 +119,7 @@ internal static class PrivateApiComposition
             if (!isLinux && !isWindows)
                 throw new InvalidOperationException("Unsupported private API storage platform.");
             builder.Services.AddSingleton<SqliteFamilyStore>(_ => familyStore);
+            builder.Services.AddSingleton(grantStore);
             builder.Services.AddSingleton<SqlitePrincipalRegistry>(_ => registry);
             builder.Services.AddSingleton<SqliteTreeReadSource>(_ => readSource);
             builder.Services.AddSingleton<SqlitePersonReadService>();
@@ -120,6 +127,7 @@ internal static class PrivateApiComposition
                 new PrivateTreeReadService(readSource));
             builder.Services.AddSingleton(new VerifiedFamilyMembership(
                 registry, familyStore, providers));
+            builder.Services.AddSingleton<ProfileClaimService>();
 
             var dataProtectionCertificate = resources.Track(
                 new X509Certificate2(certificate));
@@ -390,8 +398,15 @@ internal sealed record PrivateApiBootstrapOwner(
 
 internal static class PrivateApiEndpoints
 {
+    private const int MaxJsonBodyBytes = 16 * 1024;
+    private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web)
+    {
+        MaxDepth = 8
+    };
+
     internal sealed record InvitationRequest(Guid IntendedPrincipalId);
-    private const string FamilyBranchPath =
+    internal sealed record ReviewDecisionRequest(bool? Approve);
+    internal const string FamilyBranchPath =
         "/api/v1/families/{familyId:guid}/branches/{branchId:guid}";
 
     internal static void MapPrivateApiEndpoints(this WebApplication app,
@@ -510,10 +525,13 @@ internal static class PrivateApiEndpoints
             })).WithMetadata(PrivateApiBoundary.EnabledPrivateEndpoint.Instance);
 
         app.MapPost("/api/v1/families/{familyId:guid}/invitations",
-            async (Guid familyId, InvitationRequest request, HttpContext context,
+            async (Guid familyId, HttpContext context,
                 VerifiedFamilyMembership membership, IAntiforgery antiforgery) =>
                 await ExecuteWriteAsync(context, providers, antiforgery, async () =>
                 {
+                    var request = await TryReadJsonAsync<InvitationRequest>(context);
+                    if (request is null)
+                        return Results.StatusCode(StatusCodes.Status404NotFound);
                     var invitationId = await membership.IssueInvitationAsync(context,
                         familyId, request.IntendedPrincipalId,
                         DateTimeOffset.UtcNow.AddDays(7));
@@ -546,9 +564,32 @@ internal static class PrivateApiEndpoints
                     await membership.RevokeMemberAsync(context, familyId, memberId);
                     return Results.NoContent();
                 })).WithMetadata(PrivateApiBoundary.EnabledPrivateEndpoint.Instance);
+
+        app.MapPrivateApiMutationEndpoints(providers);
+        app.MapPrivateApiProfileClaimEndpoints(providers);
     }
 
-    private static async Task<IResult> ExecuteWriteAsync(HttpContext context,
+    internal static async Task<IResult> ExecuteReadAsync(HttpContext context,
+        IReadOnlyList<InteractiveOidc.Provider> providers,
+        VerifiedFamilyMembership membership,
+        Func<Guid, Task<IResult>> operation)
+    {
+        var viewer = await GetRegisteredViewerAsync(context, providers, membership);
+        if (viewer is null)
+            return Results.StatusCode(StatusCodes.Status404NotFound);
+        try
+        {
+            return await operation(viewer.Value);
+        }
+        catch (Exception exception) when (exception is UnauthorizedAccessException or
+                                           InvalidOperationException or ArgumentException or
+                                           InvalidDataException)
+        {
+            return Results.StatusCode(StatusCodes.Status404NotFound);
+        }
+    }
+
+    internal static async Task<IResult> ExecuteWriteAsync(HttpContext context,
         IReadOnlyList<InteractiveOidc.Provider> providers, IAntiforgery antiforgery,
         Func<Task<IResult>> operation)
     {
@@ -566,13 +607,73 @@ internal static class PrivateApiEndpoints
             return Results.StatusCode(StatusCodes.Status404NotFound);
         }
         catch (Exception exception) when (exception is UnauthorizedAccessException or
-                                           InvalidOperationException or ArgumentException)
+                                           InvalidOperationException or ArgumentException or
+                                           InvalidDataException)
         {
             return Results.StatusCode(StatusCodes.Status404NotFound);
         }
     }
 
-    private static async Task<Guid?> GetRegisteredViewerAsync(HttpContext context,
+    internal static async Task<IResult> ExecuteRegisteredWriteAsync(HttpContext context,
+        IReadOnlyList<InteractiveOidc.Provider> providers,
+        VerifiedFamilyMembership membership, IAntiforgery antiforgery,
+        Func<Guid, Task<IResult>> operation) =>
+        await ExecuteWriteAsync(context, providers, antiforgery, async () =>
+        {
+            var principalId = await membership.FindRegisteredPrincipalAsync(context);
+            return principalId is { } id
+                ? await operation(id)
+                : Results.StatusCode(StatusCodes.Status404NotFound);
+        });
+
+    internal static async Task<T?> TryReadJsonAsync<T>(HttpContext context) where T : class
+    {
+        if (context.Request.ContentLength is > MaxJsonBodyBytes)
+            return null;
+        using var buffer = new MemoryStream();
+        var chunk = new byte[4096];
+        int read;
+        while ((read = await context.Request.Body.ReadAsync(chunk, context.RequestAborted)) > 0)
+        {
+            if (buffer.Length + read > MaxJsonBodyBytes)
+                return null;
+            buffer.Write(chunk, 0, read);
+        }
+        if (buffer.Length == 0)
+            return null;
+        try
+        {
+            return JsonSerializer.Deserialize<T>(
+                buffer.GetBuffer().AsSpan(0, (int)buffer.Length), JsonOptions);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    internal static bool TryReadOptionalGuidQuery(HttpContext context, string name, out Guid? value)
+    {
+        value = null;
+        if (!context.Request.Query.TryGetValue(name, out var values))
+            return true;
+        if (values.Count != 1 || !Guid.TryParseExact(values[0], "D", out var parsed) ||
+            parsed == Guid.Empty)
+            return false;
+        value = parsed;
+        return true;
+    }
+
+    internal static bool TryParseEnumName<TEnum>(string? raw, out TEnum value)
+        where TEnum : struct, Enum
+    {
+        value = default;
+        if (string.IsNullOrWhiteSpace(raw) || raw.Any(ch => !char.IsAsciiLetter(ch)))
+            return false;
+        return Enum.TryParse(raw, ignoreCase: true, out value) && Enum.IsDefined(value);
+    }
+
+    internal static async Task<Guid?> GetRegisteredViewerAsync(HttpContext context,
         IReadOnlyList<InteractiveOidc.Provider> providers,
         VerifiedFamilyMembership membership)
     {
@@ -581,7 +682,7 @@ internal static class PrivateApiEndpoints
         return await membership.FindRegisteredPrincipalAsync(context);
     }
 
-    private static bool HasSameOrigin(HttpContext context)
+    internal static bool HasSameOrigin(HttpContext context)
     {
         if (!Uri.TryCreate(context.Request.Headers.Origin, UriKind.Absolute, out var origin))
             return false;
