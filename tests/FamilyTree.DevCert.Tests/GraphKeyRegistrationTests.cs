@@ -54,12 +54,12 @@ internal static class GraphKeyRegistrationTests
             File.WriteAllBytes(weakCerPath, weakCert.Export(X509ContentType.Cert));
             File.WriteAllBytes(pfxDisguisedAsCer, cert1.Export(X509ContentType.Pfx));
 
-            string ProofSigner(string thumbprint, Guid aId, Guid oId, DateTimeOffset ts)
+            string ProofSigner(string thumbprint, Guid oId, DateTimeOffset ts)
             {
                 if (string.Equals(thumbprint, cert1.Thumbprint, StringComparison.OrdinalIgnoreCase))
-                    return GraphKeyRegistration.CreateProofJwt(cert1, aId, oId, ts);
+                    return GraphKeyRegistration.CreateProofJwt(cert1, oId, ts);
                 if (string.Equals(thumbprint, cert2.Thumbprint, StringComparison.OrdinalIgnoreCase))
-                    return GraphKeyRegistration.CreateProofJwt(cert2, aId, oId, ts);
+                    return GraphKeyRegistration.CreateProofJwt(cert2, oId, ts);
                 throw new InvalidOperationException("Unknown test proof certificate.");
             }
 
@@ -70,12 +70,12 @@ internal static class GraphKeyRegistrationTests
             check(privateKeyRejected, "ValidatePublicCertificate rejects cert with private key");
 
             var noPrivateKeyProofRejected = false;
-            try { GraphKeyRegistration.CreateProofJwt(publicOnly1, appId, objectId, now); }
+            try { GraphKeyRegistration.CreateProofJwt(publicOnly1, objectId, now); }
             catch (InvalidOperationException) { noPrivateKeyProofRejected = true; }
             check(noPrivateKeyProofRejected, "CreateProofJwt rejects public-only certificate");
 
             var weakProofRejected = false;
-            try { GraphKeyRegistration.CreateProofJwt(weakCert, appId, objectId, now); }
+            try { GraphKeyRegistration.CreateProofJwt(weakCert, objectId, now); }
             catch (InvalidOperationException) { weakProofRejected = true; }
             check(weakProofRejected, "CreateProofJwt rejects weak 1024-bit RSA key");
 
@@ -231,7 +231,7 @@ internal static class GraphKeyRegistrationTests
                         return JsonResponse(OrgJson(tenantId));
                     if (req.Method == HttpMethod.Get)
                         return JsonResponse(AppJson(objectId, appId, [
-                            $"{{\"keyId\":\"99999999-9999-9999-9999-999999999999\",\"type\":\"Symmetric\",\"usage\":\"Sign\",\"customKeyIdentifier\":\"AQIDBA==\",\"endDateTime\":\"{now.AddDays(90):O}\"}}"
+                            $"{{\"keyId\":\"99999999-9999-9999-9999-999999999999\",\"type\":\"Symmetric\",\"usage\":\"Sign\",\"customKeyIdentifier\":\"AQIDBA==\",\"key\":\"c3ltbWV0cmljLWtleS1ieXRlcw==\",\"endDateTime\":\"{now.AddDays(90):O}\"}}"
                         ]));
                     if (req.Method == HttpMethod.Patch)
                     {
@@ -253,11 +253,12 @@ internal static class GraphKeyRegistrationTests
                 var canonicalDerB64 = Convert.ToBase64String(cert1.Export(X509ContentType.Cert));
                 check(creds.GetArrayLength() == 2 &&
                       creds[0].GetProperty("keyId").GetString() == "99999999-9999-9999-9999-999999999999" &&
+                      creds[0].GetProperty("key").GetString() == "c3ltbWV0cmljLWtleS1ieXRlcw==" &&
                       creds[1].GetProperty("type").GetString() == "AsymmetricX509Cert" &&
                       creds[1].GetProperty("usage").GetString() == "Verify" &&
                       creds[1].GetProperty("key").GetString() == canonicalDerB64 &&
                       creds[1].GetProperty("customKeyIdentifier").GetString() == Convert.ToBase64String(cert1.GetCertHash(HashAlgorithmName.SHA1)),
-                    "first registration PATCH preserves existing non-cert credential and uploads canonical DER public cert");
+                    "first registration PATCH preserves existing Symmetric key bytes and uploads canonical DER public cert");
             }
 
             // 6. Thumbprint derived from returned public certificate key (ignoring spoofed customKeyIdentifier!)
@@ -332,12 +333,21 @@ internal static class GraphKeyRegistrationTests
                     handler, _ => CanaryToken, null, now);
                 check(nullSignerRes.Code == 1 && writeCount == 0, "null proof signer fails closed on addKey");
 
-                // Live atomic addKey rotation
-                var applyRot = await RunGraph(
+                // Live atomic addKey rotation with clock advancing 10 minutes during token prompt
+                var advancingClock = new MutableTimeProvider(now);
+                var expectedPostPromptTime = now.AddMinutes(10);
+                var applyRot = await RunGraphWithClock(
                     ["graph-register", "--tenant-id", tenantId.ToString("D"), "--app-id", appId.ToString("D"),
                      "--object-id", objectId.ToString("D"), "--cer", cer2Path,
                      "--proof-thumbprint", cert1.Thumbprint, "--apply"],
-                    handler, _ => CanaryToken, ProofSigner, now);
+                    handler,
+                    _ =>
+                    {
+                        advancingClock.UtcNow = expectedPostPromptTime;
+                        return CanaryToken;
+                    },
+                    ProofSigner,
+                    advancingClock);
                 check(applyRot.Code == 0 && writeCount == 1 &&
                       capturedPostUri!.AbsolutePath.EndsWith($"/applications/{objectId:D}/addKey", StringComparison.Ordinal) &&
                       applyRot.Out.Contains("atomically via addKey", StringComparison.Ordinal) &&
@@ -348,8 +358,8 @@ internal static class GraphKeyRegistrationTests
                 var keyCred = addKeyDoc.RootElement.GetProperty("keyCredential");
                 var proofJwt = addKeyDoc.RootElement.GetProperty("proof").GetString()!;
                 check(keyCred.GetProperty("key").GetString() == Convert.ToBase64String(cert2.Export(X509ContentType.Cert)) &&
-                      VerifyProofJwt(proofJwt, cert1, appId, objectId, now),
-                    "addKey payload has canonical DER cert2 and cryptographically valid RS256 proof JWT signed by cert1");
+                      VerifyProofJwt(proofJwt, cert1, objectId, expectedPostPromptTime),
+                    "addKey payload has canonical DER cert2 and fresh post-prompt RS256 proof JWT with iss=objectId");
             }
 
             // 8. Atomic removeKey retirement (dry-run, apply + proof verification, idempotent absent, non-matching proof, missing keyId)
@@ -408,7 +418,7 @@ internal static class GraphKeyRegistrationTests
                     "live removeKey retires cert1 atomically");
                 using var remDoc = JsonDocument.Parse(capturedPostBody!);
                 check(remDoc.RootElement.GetProperty("keyId").GetString() == "11111111-1111-1111-1111-111111111111" &&
-                      VerifyProofJwt(remDoc.RootElement.GetProperty("proof").GetString()!, cert2, appId, objectId, now),
+                      VerifyProofJwt(remDoc.RootElement.GetProperty("proof").GetString()!, cert2, objectId, now),
                     "removeKey payload targets exact keyId with valid RS256 proof signed by active cert2");
 
                 var absentRet = await RunGraph(
@@ -634,8 +644,8 @@ internal static class GraphKeyRegistrationTests
                 "[]",
                 $"{{\"id\":\"{objectId:D}\",\"appId\":\"{appId:D}\"}}",
                 $"{{\"id\":\"{objectId:D}\",\"appId\":\"{appId:D}\",\"keyCredentials\":[123]}}",
-                $"{{\"id\":\"{objectId:D}\",\"appId\":\"{appId:D}\",\"keyCredentials\":[{{\"customKeyIdentifier\":\"!!!bad-base64\"}}]}}",
-                $"{{\"id\":\"{objectId:D}\",\"appId\":\"{appId:D}\",\"keyCredentials\":[{{\"key\":\"AQIDBA==\"}}]}}"
+                $"{{\"id\":\"{objectId:D}\",\"appId\":\"{appId:D}\",\"keyCredentials\":[{{\"type\":\"AsymmetricX509Cert\",\"customKeyIdentifier\":\"!!!bad-base64\"}}]}}",
+                $"{{\"id\":\"{objectId:D}\",\"appId\":\"{appId:D}\",\"keyCredentials\":[{{\"type\":\"AsymmetricX509Cert\",\"key\":\"AQIDBA==\"}}]}}"
             ];
             foreach (var badPayload in badAppPayloads)
             {
@@ -716,7 +726,6 @@ internal static class GraphKeyRegistrationTests
     private static bool VerifyProofJwt(
         string jwt,
         X509Certificate2 proofCert,
-        Guid appId,
         Guid objectId,
         DateTimeOffset now)
     {
@@ -730,7 +739,7 @@ internal static class GraphKeyRegistrationTests
             headerDoc.RootElement.GetProperty("x5t").GetString() != expectedX5t)
             return false;
         if (payloadDoc.RootElement.GetProperty("aud").GetString() != GraphKeyRegistration.ProofOfPossessionAudience ||
-            payloadDoc.RootElement.GetProperty("iss").GetString() != appId.ToString("D") ||
+            payloadDoc.RootElement.GetProperty("iss").GetString() != objectId.ToString("D") ||
             payloadDoc.RootElement.GetProperty("sub").GetString() != objectId.ToString("D") ||
             payloadDoc.RootElement.GetProperty("nbf").GetInt64() != now.ToUnixTimeSeconds() ||
             payloadDoc.RootElement.GetProperty("exp").GetInt64() != now.AddMinutes(5).ToUnixTimeSeconds())
@@ -741,12 +750,20 @@ internal static class GraphKeyRegistrationTests
         return pubRsa.VerifyData(signingInput, sig, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
     }
 
-    private static async Task<(int Code, string Out, string Err)> RunGraph(
+    private static Task<(int Code, string Out, string Err)> RunGraph(
         string[] args,
         HttpMessageHandler handler,
         Func<bool, string?> tokenProvider,
-        Func<string, Guid, Guid, DateTimeOffset, string>? proofSigner,
-        DateTimeOffset now)
+        Func<string, Guid, DateTimeOffset, string>? proofSigner,
+        DateTimeOffset now) =>
+        RunGraphWithClock(args, handler, tokenProvider, proofSigner, new MutableTimeProvider(now));
+
+    private static async Task<(int Code, string Out, string Err)> RunGraphWithClock(
+        string[] args,
+        HttpMessageHandler handler,
+        Func<bool, string?> tokenProvider,
+        Func<string, Guid, DateTimeOffset, string>? proofSigner,
+        TimeProvider timeProvider)
     {
         using var stdout = new StringWriter();
         using var stderr = new StringWriter();
@@ -757,8 +774,14 @@ internal static class GraphKeyRegistrationTests
             proofSigner,
             stdout,
             stderr,
-            now);
+            timeProvider);
         return (code, stdout.ToString(), stderr.ToString());
+    }
+
+    private sealed class MutableTimeProvider(DateTimeOffset initialUtcNow) : TimeProvider
+    {
+        public DateTimeOffset UtcNow { get; set; } = initialUtcNow;
+        public override DateTimeOffset GetUtcNow() => UtcNow;
     }
 
     private static bool ContainsSecretOrTenant(string stdout, string stderr, Guid tenantId) =>

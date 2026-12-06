@@ -72,7 +72,7 @@ keys in Windows `CurrentUser\My` (Microsoft Software Key Storage Provider,
 - **Optional owner-authorized Microsoft Graph registration & retirement**
   (dry-run by default; `--apply` prompts interactively without echo for a
   short-lived delegated token holding `Application.ReadWrite.All` and
-  `Organization.Read.All`—which requires owner/admin consent—and **never
+  `User.Read`—which requires owner/admin consent—and **never
   persists** the token):
   ```powershell
   # Preview (dry-run by default; zero writes)

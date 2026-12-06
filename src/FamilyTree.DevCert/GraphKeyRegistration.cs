@@ -49,7 +49,7 @@ internal sealed record ExistingKeyCredential(
 internal static class GraphKeyRegistration
 {
     internal const string GraphBaseUrl = "https://graph.microsoft.com/v1.0";
-    internal const string RequiredDelegatedScopes = "Application.ReadWrite.All Organization.Read.All";
+    internal const string RequiredDelegatedScopes = "Application.ReadWrite.All User.Read";
     internal const string ProofOfPossessionAudience = "00000002-0000-0000-c000-000000000000";
     internal static readonly TimeSpan ExpiryWarningWindow = TimeSpan.FromDays(30);
 
@@ -164,7 +164,6 @@ internal static class GraphKeyRegistration
     /// </summary>
     internal static string CreateProofJwt(
         X509Certificate2 proofCertificate,
-        Guid appId,
         Guid objectId,
         DateTimeOffset now)
     {
@@ -184,7 +183,7 @@ internal static class GraphKeyRegistration
         var payloadJson = JsonSerializer.SerializeToUtf8Bytes(new
         {
             aud = ProofOfPossessionAudience,
-            iss = appId.ToString("D"),
+            iss = objectId.ToString("D"),
             sub = objectId.ToString("D"),
             nbf = now.ToUnixTimeSeconds(),
             iat = now.ToUnixTimeSeconds(),
@@ -202,10 +201,10 @@ internal static class GraphKeyRegistration
         GraphCommandOptions options,
         HttpMessageHandler httpHandler,
         Func<CancellationToken, Task<string?>> readAccessTokenAsync,
-        Func<string, Guid, Guid, DateTimeOffset, string>? createProofJwt,
+        Func<string, Guid, DateTimeOffset, string>? createProofJwt,
         TextWriter stdout,
         TextWriter stderr,
-        DateTimeOffset now,
+        TimeProvider timeProvider,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(options);
@@ -213,6 +212,7 @@ internal static class GraphKeyRegistration
         ArgumentNullException.ThrowIfNull(readAccessTokenAsync);
         ArgumentNullException.ThrowIfNull(stdout);
         ArgumentNullException.ThrowIfNull(stderr);
+        ArgumentNullException.ThrowIfNull(timeProvider);
 
         byte[]? canonicalPublicCerBytes = null;
         string? newThumbprint = null;
@@ -224,9 +224,10 @@ internal static class GraphKeyRegistration
         {
             if (options.Operation == GraphOperation.Register)
             {
+                var certCheckNow = timeProvider.GetUtcNow();
                 var rawCerBytes = await File.ReadAllBytesAsync(options.CertificatePath!, cancellationToken);
                 using var cert = X509CertificateLoader.LoadCertificate(rawCerBytes);
-                CertificatePolicy.ValidatePublicCertificate(cert, now);
+                CertificatePolicy.ValidatePublicCertificate(cert, certCheckNow);
                 // Always re-export canonical DER public certificate bytes so PEM files
                 // containing appended private-key blocks can never leak private material.
                 canonicalPublicCerBytes = cert.Export(X509ContentType.Cert);
@@ -236,7 +237,7 @@ internal static class GraphKeyRegistration
                 newNotAfter = new DateTimeOffset(cert.NotAfter.ToUniversalTime(), TimeSpan.Zero);
                 stdout.WriteLine($"Target public certificate thumbprint: {newThumbprint}");
                 stdout.WriteLine($"Target certificate expires (UTC): {newNotAfter:O}");
-                if (newNotAfter <= now.Add(ExpiryWarningWindow))
+                if (newNotAfter <= certCheckNow.Add(ExpiryWarningWindow))
                     stdout.WriteLine("Warning: target certificate expires within 30 days.");
             }
 
@@ -295,6 +296,8 @@ internal static class GraphKeyRegistration
                 }
             }
 
+            // Read fresh clock after interactive token prompt and Graph GETs.
+            var now = timeProvider.GetUtcNow();
             ReportExistingKeyExpiryWarnings(existingKeys, now, stdout);
 
             if (options.Operation == GraphOperation.Register)
@@ -341,7 +344,7 @@ internal static class GraphKeyRegistration
                         return 1;
                     }
 
-                    var proofJwt = createProofJwt(options.ProofThumbprint, options.AppId, options.ObjectId, now);
+                    var proofJwt = createProofJwt(options.ProofThumbprint, options.ObjectId, timeProvider.GetUtcNow());
                     var addKeyJson = BuildAddKeyPayload(newKey, proofJwt);
                     using var addKeyContent = new StringContent(addKeyJson, Encoding.UTF8, "application/json");
                     using var addKeyResponse = await SendGraphAsync(client, HttpMethod.Post, addKeyUri, accessToken!, addKeyContent, cancellationToken);
@@ -426,7 +429,7 @@ internal static class GraphKeyRegistration
                     return 1;
                 }
 
-                var proofJwt = createProofJwt(options.ProofThumbprint!, options.AppId, options.ObjectId, now);
+                var proofJwt = createProofJwt(options.ProofThumbprint!, options.ObjectId, timeProvider.GetUtcNow());
                 var removeKeyJson = BuildRemoveKeyPayload(retireKeyId, proofJwt);
                 using var removeContent = new StringContent(removeKeyJson, Encoding.UTF8, "application/json");
                 using var removeResponse = await SendGraphAsync(client, HttpMethod.Post, removeKeyUri, accessToken!, removeContent, cancellationToken);
@@ -574,21 +577,25 @@ internal static class GraphKeyRegistration
         foreach (var item in credsElem.EnumerateArray())
         {
             if (item.ValueKind != JsonValueKind.Object) return false;
+            var type = GetOptionalString(item, "type");
             var customKeyId = GetOptionalString(item, "customKeyIdentifier");
             var keyBase64 = GetOptionalString(item, "key");
             string? thumbprintHex = null;
 
-            // Derive thumbprint from returned public certificate bytes whenever present
-            // instead of trusting caller-controlled customKeyIdentifier.
-            if (!string.IsNullOrEmpty(keyBase64))
+            // Only interpret AsymmetricX509Cert credentials as X.509 certificates;
+            // preserve Symmetric and other non-certificate credentials untouched.
+            if (string.Equals(type, "AsymmetricX509Cert", StringComparison.OrdinalIgnoreCase))
             {
-                if (!TryDeriveThumbprintFromCertificateKey(keyBase64, out thumbprintHex))
+                if (!string.IsNullOrEmpty(keyBase64))
+                {
+                    if (!TryDeriveThumbprintFromCertificateKey(keyBase64, out thumbprintHex))
+                        return false;
+                }
+                else if (!string.IsNullOrEmpty(customKeyId) &&
+                         !TryParseCustomKeyIdentifier(customKeyId, out thumbprintHex))
+                {
                     return false;
-            }
-            else if (!string.IsNullOrEmpty(customKeyId) &&
-                     !TryParseCustomKeyIdentifier(customKeyId, out thumbprintHex))
-            {
-                return false;
+                }
             }
 
             var startRaw = GetOptionalString(item, "startDateTime");
@@ -598,7 +605,7 @@ internal static class GraphKeyRegistration
 
             list.Add(new ExistingKeyCredential(
                 GetOptionalString(item, "keyId"),
-                GetOptionalString(item, "type"),
+                type,
                 GetOptionalString(item, "usage"),
                 GetOptionalString(item, "displayName"),
                 customKeyId,

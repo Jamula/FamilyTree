@@ -50,7 +50,7 @@ internal static class Program
         if (args.Length > 0 && args[0] is "graph-register" or "graph-retire")
         {
             using var handler = new SocketsHttpHandler { UseProxy = true };
-            Func<string, Guid, Guid, DateTimeOffset, string>? proofSigner = OperatingSystem.IsWindows()
+            Func<string, Guid, DateTimeOffset, string>? proofSigner = OperatingSystem.IsWindows()
                 ? CreateWindowsProofJwt
                 : null;
             return await RunGraphAsync(
@@ -65,7 +65,7 @@ internal static class Program
                 proofSigner,
                 Console.Out,
                 Console.Error,
-                DateTimeOffset.UtcNow);
+                TimeProvider.System);
         }
 
         return Run(
@@ -79,23 +79,23 @@ internal static class Program
     }
 
     [SupportedOSPlatform("windows")]
-    private static string CreateWindowsProofJwt(string proofThumbprint, Guid appId, Guid objectId, DateTimeOffset now)
+    private static string CreateWindowsProofJwt(string proofThumbprint, Guid objectId, DateTimeOffset now)
     {
         using var backend = new WindowsCertificateBackend(readWrite: false);
         using var owned = new OwnedCertificates(backend.GetCertificates());
         var cert = CertificatePolicy.Select(owned.Certificates, proofThumbprint);
         backend.ValidateCertificate(cert, now);
-        return GraphKeyRegistration.CreateProofJwt(cert, appId, objectId, now);
+        return GraphKeyRegistration.CreateProofJwt(cert, objectId, now);
     }
 
     internal static async Task<int> RunGraphAsync(
         string[] args,
         HttpMessageHandler httpHandler,
         Func<bool, CancellationToken, Task<string?>> readAccessTokenAsync,
-        Func<string, Guid, Guid, DateTimeOffset, string>? createProofJwt,
+        Func<string, Guid, DateTimeOffset, string>? createProofJwt,
         TextWriter stdout,
         TextWriter stderr,
-        DateTimeOffset now,
+        TimeProvider timeProvider,
         CancellationToken cancellationToken = default)
     {
         if (!GraphKeyRegistration.TryParseArgs(args, out var options) || options is null)
@@ -111,7 +111,7 @@ internal static class Program
             createProofJwt,
             stdout,
             stderr,
-            now,
+            timeProvider,
             cancellationToken);
     }
 
