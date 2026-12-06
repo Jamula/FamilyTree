@@ -2,60 +2,73 @@
 
 ## Current measured source coverage
 
-CI instruments the real .NET 11 test process using Cobertura. The **overall**
-coverage is the instrumenter's root percentage and may include test code.
-The separately calculated **per-component** source-line and branch coverage
-excludes test and generated files. The M02 (legacy M1) architectural target requires at
-least **95% measured line and 90% measured branch coverage for each** of:
-`FamilyTree.Domain`, `FamilyTree.Persistence`, `FamilyTree.Api`, `FamilyTree.Web`,
-`FamilyTree.Mcp`, `FamilyTree.ServiceDefaults`, and
-`FamilyTree.SyntheticDemo`. Missing or unmeasured components fail this
-gate rather than counting as covered. A component with no branches requires
-an explicit allowlist justification and measured source lines; it is never
-counted as 100%. CI enforces branch-measurement completeness with a separate
-0% floor for every component and overall, independently of the staged 90%
-branch target. The overall M02 target is also 95% lines and 90% branches.
+CI instruments the real .NET 11 test processes (`FamilyTree.Tests`,
+`FamilyTree.DevCert.Tests`, and `FamilyTree.DevGoogle.Tests`) using
+`dotnet-coverage` Cobertura output merged into `coverage.cobertura.xml`.
+The root **instrumented** coverage reported by `scripts/report-coverage.py`
+reads the Cobertura root percentages (which include test assemblies, where
+passing assertion failure branches are never executed) and enforces a hard
+**>=95% overall and Domain line coverage** gate. The separately calculated
+**source-only** coverage in `scripts/report-component-coverage.py` excludes
+test and generated files and enforces **required hard CI gates** (no
+`continue-on-error`) of at least **95% measured source lines and 90%
+measured source branches overall and for each** of the seven executable
+components: `FamilyTree.Domain`, `FamilyTree.Persistence`, `FamilyTree.Api`,
+`FamilyTree.Web`, `FamilyTree.Mcp`, `FamilyTree.ServiceDefaults`, and
+`FamilyTree.SyntheticDemo`. Missing, malformed, partial, or unmeasured
+coverage fails closed rather than counting as covered. A component with no
+branches requires an explicit allowlist justification and measured source
+lines; it is never counted as 100%.
 
-See [roadmap.md](roadmap.md) for the latest measured `main` source-coverage
-snapshot across all seven executable components. The baseline/final table below
-is preserved from the `#114`/`#115` coverage-reporting rollout.
+### Baseline-vs-final source coverage and runtime deltas (`#114`)
 
-The following local measurements use the real .NET 11 test process and the
-same `dotnet-coverage` Cobertura collector used by CI. Counts are covered /
-measured source observations, excluding test and generated files:
+The baseline below is preserved from the `#114`/`#115` coverage-reporting
+rollout (local .NET 11 `dotnet-coverage` Cobertura observations excluding
+test and generated files), compared against the verified `main` CI run
+`47603237270` (`e8c7807`) on `ubuntu-latest` once all seven executable
+components cleared the M02 95%/90% thresholds:
 
-| Scope | Baseline lines | Final lines | Baseline branches | Final branches |
-|---|---:|---:|---:|---:|
-| Overall source | 3,055/3,152 | 3,064/3,152 | 2,038/2,494 | 2,216/2,494 |
-| Domain | 1,052/1,092 | 1,059/1,092 | 1,244/1,609 | 1,419/1,609 |
-| Persistence | 973/997 | 974/997 | 258/308 | 259/308 |
-| Api | 277/286 | 277/286 | 148/158 | 148/158 |
-| Web | 479/495 | 480/495 | 242/273 | 244/273 |
-| Mcp | 86/88 | 86/88 | 58/58 | 58/58 |
-| ServiceDefaults | 116/122 | 116/122 | 68/68 | 68/68 |
-| SyntheticDemo | 72/72 | 72/72 | 20/20 | 20/20 |
+| Scope | `#114`/`#115` baseline lines | `#114`/`#115` baseline branches | Verified `main` (`e8c7807`) lines | Verified `main` (`e8c7807`) branches | Hard gate (`>=95%` / `>=90%`) |
+|---|---:|---:|---:|---:|---|
+| Overall source | 96.9% (3,055/3,152) | 81.7% (2,038/2,494) | 98.5% (14,476 lines) | 93.6% (9,196 conditions) | Pass (+1.6pp lines / +11.9pp branches) |
+| `FamilyTree.Domain` | 96.3% (1,052/1,092) | 77.3% (1,244/1,609) | 99.4% (4,509 lines) | 93.5% (4,438 conditions) | Pass (+3.1pp / +16.2pp) |
+| `FamilyTree.Persistence` | 97.6% (973/997) | 83.8% (258/308) | 98.5% (4,575 lines) | 91.3% (1,554 conditions) | Pass (+0.9pp / +7.5pp) |
+| `FamilyTree.Api` | 96.9% (277/286) | 93.7% (148/158) | 95.8% (1,277 lines) | 91.5% (494 conditions) | Pass (-1.1pp / -2.2pp; scope expanded 4.5x) |
+| `FamilyTree.Web` | 96.8% (479/495) | 88.6% (242/273) | 97.6% (2,575 lines) | 94.5% (1,749 conditions) | Pass (+0.8pp / +5.9pp) |
+| `FamilyTree.Mcp` | 97.7% (86/88) | 100.0% (58/58) | 98.9% (1,022 lines) | 96.3% (644 conditions) | Pass (+1.2pp / -3.7pp; scope expanded 11.6x) |
+| `FamilyTree.ServiceDefaults` | 95.1% (116/122) | 100.0% (68/68) | 100.0% (446 lines) | 98.7% (297 conditions) | Pass (+4.9pp / -1.3pp; scope expanded 3.7x) |
+| `FamilyTree.SyntheticDemo` | 100.0% (72/72) | 100.0% (20/20) | 100.0% (72 lines) | 100.0% (20 conditions) | Pass (0.0pp / 0.0pp) |
 
-The final branch target remains unmet overall (88.9%), and for Domain
-(88.2%), Persistence (84.1%) and Web (89.4%). The collector emits real
-per-line Cobertura condition counts, including `True`/`False` branch flags.
-The blocking transition gate remains 90% lines; independent 0% branch floors
-fail closed on missing measurements, while target steps report 95% lines and
-90% branches without masking below-target results. Every new PR and `main`
-push must rerun the coverage check. **These are measured test observations,
-not a claim that all user features work.**
+On the same `main` CI run (`47603237270`), `scripts/report-coverage.py`
+reported `97.8%` instrumented assembly lines, `99.3%` `FamilyTree.Domain`
+lines (`4,591` observations), and `82.7%` unfiltered Cobertura root
+branches (lower than the `93.6%` source-only branch rate because the raw
+Cobertura root includes test assemblies whose passing assertion failure
+branches never execute). The collector emits real per-line Cobertura
+condition counts, including `True`/`False` branch flags. Every new PR and
+`main` push must pass both hard coverage gates without `continue-on-error`.
+**These are measured test observations, not a claim that all user features
+work.**
 
-The compact exception-path matrix should prioritize validation, authentication
+The compact exception-path matrix prioritizes validation, authentication
 failure, privacy denial, malformed input, corruption, concurrency/rollback,
-cancellation, recovery, telemetry and dependency failures. It must assert
-outcomes, reuse synthetic fixtures, and report scenario count and runtime.
-The original matrix added 7 scenarios; the previous follow-up added 195
-synthetic scenarios and corrected 11 existing preview rejection assertions.
-This follow-up adds three focused outcome-asserting test groups for
-branch-scoped authorization, malformed/empty tree centers and missing
-identity-key metadata. The instrumented Release suite took 12.76 seconds
-before and 11.03 seconds after this follow-up on the same local host. Final
-target acceptance requires the staged target steps to pass, followed by
-making them blocking.
+cancellation, recovery, telemetry and dependency failures. It asserts
+outcomes, reuses synthetic fixtures, and reports scenario count and runtime.
+During the `#114`/`#115` rollout, the original matrix added 7 scenarios,
+followed by 195 synthetic scenarios (and 11 corrected preview rejection
+assertions) plus three outcome-asserting groups for branch-scoped
+authorization, malformed/empty tree centers and missing identity-key
+metadata, bringing local instrumented Release runtime from 12.76s to 11.03s
+(and `3,064/3,152` lines / `2,216/2,494` branches at `#115` merge). On
+`ubuntu-latest` CI run `47603237270` (`e8c7807`), following Release binary
+reuse (`#138`) and full M02/M03 component test expansion (`14,476` measured
+source lines and `9,196` branch conditions), the merged instrumented
+coverage step (`FamilyTree.Tests`, `FamilyTree.DevCert.Tests`, and
+`FamilyTree.DevGoogle.Tests`) completed in **29s** inside a **96s**
+`build-test` job, and consolidating the four transition/staged reporting
+steps into two blocking hard gates removes redundant XML parses and
+duplicate step-summary tables while preserving fail-closed behavior.
+See [roadmap.md](roadmap.md) for the milestone tracking overview.
 
 ## Existing executable test categories
 

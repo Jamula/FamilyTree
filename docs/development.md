@@ -19,15 +19,25 @@ For the development API, use `dotnet run --project src/FamilyTree.Api/FamilyTree
 
 **Important:** The web page is only a landing page, not an authenticated genealogy app. The API deliberately returns 501 for people/tree endpoints until access control is implemented. Do not run the prototype with private family data.
 
-To reproduce the CI coverage measurement locally:
+To reproduce the CI coverage measurement and hard gates locally:
 ```bash
 dotnet tool restore
-dotnet dotnet-coverage collect "dotnet run --project tests/FamilyTree.Tests/FamilyTree.Tests.csproj --no-restore --configuration Release" --output coverage.cobertura.xml --output-format cobertura
-python3 scripts/report-coverage.py coverage.cobertura.xml
-python3 scripts/report-component-coverage.py coverage.cobertura.xml
+dotnet dotnet-coverage collect "dotnet tests/FamilyTree.Tests/bin/Release/net11.0/FamilyTree.Tests.dll" --output coverage-main.cobertura.xml --output-format cobertura
+dotnet dotnet-coverage collect "dotnet tests/FamilyTree.DevCert.Tests/bin/Release/net11.0/FamilyTree.DevCert.Tests.dll" --output coverage-devcert.cobertura.xml --output-format cobertura
+dotnet dotnet-coverage collect "dotnet tests/FamilyTree.DevGoogle.Tests/bin/Release/net11.0/FamilyTree.DevGoogle.Tests.dll" --output coverage-devgoogle.cobertura.xml --output-format cobertura
+dotnet dotnet-coverage merge coverage-main.cobertura.xml coverage-devcert.cobertura.xml coverage-devgoogle.cobertura.xml --output coverage.cobertura.xml --output-format cobertura --remove-input-files
+python3 scripts/report-coverage.py coverage.cobertura.xml --min-overall 95 --min-domain 95
+python3 scripts/report-component-coverage.py coverage.cobertura.xml \
+  --min-overall-line 95 --min-overall-branch 90 \
+  --min-component Domain=95 --min-component-branch Domain=90 \
+  --min-component Persistence=95 --min-component-branch Persistence=90 \
+  --min-component Api=95 --min-component-branch Api=90 \
+  --min-component Web=95 --min-component-branch Web=90 \
+  --min-component Mcp=95 --min-component-branch Mcp=90 \
+  --min-component ServiceDefaults=95 --min-component-branch ServiceDefaults=90 \
+  --min-component SyntheticDemo=95 --min-component-branch SyntheticDemo=90
 ```
-The reports use only measured source observations; missing or malformed
-Cobertura data fails closed.
+CI enforces **>=95% measured source lines and >=90% measured source branches** overall and for every one of the seven executable components as required hard gates (alongside `>=95%` instrumented overall and Domain line coverage). The reports use only measured source observations; missing, malformed, partial, or unmeasured Cobertura data fails closed.
 
 ## CI and cost
 PR checks use GitHub's standard hosted runners for this public repository; GitHub documents those runners as free for public repositories. The workflow generates coverage without uploading artifact storage or enabling usage-billed AI Code Quality. Do not enable paid services or deployments without explicit owner approval. See [cost_policy.md](cost_policy.md) and [engineering_velocity.md](engineering_velocity.md).
