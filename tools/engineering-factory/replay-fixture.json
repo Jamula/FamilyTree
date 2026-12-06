@@ -1,0 +1,218 @@
+{
+  "description": "Synthetic shadow replay fixture for example/family-tree. Contains only fictional IDs and timestamps.",
+  "pollIntervalMs": 3600000,
+  "metricsWindowDays": 7,
+  "runtimeState": {
+    "processedKeys": [],
+    "activeClaims": {},
+    "repoLocks": {}
+  },
+  "snapshots": {
+    "example/family-tree#10": {
+      "policySource": "trusted-default-branch",
+      "repository": "example/family-tree",
+      "issue": 100,
+      "pr": 10,
+      "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "observedHead": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "base": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "observedBase": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "baseBranch": "main",
+      "rateLimited": false,
+      "remainingCredits": 80,
+      "estimatedSpendUsd": 0,
+      "activeCount": 0,
+      "providerReady": true,
+      "risk": "low",
+      "priority": 1,
+      "paths": ["src/synthetic.cs"],
+      "dependencies": [],
+      "acceptanceComplete": true,
+      "baseCompatible": true,
+      "mainHealthy": true,
+      "threadsResolved": true,
+      "securityClear": true,
+      "coverage": {
+        "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "line": 96.4,
+        "branch": 91.2,
+        "complete": true
+      },
+      "checks": [
+        {
+          "name": "build-test",
+          "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "appId": 12345,
+          "status": "completed",
+          "conclusion": "success"
+        }
+      ],
+      "author": "synthetic-author",
+      "agent": "synthetic-agent",
+      "reviews": [
+        {
+          "reviewer": "synthetic-reviewer",
+          "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "state": "APPROVED"
+        }
+      ]
+    },
+    "example/family-tree#11": {
+      "policySource": "trusted-default-branch",
+      "repository": "example/family-tree",
+      "issue": 101,
+      "pr": 11,
+      "head": "cccccccccccccccccccccccccccccccccccccccc",
+      "observedHead": "cccccccccccccccccccccccccccccccccccccccc",
+      "base": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "observedBase": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "baseBranch": "main",
+      "rateLimited": false,
+      "remainingCredits": 80,
+      "estimatedSpendUsd": 0,
+      "activeCount": 0,
+      "providerReady": true,
+      "risk": "low",
+      "priority": 2,
+      "paths": ["src/synthetic.cs"],
+      "dependencies": [],
+      "acceptanceComplete": true,
+      "baseCompatible": true,
+      "mainHealthy": true,
+      "threadsResolved": true,
+      "securityClear": true,
+      "coverage": {
+        "head": "cccccccccccccccccccccccccccccccccccccccc",
+        "line": 96.4,
+        "branch": 91.2,
+        "complete": true
+      },
+      "checks": [
+        {
+          "name": "build-test",
+          "head": "cccccccccccccccccccccccccccccccccccccccc",
+          "appId": 99999,
+          "status": "completed",
+          "conclusion": "success"
+        }
+      ],
+      "author": "synthetic-author",
+      "agent": "synthetic-agent",
+      "reviews": [
+        {
+          "reviewer": "synthetic-reviewer",
+          "head": "cccccccccccccccccccccccccccccccccccccccc",
+          "state": "APPROVED"
+        }
+      ]
+    },
+    "example/family-tree#12": {
+      "policySource": "trusted-default-branch",
+      "repository": "example/family-tree",
+      "issue": 102,
+      "pr": 12,
+      "head": "dddddddddddddddddddddddddddddddddddddddd",
+      "observedHead": "dddddddddddddddddddddddddddddddddddddddd",
+      "base": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "observedBase": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "baseBranch": "main",
+      "rateLimited": false,
+      "remainingCredits": 80,
+      "estimatedSpendUsd": 0,
+      "activeCount": 0,
+      "providerReady": true,
+      "risk": "low",
+      "priority": 3,
+      "paths": ["src/synthetic.cs"],
+      "dependencies": [],
+      "acceptanceComplete": false,
+      "baseCompatible": true,
+      "mainHealthy": true,
+      "threadsResolved": true,
+      "securityClear": true,
+      "coverage": {
+        "head": "dddddddddddddddddddddddddddddddddddddddd",
+        "line": 97.0,
+        "branch": 92.0,
+        "complete": true
+      },
+      "checks": [
+        {
+          "name": "build-test",
+          "head": "dddddddddddddddddddddddddddddddddddddddd",
+          "appId": 12345,
+          "status": "completed",
+          "conclusion": "success"
+        }
+      ],
+      "author": "synthetic-author",
+      "agent": "synthetic-agent",
+      "reviews": [
+        {
+          "reviewer": "synthetic-reviewer",
+          "head": "dddddddddddddddddddddddddddddddddddddddd",
+          "state": "APPROVED"
+        }
+      ]
+    }
+  },
+  "events": [
+    {
+      "deliveryId": "evt-001",
+      "type": "pull_request_review",
+      "repository": "example/family-tree",
+      "pr": 10,
+      "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "workflowRef": "main",
+      "receivedAtMs": 1700000100000,
+      "processedAtMs": 1700000104500
+    },
+    {
+      "deliveryId": "evt-001",
+      "type": "pull_request_review",
+      "repository": "example/family-tree",
+      "pr": 10,
+      "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "workflowRef": "main",
+      "receivedAtMs": 1700000105000,
+      "processedAtMs": 1700000105200
+    },
+    {
+      "deliveryId": "evt-002",
+      "type": "check_run",
+      "repository": "example/family-tree",
+      "pr": 11,
+      "head": "cccccccccccccccccccccccccccccccccccccccc",
+      "workflowRef": "main",
+      "receivedAtMs": 1700000900000,
+      "processedAtMs": 1700000906200
+    },
+    {
+      "deliveryId": "evt-003",
+      "type": "workflow_run",
+      "repository": "example/family-tree",
+      "pr": 12,
+      "head": "dddddddddddddddddddddddddddddddddddddddd",
+      "workflowRef": "main",
+      "receivedAtMs": 1700001800000,
+      "processedAtMs": 1700001805100
+    }
+  ],
+  "metricsRecords": [
+    {
+      "eligibleAtMs": 1700000104500,
+      "mergedAtMs": 1700000164500,
+      "readyAtMs": 1700000000000,
+      "dispatchedAtMs": 1700000012000,
+      "prOpenedAtMs": 1700000020000,
+      "checksGreenAtMs": 1700000090000,
+      "reviewRounds": 1,
+      "accepted": true,
+      "verified": true,
+      "creditsUsed": null,
+      "duplicateDispatch": false,
+      "gateBypassed": false,
+      "mutationsExecuted": 0
+    }
+  ]
+}
