@@ -1,0 +1,301 @@
+namespace FamilyTree.Domain;
+
+/// <summary>
+/// Supported portable export formats. Every format must remain available
+/// without an exit fee or paid-tier gate.
+/// </summary>
+public enum ExportFormat { Gedcom7, EncryptedBackupBundle, JsonAccountArchive }
+
+/// <summary>
+/// Account sustainability or quota state. None of these states may block
+/// fee-free data portability or self-service account deletion.
+/// </summary>
+public enum AccountBillingStatus
+{
+    SelfHosted,
+    FreeTier,
+    SupporterActive,
+    SupporterCanceled,
+    PastDue,
+    QuotaExceeded
+}
+
+public enum ExportDenialReason
+{
+    None,
+    MissingIntentOrAuthorization,
+    CrossTenantDenied,
+    MembershipNotEligible,
+    TenantAlreadyDeleted
+}
+
+public sealed record PortableExportRequest(
+    Guid AuthenticatedPrincipalId,
+    Guid AuthenticatedTenantId,
+    Guid TargetTenantId,
+    ExportFormat Format,
+    bool ExplicitUserIntent,
+    bool AuthorizationVerified);
+
+/// <summary>
+/// Enforces that data portability is always fee-free and privacy-filtered.
+/// </summary>
+public sealed record PortableExportEntitlement(
+    bool Allowed,
+    ExportDenialReason DenialReason,
+    decimal FeeAmountUsd,
+    bool RequiresFieldPrivacyFilter,
+    bool AuditWithoutExportedContent)
+{
+    public static PortableExportEntitlement Allow() =>
+        new(true, ExportDenialReason.None, 0m, RequiresFieldPrivacyFilter: true,
+            AuditWithoutExportedContent: true);
+
+    public static PortableExportEntitlement Deny(ExportDenialReason reason) =>
+        new(false, reason, 0m, RequiresFieldPrivacyFilter: true,
+            AuditWithoutExportedContent: true);
+}
+
+/// <summary>
+/// Domain policy guaranteeing zero-fee portable export across all tiers and
+/// billing states while strictly enforcing tenant boundaries and current
+/// membership authorization.
+/// </summary>
+public static class PortableExportPolicy
+{
+    /// <summary>
+    /// Validates a proposed portability fee rule. FamilyTree forbids charging
+    /// exit fees or paywalling data portability.
+    /// </summary>
+    public static decimal ValidatePortabilityFee(decimal proposedFeeUsd, bool requiresPaidTier)
+    {
+        if (proposedFeeUsd != 0m || requiresPaidTier)
+            throw new InvalidOperationException(
+                "Data portability must never incur a fee or require a paid tier.");
+        return 0m;
+    }
+
+    public static PortableExportEntitlement Evaluate(
+        TenantRecord tenant,
+        TenantMembershipBinding membership,
+        AccountBillingStatus billingStatus,
+        PortableExportRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(tenant);
+        ArgumentNullException.ThrowIfNull(membership);
+        ArgumentNullException.ThrowIfNull(request);
+
+        if (!Enum.IsDefined(billingStatus) || !Enum.IsDefined(request.Format))
+            throw new ArgumentOutOfRangeException(nameof(request));
+
+        if (!request.ExplicitUserIntent || !request.AuthorizationVerified ||
+            request.AuthenticatedPrincipalId == Guid.Empty ||
+            request.AuthenticatedTenantId == Guid.Empty ||
+            request.TargetTenantId == Guid.Empty)
+            return PortableExportEntitlement.Deny(ExportDenialReason.MissingIntentOrAuthorization);
+
+        if (request.TargetTenantId != request.AuthenticatedTenantId ||
+            tenant.TenantId != request.AuthenticatedTenantId ||
+            membership.TenantId != request.AuthenticatedTenantId)
+            return PortableExportEntitlement.Deny(ExportDenialReason.CrossTenantDenied);
+
+        if (tenant.Status == TenantStatus.Deleted)
+            return PortableExportEntitlement.Deny(ExportDenialReason.TenantAlreadyDeleted);
+
+        if (membership.PrincipalId != request.AuthenticatedPrincipalId ||
+            (membership.State != MembershipState.Active &&
+             membership.State != MembershipState.Paused))
+            return PortableExportEntitlement.Deny(ExportDenialReason.MembershipNotEligible);
+
+        // Portability remains free and allowed regardless of billingStatus
+        // (including FreeTier, PastDue, SupporterCanceled, QuotaExceeded) or
+        // Suspended/DeletionPending tenant states.
+        return PortableExportEntitlement.Allow();
+    }
+}
+
+public enum DeletionRequestStage
+{
+    Requested,
+    SessionsAndGrantsRevoked,
+    PersonalDataErased,
+    CompletedTombstoned
+}
+
+/// <summary>
+/// Minimal non-PII tombstone retained until encrypted backups age out so
+/// restoring an older backup never resurrects deleted login access.
+/// </summary>
+public sealed record AccountTombstone(
+    Guid TombstoneId,
+    Guid TenantId,
+    string SaltedPrincipalHash,
+    DateTimeOffset DeletedAtUtc,
+    DateTimeOffset BackupExpiryUtc);
+
+/// <summary>
+/// Immutable state machine for self-service account deletion and verifiable
+/// cleanup propagation. Every transition is monotonic and fails closed on
+/// partial revocation or erasure.
+/// </summary>
+public sealed class AccountDeletionWorkflow
+{
+    public const int MaxBackupRetentionDays = 90;
+
+    public Guid RequestId { get; }
+    public Guid PrincipalId { get; }
+    public Guid TenantId { get; }
+    public DeletionRequestStage Stage { get; }
+    public DateTimeOffset RequestedAtUtc { get; }
+    public DateTimeOffset BackupExpiryUtc { get; }
+    public AccountTombstone? Tombstone { get; }
+
+    private AccountDeletionWorkflow(
+        Guid requestId,
+        Guid principalId,
+        Guid tenantId,
+        DeletionRequestStage stage,
+        DateTimeOffset requestedAtUtc,
+        DateTimeOffset backupExpiryUtc,
+        AccountTombstone? tombstone)
+    {
+        RequestId = requestId;
+        PrincipalId = principalId;
+        TenantId = tenantId;
+        Stage = stage;
+        RequestedAtUtc = requestedAtUtc;
+        BackupExpiryUtc = backupExpiryUtc;
+        Tombstone = tombstone;
+    }
+
+    public static AccountDeletionWorkflow InitiateSelfService(
+        Guid authenticatedPrincipalId,
+        Guid targetPrincipalId,
+        Guid tenantId,
+        bool explicitUserConfirmation,
+        DateTimeOffset requestedAtUtc,
+        int backupRetentionDays = 30)
+    {
+        if (authenticatedPrincipalId == Guid.Empty || targetPrincipalId == Guid.Empty ||
+            tenantId == Guid.Empty)
+            throw new ArgumentException("Principal and tenant identifiers must be non-empty.");
+        if (authenticatedPrincipalId != targetPrincipalId)
+            throw new UnauthorizedAccessException(
+                "Self-service deletion is restricted to the authenticated principal.");
+        if (!explicitUserConfirmation)
+            throw new InvalidOperationException(
+                "Explicit user confirmation is required before deleting an account.");
+        if (backupRetentionDays is < 1 or > MaxBackupRetentionDays)
+            throw new ArgumentOutOfRangeException(nameof(backupRetentionDays));
+
+        var utcNow = requestedAtUtc.ToUniversalTime();
+        return new AccountDeletionWorkflow(
+            Guid.NewGuid(),
+            authenticatedPrincipalId,
+            tenantId,
+            DeletionRequestStage.Requested,
+            utcNow,
+            utcNow.AddDays(backupRetentionDays),
+            tombstone: null);
+    }
+
+    public AccountDeletionWorkflow RecordAccessRevocation(
+        bool sessionsRevoked,
+        bool grantsRevoked,
+        bool pendingInvitationsRevoked)
+    {
+        if (Stage is not (DeletionRequestStage.Requested or
+            DeletionRequestStage.SessionsAndGrantsRevoked))
+            throw new InvalidOperationException("Access revocation cannot run in this stage.");
+        if (!sessionsRevoked || !grantsRevoked || !pendingInvitationsRevoked)
+            throw new InvalidOperationException(
+                "Sessions, grants, and pending invitations must all be revoked before advancing.");
+
+        return new AccountDeletionWorkflow(
+            RequestId, PrincipalId, TenantId,
+            DeletionRequestStage.SessionsAndGrantsRevoked,
+            RequestedAtUtc, BackupExpiryUtc, tombstone: null);
+    }
+
+    public AccountDeletionWorkflow RecordPersonalDataErasure(
+        bool credentialsErased,
+        bool profileAndPreferencesErased,
+        bool authoredDraftsAndExportArtifactsPurged,
+        bool sharedGenealogyPolicyApplied)
+    {
+        if (Stage is not (DeletionRequestStage.SessionsAndGrantsRevoked or
+            DeletionRequestStage.PersonalDataErased))
+            throw new InvalidOperationException(
+                "Access must be revoked before recording personal data erasure.");
+        if (!credentialsErased || !profileAndPreferencesErased ||
+            !authoredDraftsAndExportArtifactsPurged || !sharedGenealogyPolicyApplied)
+            throw new InvalidOperationException(
+                "All personal data cleanup steps must complete before advancing.");
+
+        return new AccountDeletionWorkflow(
+            RequestId, PrincipalId, TenantId,
+            DeletionRequestStage.PersonalDataErased,
+            RequestedAtUtc, BackupExpiryUtc, tombstone: null);
+    }
+
+    public AccountDeletionWorkflow FinalizeTombstone(
+        string saltedPrincipalHash,
+        DateTimeOffset completedAtUtc)
+    {
+        if (Stage != DeletionRequestStage.PersonalDataErased)
+            throw new InvalidOperationException(
+                "Personal data erasure must complete before writing a tombstone.");
+        var trimmedHash = saltedPrincipalHash?.Trim();
+        if (string.IsNullOrEmpty(trimmedHash) ||
+            trimmedHash.Length < 32 ||
+            trimmedHash.Contains('@', StringComparison.Ordinal) ||
+            trimmedHash.Contains(PrincipalId.ToString("D"), StringComparison.OrdinalIgnoreCase) ||
+            trimmedHash.Contains(PrincipalId.ToString("N"), StringComparison.OrdinalIgnoreCase) ||
+            trimmedHash.Any(c => char.IsWhiteSpace(c) || char.IsControl(c)))
+            throw new ArgumentException(
+                "Tombstone hash must be an opaque non-PII salted digest.",
+                nameof(saltedPrincipalHash));
+
+        var utcCompleted = completedAtUtc.ToUniversalTime();
+        if (utcCompleted < RequestedAtUtc)
+            throw new ArgumentOutOfRangeException(nameof(completedAtUtc));
+
+        var tombstone = new AccountTombstone(
+            Guid.NewGuid(),
+            TenantId,
+            trimmedHash,
+            utcCompleted,
+            BackupExpiryUtc);
+
+        return new AccountDeletionWorkflow(
+            RequestId, PrincipalId, TenantId,
+            DeletionRequestStage.CompletedTombstoned,
+            RequestedAtUtc, BackupExpiryUtc, tombstone);
+    }
+
+    /// <summary>
+    /// Backup restoration must consult active tombstones so restoring an older
+    /// snapshot never reactivates deleted login sessions or grants.
+    /// </summary>
+    public static bool CanRestoreAccessFromBackup(
+        IEnumerable<AccountTombstone> activeTombstones,
+        Guid tenantId,
+        string candidateSaltedPrincipalHash)
+    {
+        ArgumentNullException.ThrowIfNull(activeTombstones);
+        if (tenantId == Guid.Empty || string.IsNullOrWhiteSpace(candidateSaltedPrincipalHash))
+            return false;
+
+        var normalized = candidateSaltedPrincipalHash.Trim();
+        return !activeTombstones.Any(t =>
+            t is not null &&
+            t.TenantId == tenantId &&
+            string.Equals(t.SaltedPrincipalHash, normalized, StringComparison.Ordinal));
+    }
+
+    public static bool IsBackupRetentionExpired(AccountTombstone tombstone, DateTimeOffset nowUtc)
+    {
+        ArgumentNullException.ThrowIfNull(tombstone);
+        return nowUtc.ToUniversalTime() >= tombstone.BackupExpiryUtc;
+    }
+}
