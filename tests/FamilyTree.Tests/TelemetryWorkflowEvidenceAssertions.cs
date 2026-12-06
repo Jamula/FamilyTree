@@ -533,7 +533,15 @@ internal static class TelemetryWorkflowEvidenceAssertions
             Check(linkTainted is not null, "link-tainted span started");
         }
 
-        Check(observed.Count == 5, "all five spans reached post-scrubber processor");
+        // Adversarial duplicate-key span: valid allowlisted tag followed by poisoned duplicate with the same key
+        using (var duplicateKeyTainted = FamilyTelemetry.StartWorkflow(FamilyWorkload.GraphTraversal))
+        {
+            Check(duplicateKeyTainted is not null, "duplicate-key span started");
+            duplicateKeyTainted.AddTag("familytree.outcome", "allowed");
+            duplicateKeyTainted.AddTag("familytree.outcome", "HiddenRelativeMarker");
+        }
+
+        Check(observed.Count == 6, "all six spans reached post-scrubber processor");
         var scrubbed = observed[0];
         Check(scrubbed.Recorded, "scrubbed span without events/baggage/links stays recorded");
         Check(scrubbed.TraceStateString is null, "scrubber cleared tracestate");
@@ -560,6 +568,13 @@ internal static class TelemetryWorkflowEvidenceAssertions
         Check(!observed[3].Recorded && observed[3].DisplayName == "familytree.scrubbed",
             "scrubber sanitized and dropped span with non-allowlisted display name");
         Check(!observed[4].Recorded, "scrubber dropped span containing unsanitized ActivityLink");
+        var duplicateScrubbedTags = observed[5].TagObjects.ToArray();
+        Check(duplicateScrubbedTags.All(tag => tag.Key != "familytree.outcome") &&
+              duplicateScrubbedTags.Any(tag => tag.Key == "familytree.workload" && tag.Value?.ToString() == "graph"),
+            "scrubber removed every entry for duplicate keys containing a poisoned value");
+        AssertNoSensitiveData(
+            string.Join("|", duplicateScrubbedTags.Select(tag => $"{tag.Key}={tag.Value}")),
+            [], "duplicate-key scrubbed span");
     }
 
     private static void VerifyRemoteGuardAndMisconfigurations()

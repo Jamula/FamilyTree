@@ -36,11 +36,15 @@ public sealed class FamilyTelemetryScrubberProcessor : BaseProcessor<Activity>
         if (!string.IsNullOrEmpty(data.StatusDescription))
             data.SetStatus(data.Status, null);
 
-        foreach (var tag in data.TagObjects
+        var rejectedKeys = data.TagObjects
             .Where(tag => !FamilyTelemetry.IsAllowedTag(tag.Key, tag.Value))
-            .ToArray())
+            .Select(tag => tag.Key)
+            .Distinct(StringComparer.Ordinal)
+            .ToArray();
+        foreach (var key in rejectedKeys)
         {
-            data.SetTag(tag.Key, null);
+            while (data.TagObjects.Any(tag => string.Equals(tag.Key, key, StringComparison.Ordinal)))
+                data.SetTag(key, null);
         }
     }
 }
