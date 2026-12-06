@@ -262,6 +262,50 @@ internal static class GedcomCompleteAssertions
             GedcomInteroperability.PreviewText(cycleA).Document!,
             GedcomInteroperability.PreviewText(cycleB).Document!),
             "directed 3-cycle of identical-name people compares equal after pointer swap");
+
+        // Regression: 16 identical disconnected people normalize instantly; HUSB+WIFE dual ADOP events merge to Both;
+        // unsupported level-2 event sub-tag (CAUS) emits ReviewWarning!
+        var sixteenIdentical = "0 HEAD\n1 GEDC\n2 VERS 7.0\n" +
+            string.Concat(Enumerable.Range(1, 16).Select(i => $"0 @I{i}@ INDI\n1 NAME Same /Cedar/\n")) + "0 TRLR\n";
+        var sixteenDoc = GedcomInteroperability.PreviewText(sixteenIdentical).Document!;
+        Check(GedcomGraphNormalizer.AreEquivalent(sixteenDoc, sixteenDoc),
+            "16 identical disconnected people normalize within strict work budget");
+
+        var dualAdopSameFam = """
+            0 HEAD
+            1 GEDC
+            2 VERS 7.0
+            0 @I1@ INDI
+            1 NAME Rowan /Cedar/
+            1 DEAT
+            2 CAUS Synthetic accident
+            1 FAMS @F1@
+            0 @I2@ INDI
+            1 NAME Willow /Linden/
+            1 FAMS @F1@
+            0 @I3@ INDI
+            1 NAME Sage /Cedar/
+            1 ADOP
+            2 DATE 1991
+            2 FAMC @F1@
+            3 ADOP HUSB
+            1 ADOP
+            2 DATE 1992
+            2 FAMC @F1@
+            3 ADOP WIFE
+            1 FAMC @F1@
+            2 PEDI ADOPTED
+            0 @F1@ FAM
+            1 HUSB @I1@
+            1 WIFE @I2@
+            1 CHIL @I3@
+            0 TRLR
+            """.Replace("\r\n", "\n", StringComparison.Ordinal);
+        var dualAdopRes = GedcomInteroperability.PreviewText(dualAdopSameFam);
+        Check(dualAdopRes.Valid &&
+            dualAdopRes.Warnings.Contains(GedcomInteroperability.ReviewWarning) &&
+            dualAdopRes.Document!.Families[0].Children[0].AdoptedBy == GedcomAdoptedBy.Both,
+            "HUSB+WIFE ADOP events on same FAM merge to Both and unsupported level-2 CAUS emits ReviewWarning");
     }
 
     private static void RunLegacy551AndNormalizationTests()
@@ -459,24 +503,28 @@ internal static class GedcomCompleteAssertions
             new GedcomExportPerson(pParent2, Sex: "F", IsMinor: false,
                 Events:
                 [
-                    new("BIRT", "1947-SECRET-BIRTH", "Northbridge", null, null),
+                    new("BIRT", "1947-SECRET-BIRTH", "Northbridge", null,
+                        [new(srcVisible.SourceId, "p. 9", "Born 1947-SECRET-BIRTH")]),
                     new("RESI", "1995", "Westvale", null, null)
                 ]),
             new GedcomExportPerson(pChild, Sex: "X", IsMinor: false,
                 Events: [new("BIRT", "1976", null, null, null)]),
             new GedcomExportPerson(pMinor, Sex: "F", IsMinor: true,
                 Events: [new("BIRT", "2018-MINOR-SECRET", "Secret School", null, null)]),
-            new GedcomExportPerson(pFriend, Sex: "U", IsMinor: false),
+            new GedcomExportPerson(pFriend, Sex: "U", IsMinor: false,
+                Events: [new("BIRT", null, null, null, null, null, OccurrenceConfirmed: true)]),
             new GedcomExportPerson(pHidden, Sex: "M", IsMinor: false,
                 Events: [new("BIRT", "1955-HIDDEN", null, null, [new(srcHiddenOnly.SourceId)])])
         };
 
+        var srcAdoptionDecree = new GedcomExportSource(Guid.NewGuid(), "Fictional Adoption Decree Book");
         var rels = new[]
         {
             new GedcomExportRelationship(relSpouse, GedcomPedigree.Birth, provSpouse,
                 FamilyEvents: [new("MARR", "10 JUN 1972", "Northbridge", null, [new(srcVisible.SourceId)])],
                 Citations: [new(srcVisible.SourceId)]),
-            new GedcomExportRelationship(relParent1, GedcomPedigree.Adopted, provParent),
+            new GedcomExportRelationship(relParent1, GedcomPedigree.Adopted, provParent,
+                Citations: [new(srcAdoptionDecree.SourceId)]),
             new GedcomExportRelationship(relParent2, GedcomPedigree.Adopted),
             new GedcomExportRelationship(relSingleParent, GedcomPedigree.Foster, provMinorParent),
             new GedcomExportRelationship(relMinorFriend),
@@ -510,7 +558,7 @@ internal static class GedcomCompleteAssertions
         ]);
 
         var request = new GedcomAuthorizedExportRequest(
-            viewer, family, branch, people, rels, [srcVisible, srcHiddenOnly], branchGrants, fieldPolicy);
+            viewer, family, branch, people, rels, [srcVisible, srcAdoptionDecree, srcHiddenOnly], branchGrants, fieldPolicy);
         var result = GedcomAuthorizedExporter.ExportAuthorizedAsync(request).GetAwaiter().GetResult();
 
         // Zero private leaks in GEDCOM, sidecar JSON, or warnings!
@@ -541,9 +589,11 @@ internal static class GedcomCompleteAssertions
         Check(reimported.Valid && reimported.Document is not null, "authorized export re-imports cleanly");
         var reDoc = reimported.Document!;
         Check(reDoc.People.Count == 5 &&
-            reDoc.Sources.Count == 1 &&
-            reDoc.Sources[0].Title == "Fictional Town Ledger",
-            "authorized export omits hidden person and hidden-only source");
+            reDoc.Sources.Count == 2 &&
+            reDoc.Sources.Any(s => s.Title == "Fictional Town Ledger") &&
+            reDoc.Sources.Any(s => s.Title == "Fictional Adoption Decree Book") &&
+            reDoc.People.Single(p => p.DisplayName == "Cypress Maple").Events.Single().OccurrenceConfirmed,
+            "authorized export omits hidden person/source, retains parent-edge decree citation, and retains BIRT Y");
 
         var reRowan = reDoc.People.Single(p => p.DisplayName == "Rowan Cedar");
         Check(reRowan.Events.Any(e => e.Kind == "BIRT" && e.DateText == "ABT 1945") &&

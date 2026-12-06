@@ -688,25 +688,22 @@ public sealed class SqliteReviewedGedcomImportProvider : IReviewedGedcomImportRe
         if (!hasGrants)
             throw new UnauthorizedAccessException("Proposal unavailable.");
 
-        foreach (var merge in merges)
-        {
-            var visible = Scalar<long>(con, tx, """
-                SELECT COUNT(*)
-                FROM person_visibility AS v
-                JOIN person_display_name_visibility AS d
-                  ON d.family_id=v.family_id AND d.branch_id=v.branch_id
-                 AND d.principal_id=v.principal_id AND d.person_id=v.person_id
-                JOIN people AS p
-                  ON p.family_id=v.family_id AND p.id=v.person_id
-                WHERE v.family_id=$f AND v.branch_id=$b AND v.principal_id=$actor AND p.id=$target;
-                """,
-                ("$f", familyId.ToString("D")),
-                ("$b", branchId.ToString("D")),
-                ("$actor", actorId.ToString("D")),
-                ("$target", merge.ExistingPersonId.ToString("D"))) == 1;
-            if (!visible)
-                throw new UnauthorizedAccessException("Proposal unavailable.");
-        }
+        var missingTarget = merges.Select(merge => Scalar<long>(con, tx, """
+            SELECT COUNT(*)
+            FROM person_visibility AS v
+            JOIN person_display_name_visibility AS d
+              ON d.family_id=v.family_id AND d.branch_id=v.branch_id
+             AND d.principal_id=v.principal_id AND d.person_id=v.person_id
+            JOIN people AS p
+              ON p.family_id=v.family_id AND p.id=v.person_id
+            WHERE v.family_id=$f AND v.branch_id=$b AND v.principal_id=$actor AND p.id=$target;
+            """,
+            ("$f", familyId.ToString("D")),
+            ("$b", branchId.ToString("D")),
+            ("$actor", actorId.ToString("D")),
+            ("$target", merge.ExistingPersonId.ToString("D")))).Any(count => count != 1);
+        if (missingTarget)
+            throw new UnauthorizedAccessException("Proposal unavailable.");
     }
 
     private string VerifyAndDecryptProposal(ProposalRow row)

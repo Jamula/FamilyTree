@@ -238,7 +238,7 @@ public static class GedcomAuthorizedExporter
         }
 
         GedcomEvent ValidateAndMapEvent(GedcomExportEvent evt, HashSet<string> allowedKinds,
-            bool allowDate, bool allowDetails)
+            bool allowDate, bool allowDetails, bool allowCitations = true)
         {
             if (evt is null || !allowedKinds.Contains(evt.Kind))
                 throw new InvalidOperationException("Export contains unsupported event tag.");
@@ -251,7 +251,7 @@ public static class GedcomAuthorizedExporter
                 (desc is not null && !GedcomInteroperability.IsSafeText(desc)) ||
                 (evtType is not null && !GedcomInteroperability.IsSafeText(evtType, 200)))
                 throw new InvalidOperationException("Export contains unsafe event text.");
-            var cites = allowDetails ? MapCitations(evt.Citations) : [];
+            var cites = allowDetails && allowCitations ? MapCitations(evt.Citations) : [];
             return new(evt.Kind, date, place, desc, cites, evtType, allowDetails && evt.OccurrenceConfirmed);
         }
 
@@ -275,7 +275,7 @@ public static class GedcomAuthorizedExporter
             return created;
         }
 
-        void AttachChildWithPedigree(List<Guid> parentIds, bool isExplicitCouple, Guid childId, GedcomPedigree pedigree)
+        FamilyUnit AttachChildWithPedigree(List<Guid> parentIds, bool isExplicitCouple, Guid childId, GedcomPedigree pedigree)
         {
             var candidate = familyUnits.FirstOrDefault(u =>
                 u.IsExplicitCouple == isExplicitCouple &&
@@ -289,6 +289,7 @@ public static class GedcomAuthorizedExporter
             }
             if (!candidate.Children.Any(c => c.PersonId == childId && c.Pedigree == pedigree))
                 candidate.Children.Add((childId, pedigree));
+            return candidate;
         }
 
         foreach (var rel in visibleRels.Where(r => r.Link.Kind is RelationKind.Spouse or RelationKind.Partner))
@@ -374,17 +375,28 @@ public static class GedcomAuthorizedExporter
                     familyUnits.Any(u => u.IsExplicitCouple && u.ParentIds.Count == 2 &&
                         u.ParentIds.Contains(first.Link.FromPersonId) &&
                         u.ParentIds.Contains(other.Link.FromPersonId)));
+                void AttachParentCitations(FamilyUnit targetUnit, GedcomExportRelationship parentEdge)
+                {
+                    if (parentEdge.Citations is { Count: > 0 } &&
+                        CanReadLifeEvents(personById[parentEdge.Link.FromPersonId]) &&
+                        CanReadLifeEvents(personById[parentEdge.Link.ToPersonId]))
+                        targetUnit.Citations.AddRange(MapCitations(parentEdge.Citations));
+                }
+
                 if (paired is not null)
                 {
                     remaining.Remove(paired);
                     var a = first.Link.FromPersonId.CompareTo(paired.Link.FromPersonId) <= 0
                         ? first.Link.FromPersonId : paired.Link.FromPersonId;
                     var b = a == first.Link.FromPersonId ? paired.Link.FromPersonId : first.Link.FromPersonId;
-                    AttachChildWithPedigree([a, b], isExplicitCouple: true, childId, first.Pedigree);
+                    var unit = AttachChildWithPedigree([a, b], isExplicitCouple: true, childId, first.Pedigree);
+                    AttachParentCitations(unit, first);
+                    AttachParentCitations(unit, paired);
                 }
                 else
                 {
-                    AttachChildWithPedigree([first.Link.FromPersonId], isExplicitCouple: false, childId, first.Pedigree);
+                    var unit = AttachChildWithPedigree([first.Link.FromPersonId], isExplicitCouple: false, childId, first.Pedigree);
+                    AttachParentCitations(unit, first);
                 }
             }
         }
@@ -469,10 +481,10 @@ public static class GedcomAuthorizedExporter
                     if (evt.Kind == "BIRT")
                     {
                         var mapped = ValidateAndMapEvent(evt, GedcomInteroperability.IndividualEventTags,
-                            allowDate: allowBirth, allowDetails: allowEvents);
+                            allowDate: allowBirth, allowDetails: allowEvents, allowCitations: allowBirth);
                         if (mapped.DateText is not null || mapped.Place is not null ||
                             mapped.Description is not null || mapped.EventType is not null ||
-                            mapped.Citations.Count > 0)
+                            mapped.OccurrenceConfirmed || mapped.Citations.Count > 0)
                             exportedEvents.Add(mapped);
                     }
                     else if (allowEvents)

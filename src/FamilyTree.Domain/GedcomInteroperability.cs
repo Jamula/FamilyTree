@@ -621,20 +621,17 @@ public static class GedcomInteroperability
                     throw new FormatException("Malformed adoption FAMC pointer.");
                 currentAdoptionFamc = value;
                 currentEvent.AdoptionFamilyPointer = value;
-                person.AdoptedFamilies.TryAdd(value, GedcomAdoptedBy.Both);
                 return;
             }
             if (level == 3 && tag == "ADOP" && currentEvent.Kind == "ADOP" && currentAdoptionFamc is not null)
             {
-                var selector = value.Trim().ToUpperInvariant() switch
+                currentEvent.AdoptedBy = value.Trim().ToUpperInvariant() switch
                 {
                     "BOTH" => GedcomAdoptedBy.Both,
                     "HUSB" => GedcomAdoptedBy.Husband,
                     "WIFE" => GedcomAdoptedBy.Wife,
                     _ => throw new FormatException("Unsupported ADOP selector.")
                 };
-                currentEvent.AdoptedBy = selector;
-                person.AdoptedFamilies[currentAdoptionFamc] = selector;
                 return;
             }
             if (level == 2)
@@ -755,6 +752,10 @@ public static class GedcomInteroperability
             {
                 warnings.Add(MediaOmittedWarning);
             }
+            else
+            {
+                warnings.Add(ReviewWarning);
+            }
             return;
         }
 
@@ -862,7 +863,16 @@ public static class GedcomInteroperability
                     !famcSet.TryAdd((link.FamilyPointer, link.Pedigree), GedcomAdoptedBy.Both))
                     throw new FormatException("Inconsistent or duplicate FAMC family link.");
             }
-            foreach (var (adoptedFam, adoptedBy) in person.AdoptedFamilies)
+            var mergedAdoptions = new Dictionary<string, GedcomAdoptedBy>(StringComparer.Ordinal);
+            foreach (var adopEvt in person.Events.Where(e => e.Kind == "ADOP" && e.AdoptionFamilyPointer is not null))
+            {
+                var famPtr = adopEvt.AdoptionFamilyPointer!;
+                if (!mergedAdoptions.TryGetValue(famPtr, out var existing))
+                    mergedAdoptions[famPtr] = adopEvt.AdoptedBy;
+                else if (existing != adopEvt.AdoptedBy)
+                    mergedAdoptions[famPtr] = GedcomAdoptedBy.Both;
+            }
+            foreach (var (adoptedFam, adoptedBy) in mergedAdoptions)
             {
                 if (!familyMap.TryGetValue(adoptedFam, out var fam) || !fam.Children.Contains(person.Id))
                     throw new FormatException("Inconsistent adoption FAMC pointer.");
@@ -1010,7 +1020,6 @@ public static class GedcomInteroperability
         public string? Sex;
         public List<GedcomEvent> Events { get; } = [];
         public List<GedcomFamilyChildLink> FamcLinks { get; } = [];
-        public Dictionary<string, GedcomAdoptedBy> AdoptedFamilies { get; } = new(StringComparer.Ordinal);
         public List<string> FamsLinks { get; } = [];
         public List<GedcomAssociation> Associations { get; } = [];
         public List<GedcomSourceCitation> Citations { get; } = [];
@@ -1188,16 +1197,22 @@ public static class GedcomGraphNormalizer
             return new NormalizedGraph(normalizedPeople, normalizedFamilies, normalizedSources);
         }
 
-        // Canonical pointer-independent individualization-refinement for tied automorphic/symmetric nodes.
+        var connectedPointers = document.Families
+            .SelectMany(f => f.Parents.Select(p => p.PersonPointer).Concat(f.Children.Select(c => c.PersonPointer)))
+            .Concat(document.People.SelectMany(p => p.Associations.SelectMany(a => new[] { p.Pointer, a.TargetPersonPointer })))
+            .ToHashSet(StringComparer.Ordinal);
+        var remainingBudget = 64;
+
+        // Canonical pointer-independent individualization-refinement with strict work budget.
         NormalizedGraph Canonicalize(Dictionary<string, string> labels, int depth)
         {
-            var groups = document.People
+            var firstTie = document.People
+                .Where(p => connectedPointers.Contains(p.Pointer))
                 .GroupBy(p => labels[p.Pointer], StringComparer.Ordinal)
                 .OrderBy(g => g.Key, StringComparer.Ordinal)
-                .ToArray();
+                .FirstOrDefault(g => g.Count() > 1);
 
-            var firstTie = groups.FirstOrDefault(g => g.Count() > 1);
-            if (firstTie is null || depth >= 8)
+            if (firstTie is null || depth >= 8 || remainingBudget <= 0)
             {
                 var keys = new Dictionary<string, string>(document.People.Count, StringComparer.Ordinal);
                 var counts = new Dictionary<string, int>(StringComparer.Ordinal);
@@ -1216,6 +1231,7 @@ public static class GedcomGraphNormalizer
             string? bestSerialized = null;
             foreach (var choice in firstTie.Take(8))
             {
+                if (remainingBudget-- <= 0) break;
                 var branched = new Dictionary<string, string>(labels, StringComparer.Ordinal);
                 branched[choice.Pointer] = Digest(Encode(branched[choice.Pointer], "PIN", depth));
                 var candidate = Canonicalize(RefineLabels(branched), depth + 1);
