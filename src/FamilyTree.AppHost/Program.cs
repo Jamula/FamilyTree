@@ -8,7 +8,9 @@ var api = builder.AddDotnetProject("api", "../FamilyTree.Api/FamilyTree.Api.cspr
     .WithHttpEndpoint(port: 5181, name: "http")
     .WithHttpsEndpoint(port: 5183, name: "https")
     .WithHttpHealthCheck("/health")
-    .WithEnvironment("FAMILYTREE_OTLP_ENABLED", "true");
+    .WithEnvironment("FAMILYTREE_OTLP_ENABLED", "true")
+    .WithEnvironment("FAMILYTREE_OTLP_SCRUBBER_ENABLED", "true")
+    .WithEnvironment("FAMILYTREE_REMOTE_OTLP_APPROVED", "false");
 
 foreach (var setting in new[]
 {
@@ -37,6 +39,8 @@ builder.AddDotnetProject("web", "../FamilyTree.Web/FamilyTree.Web.csproj")
     .WithExternalHttpEndpoints()
     .WithHttpHealthCheck("/health")
     .WithEnvironment("FAMILYTREE_OTLP_ENABLED", "true")
+    .WithEnvironment("FAMILYTREE_OTLP_SCRUBBER_ENABLED", "true")
+    .WithEnvironment("FAMILYTREE_REMOTE_OTLP_APPROVED", "false")
     .WithReference(api)
     .WaitFor(api);
 

@@ -16,6 +16,7 @@ public static class InstrumentedTreeProjection
         IFamilyAuthorization authorization, CancellationToken cancellationToken = default)
     {
         var timer = Stopwatch.StartNew();
+        using var activity = FamilyTelemetry.StartWorkflow(FamilyWorkload.GraphTraversal);
         var outcome = FamilyOutcome.Failed;
         try
         {
@@ -27,6 +28,7 @@ public static class InstrumentedTreeProjection
         }
         finally
         {
+            FamilyTelemetry.CompleteWorkflowSpan(activity, outcome);
             FamilyTelemetry.RecordWorkflow(FamilyWorkload.GraphTraversal, outcome,
                 timer.Elapsed);
         }

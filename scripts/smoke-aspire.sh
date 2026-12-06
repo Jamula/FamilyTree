@@ -54,4 +54,13 @@ grep -q '"status":"ok"' "$TMP/api.json" || { echo "FAIL: AppHost API health endp
 grep -q '"service":"FamilyTree.Api"' "$TMP/api.json" || { echo "FAIL: unexpected API health response"; exit 1; }
 grep -q '"status":"ok"' "$TMP/web.json" || { echo "FAIL: AppHost Web health endpoint"; exit 1; }
 grep -q '"service":"FamilyTree.Web"' "$TMP/web.json" || { echo "FAIL: unexpected Web health response"; exit 1; }
-echo "PASS: Aspire AppHost started API and Web; both HTTP health endpoints responded"
+
+# Exercise synthetic capabilities and verify fail-closed genealogy routes.
+curl --fail --silent --max-time 2 "http://127.0.0.1:5181/api/v1/capabilities" -o "$TMP/capabilities.json" ||
+  { echo "FAIL: AppHost API capabilities endpoint"; exit 1; }
+grep -q '"publicFamilyRecords":false' "$TMP/capabilities.json" ||
+  { echo "FAIL: unexpected capabilities privacy posture"; exit 1; }
+people_status="$(curl --silent --max-time 2 -o /dev/null -w '%{http_code}' "http://127.0.0.1:5181/api/v1/people")"
+[[ "$people_status" == "501" ]] || { echo "FAIL: expected fail-closed 501 for /api/v1/people, got $people_status"; exit 1; }
+
+echo "PASS: Aspire AppHost process smoke started API and Web, verified health/capabilities/fail-closed routes (CI smoke only; does not inspect interactive Aspire Dashboard)"

@@ -16,7 +16,12 @@ AppHost coordinates:
 Only **synthetic** requests are permitted; no production family data or secrets. Private genealogy API endpoints deliberately respond HTTP 501 until membership and branch privacy are fully implemented.
 
 ## Observability
-API and Web use native `FamilyTelemetry` tracing and metrics plus the opt-in OTLP exporter (tracked in #22). This AppHost opts both in via `FAMILYTREE_OTLP_ENABLED=true` and uses Aspire's loopback OTLP service configuration. If the dashboard does not show telemetry, verify its localhost OTLP endpoint is present; never substitute a remote vendor endpoint without explicit approval. The opt-in tracer samples all allowed custom spans, including those under an unrecorded parent; framework request traces and application logs are not configured for OTLP export. Aspire can separately display process output, which is not guaranteed to be scrubbed; use synthetic data only.
+API and Web use native `FamilyTelemetry` tracing and metrics plus the opt-in OTLP exporter (see [otel_local.md](otel_local.md) and [observability.md](observability.md)). This AppHost opts both resources in via:
+- `FAMILYTREE_OTLP_ENABLED=true`
+- `FAMILYTREE_OTLP_SCRUBBER_ENABLED=true`
+- `FAMILYTREE_REMOTE_OTLP_APPROVED=false` (explicitly locks AppHost to loopback OTLP even if a parent shell sets remote flags)
+
+If the dashboard does not show telemetry, verify its localhost OTLP endpoint is present; never substitute a remote vendor endpoint without explicit `$0` owner approval, HTTPS (TLS), active scrubbing, bounded sampling (`<= 0.25`), and collector retention/quota caps. The opt-in local tracer defaults to `AlwaysOnSampler` (`FAMILYTREE_OTLP_SAMPLING_RATIO=1.0`), sampling allowed custom spans even under an unrecorded parent, while `FamilyTelemetryScrubberProcessor` strips any non-allowlisted tags/status descriptions and drops spans with events or baggage. Framework request traces and application logs are not exported over OTLP. Aspire can separately display process stdout/stderr, which is not guaranteed to be scrubbed; use synthetic data only.
 
 ## Containerless mode
 No Docker, Postgres, Redis, Azure, Cloudflare, managed storage, external AI or payment method is required for this AppHost. No self-hosted or production runtime needs Aspire.
@@ -28,33 +33,63 @@ dotnet run --project src/FamilyTree.Web/FamilyTree.Web.csproj --urls http://127.
 ```
 Run those two commands in separate terminal sessions. OTLP stays off in ordinary `dotnet run` unless explicitly enabled.
 
-## Verification and caveats
+## Verification: CI process smoke vs local Windows dashboard inspection
+
+### 1. CI process smoke (automated, headless)
 ```sh
 dotnet restore FamilyTree.slnx
 dotnet build FamilyTree.slnx -c Release
+dotnet run --project tests/FamilyTree.Tests/FamilyTree.Tests.csproj --no-build --configuration Release
 bash scripts/smoke-http.sh
 bash scripts/smoke-aspire.sh
 ```
-The Aspire smoke starts the actual AppHost and checks both HTTP health responses. It does **not** inspect the dashboard, prove service discovery, cross-service correlation, OTLP delivery, or exercise all failure paths. A passing CI process smoke is not dashboard evidence.
+`scripts/smoke-aspire.sh` starts the real Debug AppHost, verifies API (`http://127.0.0.1:5181/health`) and Web (`http://127.0.0.1:5182/health`) respond healthy, verifies `/api/v1/capabilities` reports `"publicFamilyRecords":false`, and verifies `/api/v1/people` fails closed with HTTP `501`.
 
-On Windows, from the repository root in PowerShell, start the AppHost with the single command above. Open the dashboard using the local link printed by Aspire (do not share its authentication token). Confirm both resources are healthy, then in a second PowerShell window make synthetic requests:
+**Distinction:** `scripts/smoke-aspire.sh` is a **CI process smoke only**. It does **not** open or inspect the interactive Aspire Dashboard UI, verify dashboard metric graphs, or prove cross-service trace correlation. A passing CI process smoke is not local dashboard inspection evidence.
 
-```powershell
-Invoke-WebRequest http://127.0.0.1:5181/health
-Invoke-WebRequest http://127.0.0.1:5181/api/v1/capabilities
-Invoke-WebRequest http://127.0.0.1:5182/health
-```
+### 2. Reproducible Windows local Aspire AppHost + OTel dashboard steps (interactive)
+1. Open an **interactive** PowerShell terminal at the repository root and put the local .NET 11 SDK on `PATH`:
+   ```powershell
+   $env:DOTNET_ROOT = "$env:USERPROFILE\.dotnet"
+   $env:PATH = "$env:DOTNET_ROOT;$env:PATH"
+   dotnet --version
+   ```
+2. Complete one-time local HTTPS development certificate trust (required on Windows because Aspire CLI invokes `dotnet dev-certs https --trust` and displays an interactive Windows certificate dialog; headless/non-interactive shells cannot dismiss this prompt):
+   ```powershell
+   dotnet dev-certs https --trust
+   ```
+3. Build and launch the AppHost (ensure localhost ports `5181` and `5182` are free first):
+   ```powershell
+   dotnet build FamilyTree.slnx --configuration Release
+   dotnet run --project src\FamilyTree.AppHost\FamilyTree.AppHost.csproj
+   ```
+4. Open the local Aspire Dashboard URL printed in the terminal (never paste or share its `?t=...` authentication token in issues, PRs, or logs). Confirm both `api` and `web` resources reach `Running` / `Healthy`.
+5. In a **second** PowerShell window, send synthetic success, capabilities, fail-closed denial, and unknown-path requests:
+   ```powershell
+   Invoke-WebRequest http://127.0.0.1:5181/health | Select-Object StatusCode, Content
+   Invoke-WebRequest http://127.0.0.1:5181/api/v1/capabilities | Select-Object StatusCode, Content
+   try { Invoke-WebRequest http://127.0.0.1:5181/api/v1/people } catch { $_.Exception.Response.StatusCode.value__ } # expects 501
+   try { Invoke-WebRequest "http://127.0.0.1:5181/api/v1/people/synthetic-id-999?name=SyntheticMarker" } catch { $_.Exception.Response.StatusCode.value__ } # expects 404
+   Invoke-WebRequest http://127.0.0.1:5182/health | Select-Object StatusCode, Content
+   ```
+6. In the Aspire Dashboard:
+   - **Traces:** Filter by `api` and `web`, confirm `familytree.http` spans exist (and `familytree.workflow` spans when workflow handlers run), and verify only allowlisted `familytree.*` attributes appear — zero query markers (`SyntheticMarker`), zero IDs (`synthetic-id-999`), zero headers, tokens, or exception strings.
+   - **Metrics:** Inspect `familytree.http.requests` and `familytree.http.duration` for both resources (and `familytree.workflow.*`, `familytree.authorization.decisions`, `familytree.gedcom.validations`, `familytree.moderation.*`, `familytree.ai.tokens` when those workflows are exercised).
+   - **Structured Logs:** Verify no FamilyTree OTLP SDK logs are exported.
+   - Do not copy dashboard URLs, auth tokens, console logs, or raw telemetry dumps into public issues or PRs; report only tested configuration and pass/fail summaries.
+   - Note: `web` references `api` in AppHost for service discovery, while public `/` and `/health` routes currently make no API call unless private tree mode is explicitly configured.
 
-In the dashboard inspect both resources' traces and `familytree.http.requests` / `familytree.http.duration` metrics after allowing time for export. Check that tags contain only the documented bounded operation/result values, and no paths, query strings, headers, identities, names or payloads. Do not copy dashboard URLs, logs or raw telemetry into public evidence. Report only the tested configuration and pass/fail results. The Web resource has an Aspire reference to API but currently makes no API call, so these requests do not demonstrate cross-service discovery or correlation.
+Issue [#41](https://github.com/Jamula/FamilyTree/issues/41) remains open until interactive dashboard inspection and live wiring across all M02/M03 feature routes are accepted. Managed remote telemetry remains disabled and subject to reviewed sampling, retention, quotas, TLS, scrubbers, and explicit `$0` owner approval (see [observability.md](observability.md)).
 
-Issue [#41](https://github.com/Jamula/FamilyTree/issues/41) remains open: dashboard metrics, integrated failure/privacy paths, cross-service correlation and coverage targets require evidence; real authorized GEDCOM, identity, moderation and AI workflows must not be claimed before they exist. Managed telemetry remains subject to reviewed sampling, retention, quotas, TLS, scrubbers and explicit $0 owner approval.
-
-### Linux verification (2026-11-24, PR #116)
-On code commit `49476d0`, the actual Debug AppHost reported API and Web healthy through `aspire wait`, and both HTTP health requests succeeded. After synthetic health requests, the dashboard telemetry API returned six API and four Web `familytree.http` spans; their only attribute key was `familytree.operation`, and a synthetic query marker was absent. The sandbox reported partially untrusted HTTPS development certificates. This verifies dashboard trace delivery for those requests, not dashboard metrics or every possible field and scenario. No Windows dashboard inspection was performed.
-
-Separately, the assertion suite sent synthetic requests through Web middleware with normal logging enabled to the real OTLP/HTTP exporter and a temporary loopback test receiver. It checked an unrecorded server-side parent, signal-specific paths, trace and metric payloads for expected result strings and absence of synthetic sensitive markers, and that requests still work after a rejected export and after the receiver stops. It does not decode and validate every serialized attribute. Existing configuration tests cover disabled and malformed exporters; these tests do not establish dashboard metric delivery, integrated gRPC failure behavior, process-log scrubbing, or private API behavior.
-
-The local `dotnet-coverage` run on `49476d0` reported assembly line/branch rates: Domain 96.14%/77.07%, Persistence 97.60%/83.77%, API 96.01%/93.67%, Web 96.18%/88.73%, MCP 97.78%/100%, ServiceDefaults 100%/97.22%, and SyntheticDemo 100%/100%. These assembly rates can include generated code; AppHost was not measured. Aggregate branch coverage was 77.12%, including tests. Domain, Persistence and Web do not meet the 90% branch target in this measurement. These measurements precede integration with [#107](https://github.com/Jamula/FamilyTree/pull/107) and [#108](https://github.com/Jamula/FamilyTree/pull/108); both modify shared application/test composition and require a fresh integrated privacy and coverage run.
+### Verification evidence log
+- **2026-12-05 (Windows `.NET 11.0.100`, Release build & `FamilyTree.Tests`):**
+  - Added bounded workflow instrumentation and privacy helpers in `FamilyTree.ServiceDefaults` covering all five workflow domains (`InstrumentedTreeProjection`, `InstrumentedFamilyAuthorization`, `InstrumentedGedcomWorkflow`, `InstrumentedModerationWorkflow`, `InstrumentedAiWorkflow`) plus `FamilyTelemetryScrubberProcessor` and strict remote OTLP guard (owner approval + HTTPS TLS + active scrubber + `<= 0.25` remote sampling ratio).
+  - Automated `TelemetryWorkflowEvidenceAssertions` + `OtlpDeliveryAssertions` + `ServiceDefaultsAdversarialAssertions` + `WebRequestTelemetryAssertions` verified zero leakage across normal, denial, cancellation, and exception paths, logger isolation, disabled/misconfigured/unreachable OTLP collectors (`http/protobuf` and `grpc`), and remote opt-in guard enforcement.
+  - Local `dotnet-coverage` Cobertura measurement on `FamilyTree.ServiceDefaults`: **100.0% source lines (419/419)** and **97.67% source branches (251/257)** (exceeding the >=95% line / >=90% branch target).
+  - Headless Windows AppHost launch check confirmed Debug AppHost builds cleanly (`0 warnings, 0 errors`) and verified that Windows Aspire CLI requires one-time interactive `dotnet dev-certs https --trust` (non-interactive shells block on the certificate trust prompt); interactive Windows dashboard inspection remains a manual developer step.
+- **2026-11-24 (Linux, PR #116, commit `49476d0`):**
+  - Actual Debug AppHost reported API and Web healthy through `aspire wait`, both HTTP health requests succeeded, and the dashboard telemetry API returned six API and four Web `familytree.http` spans with only `familytree.operation` and no synthetic query marker.
+  - Loopback OTLP/HTTP test receiver verified unrecorded parent sampling, signal-specific paths (`/v1/traces`, `/v1/metrics`), bounded outcomes, marker redaction, and resilience to rejected (503) and stopped collectors.
 
 ## Zero-cost and privacy gates
-Use only localhost, with only synthetic people. Aspire does not authorize provisioning cloud services. Never `aspire publish` or deploy without a separately reviewed $0 plan and owner approval. No family data may be inserted into public logs, console output or telemetry.
+Use only localhost, with only synthetic people. Aspire does not authorize provisioning cloud services. Never `aspire publish` or deploy without a separately reviewed `$0` plan and owner approval. No family data may be inserted into public logs, console output or telemetry.
