@@ -187,7 +187,7 @@ public sealed class McpProposalWorkflow
             {
                 AppendAuditLocked(nowUtc, "ProposalReadDenied", session.Identity.TenantFamilyId,
                     session.Identity.UserId, session.Identity.AgentId, null, null,
-                    "denied", "not_found_or_denied");
+                    "denied", "not_found_or_denied", allowCreateTenantSlot: false);
                 return Deny<McpManagedProposal>("not_found_or_denied");
             }
 
@@ -296,7 +296,7 @@ public sealed class McpProposalWorkflow
             {
                 AppendAuditLocked(nowUtc, "ReviewDenied", reviewer.TenantFamilyId,
                     reviewer.ReviewerUserId, null, null, null,
-                    "denied", "not_found_or_denied");
+                    "denied", "not_found_or_denied", allowCreateTenantSlot: false);
                 return Deny<McpManagedProposal>("not_found_or_denied");
             }
 
@@ -422,11 +422,12 @@ public sealed class McpProposalWorkflow
         Guid? proposalId,
         McpProposalAction? action,
         string outcome,
-        string reasonCode)
+        string reasonCode,
+        bool allowCreateTenantSlot = true)
     {
         if (!_auditByTenant.TryGetValue(tenantFamilyId, out var queue))
         {
-            if (_auditByTenant.Count >= MaxTrackedAuditTenants)
+            if (!allowCreateTenantSlot || _auditByTenant.Count >= MaxTrackedAuditTenants)
                 return;
             queue = new Queue<McpAuditEntry>();
             _auditByTenant.Add(tenantFamilyId, queue);

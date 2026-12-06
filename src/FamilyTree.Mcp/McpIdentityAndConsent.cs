@@ -256,7 +256,7 @@ public static class McpIdentityBinder
         !string.IsNullOrWhiteSpace(value) &&
         value.Length <= 80 &&
         value.Trim().Length == value.Length &&
-        !value.Any(char.IsControl);
+        !value.Any(c => char.IsControl(c) || char.IsSurrogate(c));
 
     private static McpIdentityBindingResult Fail(string reasonCode) =>
         new(false, null, reasonCode, McpToolErrors.Redact());

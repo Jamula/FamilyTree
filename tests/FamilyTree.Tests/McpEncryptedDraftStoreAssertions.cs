@@ -132,23 +132,40 @@ internal static class McpEncryptedDraftStoreAssertions
                     "locked file IOException is redacted without leaking path");
             }
 
+            // Reset while key is still active cryptographically erases the key so restored pre-reset ciphertext cannot decrypt
+            var resetBackup = File.ReadAllBytes(aliceFile);
+            Check(keys.TryGetKey("user-alice", out var preResetKey) &&
+                  store.ResetUserDrafts("user-alice") &&
+                  !store.ResetUserDrafts("user-alice") &&
+                  !keys.TryGetKey("user-alice", out _) &&
+                  store.List("user-alice").Count == 0,
+                "reset cryptographically erases active user key and removes encrypted file");
+            File.WriteAllBytes(aliceFile, resetBackup);
+            ExpectRedacted(() => _ = store.List("user-alice"), tempRoot,
+                "restoring pre-reset encrypted file fails closed after cryptographic reset");
+            File.Delete(aliceFile);
+            store.Stage("user-alice", "person", "Fresh post-reset draft", null, now);
+            Check(keys.TryGetKey("user-alice", out var postResetKey) &&
+                  !preResetKey.SequenceEqual(postResetKey) &&
+                  store.DeleteUserStorage("user-alice") &&
+                  !store.DeleteUserStorage("user-alice") &&
+                  !keys.TryGetKey("user-alice", out _),
+                "post-reset staging rotates to a fresh key and delete clears storage");
+
             // Missing key after key deletion fails closed on existing ciphertext
             Check(keys.DeleteKey("user-bob") && !keys.DeleteKey("user-bob"),
                 "key deletion succeeds once and zeroizes");
             ExpectRedacted(() => _ = store.List("user-bob"), tempRoot,
                 "missing separated key fails decryption with redacted error");
-
-            // Reset & Delete user storage
             Check(store.ResetUserDrafts("user-bob") && !store.ResetUserDrafts("user-bob") &&
                   store.List("user-bob").Count == 0,
-                "reset clears encrypted draft file cleanly");
-            Check(store.DeleteUserStorage("user-alice") &&
-                  !store.DeleteUserStorage("user-alice") &&
-                  !keys.TryGetKey("user-alice", out _) &&
-                  store.List("user-alice").Count == 0,
-                "delete removes both encrypted file and separated user key");
+                "reset clears remaining orphaned encrypted file cleanly");
 
-            // Input validation & capacity cap
+            // Input validation (including unpaired UTF-16 surrogates) & capacity cap
+            Expect<ArgumentException>(() => store.Stage("user-\uD800", "person", "ok", null, now),
+                "unpaired high surrogate in userId rejected");
+            Expect<ArgumentException>(() => store.Stage("user-\uD801", "person", "ok", null, now),
+                "unpaired surrogate collision candidate in userId rejected");
             Expect<ArgumentException>(() => store.Stage("user-cap", "invalid", "ok", null, now),
                 "invalid kind rejected");
             Expect<ArgumentException>(() => store.Stage("user-cap", "person", " ", null, now),

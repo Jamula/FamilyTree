@@ -156,14 +156,24 @@ internal static class McpSecurityAdversarialSuiteAssertions
         Check(capWorkflow.GetSanitizedAuditLog("family-cap").Count == 1000,
             "per-tenant sanitized audit buffer remains strictly bounded");
 
-        // 6. Fail-closed audit tenant capacity: 101st tenant cannot stage without audit tracking
+        // 6. Fail-closed audit tenant capacity & unknown-tenant denied probe resistance
         var tenantCapWorkflow = new McpProposalWorkflow();
+        for (var i = 0; i < 150; i++)
+        {
+            var probeMod = new McpHumanReviewerIdentity(
+                $"probe-mod-{i}", $"probe-tenant-{i}", IsServerVerified: true, IsHumanModerator: true);
+            Check(!tenantCapWorkflow.SubmitHumanReview(probeMod, Guid.NewGuid(), true, now).Succeeded,
+                "unknown-tenant review probes fail closed");
+            var probeSession = BindSession($"probe-u-{i}", $"probe-a-{i}", $"probe-tenant-{i}", now);
+            Check(!tenantCapWorkflow.GetProposal(probeSession, Guid.NewGuid(), now).Succeeded,
+                "unknown-tenant read probes fail closed");
+        }
         for (var i = 0; i < 100; i++)
         {
             var tenantSession = BindSession($"u-{i}", $"a-{i}", $"tenant-{i}", now);
             Check(tenantCapWorkflow.StageProposal(tenantSession, new McpProposalRequest(
                 McpProposalAction.CreatePerson, $"Tenant {i} draft"), now).Succeeded,
-                "first 100 distinct tenants track audit logs");
+                "denied unknown-tenant probes do not starve real tenants' audit slots");
         }
         var overflowTenantSession = BindSession("u-100", "a-100", "tenant-100", now);
         var auditCapDenied = tenantCapWorkflow.StageProposal(overflowTenantSession,

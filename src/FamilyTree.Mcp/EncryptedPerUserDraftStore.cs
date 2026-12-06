@@ -169,12 +169,7 @@ public sealed class EncryptedPerUserDraftStore
             return LoadLocked(userId, fingerprint).ToArray();
     }
 
-    public bool ResetUserDrafts(string userId)
-    {
-        var fingerprint = SeparatedPerUserDraftKeyProvider.UserFingerprint(userId);
-        lock (_gate)
-            return DeleteFileLocked(fingerprint);
-    }
+    public bool ResetUserDrafts(string userId) => DeleteUserStorage(userId);
 
     public bool DeleteUserStorage(string userId)
     {
@@ -182,7 +177,8 @@ public sealed class EncryptedPerUserDraftStore
         lock (_gate)
         {
             // Cryptographically erase the user's separated key first so a
-            // locked or ACL-restricted draft file cannot leave the key active.
+            // locked/ACL-restricted file or restored pre-reset backup cannot
+            // decrypt erased drafts.
             var keyDeleted = _keyProvider.DeleteKey(userId);
             var fileDeleted = DeleteFileLocked(fingerprint);
             return keyDeleted || fileDeleted;
