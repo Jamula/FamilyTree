@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Headers;
+using System.Text;
 using System.Text.Json;
 using FamilyTree.Domain;
 
@@ -9,10 +10,18 @@ public sealed record PrivateTreeApiStatus(
     bool Available,
     IReadOnlyList<string> SignInProviders,
     bool Authenticated,
-    IReadOnlySet<PrivateTreeMembershipAction>? MembershipActions = null)
+    IReadOnlySet<PrivateTreeMembershipAction>? MembershipActions = null,
+    IReadOnlySet<PrivateTreeMutationCapability>? MutationCapabilities = null,
+    IReadOnlySet<PrivateTreeProfileClaimCapability>? ProfileClaimCapabilities = null)
 {
     public bool SupportsMembership(PrivateTreeMembershipAction action) =>
         MembershipActions?.Contains(action) == true;
+
+    public bool SupportsMutation(PrivateTreeMutationCapability capability) =>
+        MutationCapabilities?.Contains(capability) == true;
+
+    public bool SupportsProfileClaim(PrivateTreeProfileClaimCapability capability) =>
+        ProfileClaimCapabilities?.Contains(capability) == true;
 }
 
 public enum PrivateTreeApiResultKind
@@ -32,19 +41,104 @@ public enum PrivateTreeMembershipAction
     RevokeMember
 }
 
+public enum PrivateTreeMutationCapability
+{
+    PersonPropose,
+    PersonReview,
+    PersonQuarantine,
+    PersonUndo,
+    RelationshipPropose,
+    RelationshipReview,
+    RelationshipQuarantine,
+    RelationshipUndo,
+    RelationshipVisibility
+}
+
+public enum PrivateTreeProfileClaimCapability
+{
+    Propose,
+    ListPending,
+    Review,
+    Withdraw,
+    Audit
+}
+
+public sealed record PrivatePersonProposalEntry(
+    Guid ProposalId,
+    Guid BranchId,
+    Guid SubmittedBy,
+    Guid PersonId,
+    string DisplayName,
+    bool IsLiving);
+
+public sealed record PrivatePersonProposalPage(
+    IReadOnlyList<PrivatePersonProposalEntry> Entries,
+    IReadOnlyList<Guid> QuarantineIds,
+    Guid? NextCursor);
+
+public sealed record PrivateRelationshipProvenance(
+    Guid RelationshipId,
+    Guid FamilyId,
+    Guid BranchId,
+    Guid FromPersonId,
+    Guid ToPersonId,
+    string Kind,
+    string? Label,
+    string Category,
+    string Citation,
+    DateOnly? StartDate,
+    DateOnly? EndDate);
+
+public sealed record PrivateRelationshipProposalEntry(
+    Guid ProposalId,
+    Guid SubmittedBy,
+    PrivateRelationshipProvenance? Provenance,
+    bool ContentUnreadable);
+
+public sealed record PrivateRelationshipProposalPage(
+    IReadOnlyList<PrivateRelationshipProposalEntry> Entries,
+    Guid? NextCursor);
+
+public sealed record PrivateProfileClaim(
+    Guid Id,
+    Guid FamilyId,
+    Guid BranchId,
+    Guid PersonId,
+    Guid PrincipalId,
+    string State,
+    Guid? ReviewedBy);
+
+public sealed record PrivateProfileClaimPage(
+    IReadOnlyList<PrivateProfileClaim> Claims,
+    string? NextCursor);
+
 public sealed class PrivateTreeApiClient(HttpClient http, PrivateTreeModeOptions options)
 {
     private const string SessionCookieName = "__Host-FamilyTreeSession";
     private const int MaxSearchResults = 25;
+    private const int MaxInboxEntries = 200;
     private const int MaxTreeNodes = 10_000;
     private const int MaxTreeEdges = 20_000;
     private const int MaxResponseBytes = 4 * 1024 * 1024;
     private const int MaxDisplayNameLength = 1024;
+    private const int MaxCitationLength = 512;
+    private const int MaxLabelLength = 128;
     private static readonly TimeSpan JsonBodyReadTimeout = TimeSpan.FromSeconds(5);
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web)
     {
         MaxDepth = 8
     };
+
+    private sealed record AdvertisedCapabilities(
+        IReadOnlySet<PrivateTreeMembershipAction> MembershipActions,
+        IReadOnlySet<PrivateTreeMutationCapability> MutationCapabilities,
+        IReadOnlySet<PrivateTreeProfileClaimCapability> ProfileClaimCapabilities)
+    {
+        public static readonly AdvertisedCapabilities Empty = new(
+            new HashSet<PrivateTreeMembershipAction>(),
+            new HashSet<PrivateTreeMutationCapability>(),
+            new HashSet<PrivateTreeProfileClaimCapability>());
+    }
 
     private readonly HttpClient _http = http ?? throw new ArgumentNullException(nameof(http));
     private readonly PrivateTreeModeOptions _options = options ?? throw new ArgumentNullException(nameof(options));
@@ -53,64 +147,52 @@ public sealed class PrivateTreeApiClient(HttpClient http, PrivateTreeModeOptions
         HttpContext context, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(context);
-        if (!_options.Enabled || _options.ApiBaseUri is null ||
-            !context.Request.IsHttps ||
-            !IsLoopback(context.Connection.RemoteIpAddress) ||
-            !string.Equals(
-                NormalizeHost(context.Request.Host.Host),
-                NormalizeHost(_options.ApiBaseUri.Host),
-                StringComparison.OrdinalIgnoreCase))
+        if (!CanConnect(context))
             return Unavailable();
 
-        try
-        {
-            using var providersResponse = await SendAsync("auth/providers", null, cancellationToken);
-            if (providersResponse.StatusCode != HttpStatusCode.OK)
-                return Unavailable();
-
-            using var providersJson = await ReadJsonAsync<JsonDocument>(
-                providersResponse, 4096, cancellationToken);
-            if (providersJson is null ||
-                providersJson.RootElement.ValueKind != JsonValueKind.Object ||
-                !providersJson.RootElement.TryGetProperty("providers", out var providersElement) ||
-                providersElement.ValueKind != JsonValueKind.Array)
-                return Unavailable();
-            var providers = providersElement.EnumerateArray()
-                .Where(x => x.ValueKind == JsonValueKind.String)
-                .Select(x => x.GetString())
-                .Where(x => x is "google" or "microsoft")
-                .Select(x => x!)
-                .Distinct(StringComparer.Ordinal)
-                .ToArray();
-
-            using var sessionResponse = await SendAsync(
-                "auth/session", GetSessionCookie(context), cancellationToken);
-            if (sessionResponse.StatusCode == HttpStatusCode.Unauthorized)
-                return new(true, providers, false);
-            if (sessionResponse.StatusCode != HttpStatusCode.OK)
-                return Unavailable();
-
-            using var sessionJson = await ReadJsonAsync<JsonDocument>(
-                sessionResponse, 4096, cancellationToken);
-            if (sessionJson is null ||
-                sessionJson.RootElement.ValueKind != JsonValueKind.Object ||
-                !sessionJson.RootElement.TryGetProperty("authenticated", out var authenticated) ||
-                authenticated.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
-                return Unavailable();
-            var isAuthenticated = authenticated.GetBoolean();
-            var membershipActions = isAuthenticated
-                ? await GetMembershipActionsAsync(cancellationToken)
-                : null;
-            return new(true, providers, isAuthenticated, membershipActions);
-        }
-        catch (HttpRequestException)
-        {
+        using var providersResponse = await SendGetSafeAsync("auth/providers", null, cancellationToken);
+        if (providersResponse is null || providersResponse.StatusCode != HttpStatusCode.OK)
             return Unavailable();
-        }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-        {
+
+        using var providersJson = await ReadJsonAsync<JsonDocument>(
+            providersResponse, 4096, cancellationToken);
+        if (providersJson is null ||
+            providersJson.RootElement.ValueKind != JsonValueKind.Object ||
+            !providersJson.RootElement.TryGetProperty("providers", out var providersElement) ||
+            providersElement.ValueKind != JsonValueKind.Array)
             return Unavailable();
-        }
+        var providers = providersElement.EnumerateArray()
+            .Where(x => x.ValueKind == JsonValueKind.String)
+            .Select(x => x.GetString())
+            .Where(x => x is "google" or "microsoft")
+            .Select(x => x!)
+            .Distinct(StringComparer.Ordinal)
+            .ToArray();
+
+        using var sessionResponse = await SendGetSafeAsync(
+            "auth/session", GetSessionCookie(context), cancellationToken);
+        if (sessionResponse is null)
+            return Unavailable();
+        if (sessionResponse.StatusCode == HttpStatusCode.Unauthorized)
+            return new(true, providers, false);
+        if (sessionResponse.StatusCode != HttpStatusCode.OK)
+            return Unavailable();
+
+        using var sessionJson = await ReadJsonAsync<JsonDocument>(
+            sessionResponse, 4096, cancellationToken);
+        if (sessionJson is null ||
+            sessionJson.RootElement.ValueKind != JsonValueKind.Object ||
+            !sessionJson.RootElement.TryGetProperty("authenticated", out var authenticated) ||
+            authenticated.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+            return Unavailable();
+        var isAuthenticated = authenticated.GetBoolean();
+        if (!isAuthenticated)
+            return new(true, providers, false);
+        var capabilities = await GetCapabilitiesAsync(cancellationToken);
+        return new(true, providers, true,
+            capabilities.MembershipActions,
+            capabilities.MutationCapabilities,
+            capabilities.ProfileClaimCapabilities);
     }
 
     public async Task<PrivateTreeApiResult<IReadOnlyList<AuthorizedPersonSummary>>> SearchAsync(
@@ -123,7 +205,7 @@ public sealed class PrivateTreeApiClient(HttpClient http, PrivateTreeModeOptions
 
         var path = $"api/v1/families/{familyId:D}/branches/{branchId:D}/search?q=" +
             Uri.EscapeDataString(query.Trim());
-        using var response = await SendPrivateAsync(context, path, cancellationToken);
+        using var response = await SendGetSafeAsync(path, GetSessionCookie(context), cancellationToken);
         if (response is null)
             return Unavailable<IReadOnlyList<AuthorizedPersonSummary>>();
         if (response.StatusCode == HttpStatusCode.NotFound)
@@ -145,46 +227,12 @@ public sealed class PrivateTreeApiClient(HttpClient http, PrivateTreeModeOptions
     public async Task<bool> EnsureRegisteredAsync(
         HttpContext context, CancellationToken cancellationToken)
     {
-        if (!CanConnect(context) || GetSessionCookie(context) is not { } sessionCookie)
+        using var response = await SendProtectedWriteAsync(
+            context, HttpMethod.Post, "api/v1/me", null, cancellationToken);
+        if (response is null || response.StatusCode != HttpStatusCode.OK)
             return false;
 
-        var antiforgery = await GetApiAntiforgeryAsync(sessionCookie, cancellationToken);
-        if (antiforgery is null)
-            return false;
-
-        try
-        {
-            using var registerRequest = new HttpRequestMessage(HttpMethod.Post,
-                new Uri(_options.ApiBaseUri!, "api/v1/me"));
-            registerRequest.Headers.TryAddWithoutValidation("Cookie",
-                sessionCookie + "; " + antiforgery.Value.Cookie);
-            registerRequest.Headers.TryAddWithoutValidation("Origin",
-                _options.ApiBaseUri!.GetLeftPart(UriPartial.Authority));
-            registerRequest.Headers.TryAddWithoutValidation("X-CSRF-TOKEN",
-                antiforgery.Value.Token);
-            registerRequest.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
-            registerRequest.Headers.CacheControl = new CacheControlHeaderValue { NoCache = true };
-            using var registerResponse = await _http.SendAsync(registerRequest,
-                HttpCompletionOption.ResponseHeadersRead, cancellationToken);
-            if (registerResponse.StatusCode != HttpStatusCode.OK)
-                return false;
-
-            using var registration = await ReadJsonAsync<JsonDocument>(
-                registerResponse, 4096, cancellationToken);
-            return registration is not null &&
-                registration.RootElement.ValueKind == JsonValueKind.Object &&
-                registration.RootElement.TryGetProperty("principalId", out var principalId) &&
-                principalId.ValueKind == JsonValueKind.String &&
-                Guid.TryParse(principalId.GetString(), out var parsedId) && parsedId != Guid.Empty;
-        }
-        catch (HttpRequestException)
-        {
-            return false;
-        }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-        {
-            return false;
-        }
+        return await ReadGuidPropertyAsync(response, "principalId", cancellationToken) is not null;
     }
 
     public async Task<PrivateTreeApiResult<AuthorizedTreeProjection>> ReadTreeAsync(
@@ -196,7 +244,7 @@ public sealed class PrivateTreeApiClient(HttpClient http, PrivateTreeModeOptions
             return Unavailable<AuthorizedTreeProjection>();
 
         var path = $"api/v1/families/{familyId:D}/branches/{branchId:D}/tree/{centerId:D}";
-        using var response = await SendPrivateAsync(context, path, cancellationToken);
+        using var response = await SendGetSafeAsync(path, GetSessionCookie(context), cancellationToken);
         if (response is null)
             return Unavailable<AuthorizedTreeProjection>();
         if (response.StatusCode == HttpStatusCode.NotFound)
@@ -216,33 +264,441 @@ public sealed class PrivateTreeApiClient(HttpClient http, PrivateTreeModeOptions
         Guid targetId, CancellationToken cancellationToken)
     {
         if (!CanConnect(context) || familyId == Guid.Empty || targetId == Guid.Empty ||
-            !Enum.IsDefined(action) || GetSessionCookie(context) is not { } sessionCookie)
+            !Enum.IsDefined(action))
             return Unavailable<Guid?>();
 
-        if (!(await GetMembershipActionsAsync(cancellationToken)).Contains(action))
+        var capabilities = await GetCapabilitiesAsync(cancellationToken);
+        if (!capabilities.MembershipActions.Contains(action))
             return Unavailable<Guid?>();
+
+        var (method, path, payload) = action switch
+        {
+            PrivateTreeMembershipAction.Invite =>
+                (HttpMethod.Post, $"api/v1/families/{familyId:D}/invitations",
+                    (object?)new { intendedPrincipalId = targetId }),
+            PrivateTreeMembershipAction.AcceptInvitation =>
+                (HttpMethod.Post, $"api/v1/families/{familyId:D}/invitations/{targetId:D}/accept", null),
+            PrivateTreeMembershipAction.ApproveMember =>
+                (HttpMethod.Post, $"api/v1/families/{familyId:D}/members/{targetId:D}/approve", null),
+            _ =>
+                (HttpMethod.Delete, $"api/v1/families/{familyId:D}/members/{targetId:D}", null)
+        };
+
+        using var response = await SendProtectedWriteAsync(
+            context, method, path, payload, cancellationToken);
+        if (response is null)
+            return Unavailable<Guid?>();
+        if (response.StatusCode == HttpStatusCode.NotFound)
+            return NotFound<Guid?>();
+        if (action == PrivateTreeMembershipAction.Invite)
+        {
+            if (response.StatusCode != HttpStatusCode.OK)
+                return Unavailable<Guid?>();
+            var invitationId = await ReadGuidPropertyAsync(response, "invitationId", cancellationToken);
+            return invitationId is { } parsedId
+                ? Success<Guid?>(parsedId)
+                : Unavailable<Guid?>();
+        }
+
+        return response.StatusCode == HttpStatusCode.NoContent
+            ? Success<Guid?>(null)
+            : Unavailable<Guid?>();
+    }
+
+    public async Task<PrivateTreeApiResult<Guid?>> ProposePersonAsync(
+        HttpContext context, Guid familyId, Guid branchId,
+        string displayName, bool isLiving, CancellationToken cancellationToken)
+    {
+        if (!CanConnect(context) || familyId == Guid.Empty || branchId == Guid.Empty ||
+            string.IsNullOrWhiteSpace(displayName) || displayName.Trim().Length > MaxDisplayNameLength)
+            return Unavailable<Guid?>();
+
+        if (!(await GetCapabilitiesAsync(cancellationToken)).MutationCapabilities
+                .Contains(PrivateTreeMutationCapability.PersonPropose))
+            return Unavailable<Guid?>();
+
+        var path = $"api/v1/families/{familyId:D}/branches/{branchId:D}/people/proposals";
+        using var response = await SendProtectedWriteAsync(
+            context, HttpMethod.Post, path,
+            new { displayName = displayName.Trim(), isLiving }, cancellationToken);
+        if (response is null)
+            return Unavailable<Guid?>();
+        if (response.StatusCode == HttpStatusCode.NotFound)
+            return NotFound<Guid?>();
+        if (response.StatusCode != HttpStatusCode.OK)
+            return Unavailable<Guid?>();
+
+        var proposalId = await ReadGuidPropertyAsync(response, "proposalId", cancellationToken);
+        return proposalId is { } parsedId
+            ? Success<Guid?>(parsedId)
+            : Unavailable<Guid?>();
+    }
+
+    public async Task<PrivateTreeApiResult<PrivatePersonProposalPage>> ListPendingPersonProposalsAsync(
+        HttpContext context, Guid familyId, Guid branchId, CancellationToken cancellationToken)
+    {
+        if (!CanConnect(context) || familyId == Guid.Empty || branchId == Guid.Empty)
+            return Unavailable<PrivatePersonProposalPage>();
+
+        if (!(await GetCapabilitiesAsync(cancellationToken)).MutationCapabilities
+                .Contains(PrivateTreeMutationCapability.PersonReview))
+            return Unavailable<PrivatePersonProposalPage>();
+
+        var path = $"api/v1/families/{familyId:D}/branches/{branchId:D}/people/proposals";
+        using var response = await SendGetSafeAsync(path, GetSessionCookie(context), cancellationToken);
+        if (response is null)
+            return Unavailable<PrivatePersonProposalPage>();
+        if (response.StatusCode == HttpStatusCode.NotFound)
+            return NotFound<PrivatePersonProposalPage>();
+        if (response.StatusCode != HttpStatusCode.OK)
+            return Unavailable<PrivatePersonProposalPage>();
+
+        var page = await ReadJsonAsync<PrivatePersonProposalPage>(
+            response, MaxResponseBytes, cancellationToken);
+        if (page is null || page.Entries is null || page.QuarantineIds is null ||
+            page.Entries.Count > MaxInboxEntries || page.QuarantineIds.Count > MaxInboxEntries ||
+            page.Entries.Any(entry => entry is null || entry.ProposalId == Guid.Empty ||
+                entry.BranchId == Guid.Empty || entry.PersonId == Guid.Empty ||
+                string.IsNullOrWhiteSpace(entry.DisplayName) ||
+                entry.DisplayName.Length > MaxDisplayNameLength) ||
+            page.Entries.Select(entry => entry.ProposalId).Distinct().Count() != page.Entries.Count)
+            return Unavailable<PrivatePersonProposalPage>();
+        return Success(page);
+    }
+
+    public Task<PrivateTreeApiResult<bool>> ReviewPersonProposalAsync(
+        HttpContext context, Guid familyId, Guid branchId, Guid proposalId,
+        bool approve, CancellationToken cancellationToken) =>
+        SendNoContentMutationAsync(context, familyId, branchId, proposalId,
+            PrivateTreeMutationCapability.PersonReview,
+            $"api/v1/families/{familyId:D}/branches/{branchId:D}/people/proposals/{proposalId:D}/review",
+            new { approve }, cancellationToken);
+
+    public Task<PrivateTreeApiResult<bool>> UndoPersonProposalAsync(
+        HttpContext context, Guid familyId, Guid branchId, Guid proposalId,
+        CancellationToken cancellationToken) =>
+        SendNoContentMutationAsync(context, familyId, branchId, proposalId,
+            PrivateTreeMutationCapability.PersonUndo,
+            $"api/v1/families/{familyId:D}/branches/{branchId:D}/people/proposals/{proposalId:D}/undo",
+            null, cancellationToken);
+
+    public async Task<PrivateTreeApiResult<Guid?>> ProposeRelationshipAsync(
+        HttpContext context, Guid familyId, Guid branchId,
+        Guid fromPersonId, Guid toPersonId, RelationKind kind, AssociationCategory category,
+        string citation, string? label, DateOnly? start, DateOnly? end,
+        CancellationToken cancellationToken)
+    {
+        var trimmedCitation = citation?.Trim();
+        var trimmedLabel = string.IsNullOrWhiteSpace(label) ? null : label.Trim();
+        if (!CanConnect(context) || familyId == Guid.Empty || branchId == Guid.Empty ||
+            fromPersonId == Guid.Empty || toPersonId == Guid.Empty || fromPersonId == toPersonId ||
+            !Enum.IsDefined(kind) || !Enum.IsDefined(category) ||
+            string.IsNullOrWhiteSpace(trimmedCitation) || trimmedCitation.Length > MaxCitationLength ||
+            (trimmedLabel is not null && trimmedLabel.Length > MaxLabelLength) ||
+            (kind == RelationKind.Other && trimmedLabel is null) ||
+            (start is not null && end is not null && end < start))
+            return Unavailable<Guid?>();
+
+        if (!(await GetCapabilitiesAsync(cancellationToken)).MutationCapabilities
+                .Contains(PrivateTreeMutationCapability.RelationshipPropose))
+            return Unavailable<Guid?>();
+
+        var path = $"api/v1/families/{familyId:D}/branches/{branchId:D}/relationships/proposals";
+        using var response = await SendProtectedWriteAsync(
+            context, HttpMethod.Post, path,
+            new
+            {
+                fromPersonId,
+                toPersonId,
+                kind = kind.ToString(),
+                category = category.ToString(),
+                citation = trimmedCitation,
+                label = trimmedLabel,
+                start,
+                end
+            }, cancellationToken);
+        if (response is null)
+            return Unavailable<Guid?>();
+        if (response.StatusCode == HttpStatusCode.NotFound)
+            return NotFound<Guid?>();
+        if (response.StatusCode != HttpStatusCode.OK)
+            return Unavailable<Guid?>();
+
+        var proposalId = await ReadGuidPropertyAsync(response, "proposalId", cancellationToken);
+        return proposalId is { } parsedId
+            ? Success<Guid?>(parsedId)
+            : Unavailable<Guid?>();
+    }
+
+    public Task<PrivateTreeApiResult<PrivateRelationshipProposalPage>> ListPendingRelationshipProposalsAsync(
+        HttpContext context, Guid familyId, Guid branchId, CancellationToken cancellationToken) =>
+        ListRelationshipReviewPageAsync(context, familyId, branchId,
+            PrivateTreeMutationCapability.RelationshipReview,
+            $"api/v1/families/{familyId:D}/branches/{branchId:D}/relationships/proposals",
+            cancellationToken);
+
+    public Task<PrivateTreeApiResult<PrivateRelationshipProposalPage>> ListApprovedRelationshipsForUndoAsync(
+        HttpContext context, Guid familyId, Guid branchId, CancellationToken cancellationToken) =>
+        ListRelationshipReviewPageAsync(context, familyId, branchId,
+            PrivateTreeMutationCapability.RelationshipUndo,
+            $"api/v1/families/{familyId:D}/branches/{branchId:D}/relationships/approved",
+            cancellationToken);
+
+    public Task<PrivateTreeApiResult<bool>> ReviewRelationshipProposalAsync(
+        HttpContext context, Guid familyId, Guid branchId, Guid proposalId,
+        bool approve, CancellationToken cancellationToken) =>
+        SendNoContentMutationAsync(context, familyId, branchId, proposalId,
+            PrivateTreeMutationCapability.RelationshipReview,
+            $"api/v1/families/{familyId:D}/branches/{branchId:D}/relationships/proposals/{proposalId:D}/review",
+            new { approve }, cancellationToken);
+
+    public Task<PrivateTreeApiResult<bool>> UndoRelationshipProposalAsync(
+        HttpContext context, Guid familyId, Guid branchId, Guid proposalId,
+        CancellationToken cancellationToken) =>
+        SendNoContentMutationAsync(context, familyId, branchId, proposalId,
+            PrivateTreeMutationCapability.RelationshipUndo,
+            $"api/v1/families/{familyId:D}/branches/{branchId:D}/relationships/proposals/{proposalId:D}/undo",
+            null, cancellationToken);
+
+    public async Task<PrivateTreeApiResult<PrivateProfileClaim>> ProposeProfileClaimAsync(
+        HttpContext context, Guid familyId, Guid branchId, Guid personId,
+        CancellationToken cancellationToken)
+    {
+        if (!CanConnect(context) || familyId == Guid.Empty || branchId == Guid.Empty ||
+            personId == Guid.Empty)
+            return Unavailable<PrivateProfileClaim>();
+
+        if (!(await GetCapabilitiesAsync(cancellationToken)).ProfileClaimCapabilities
+                .Contains(PrivateTreeProfileClaimCapability.Propose))
+            return Unavailable<PrivateProfileClaim>();
+
+        return await SendProfileClaimWriteAsync(context,
+            $"api/v1/families/{familyId:D}/profile-claims",
+            new { branchId, personId }, cancellationToken);
+    }
+
+    public async Task<PrivateTreeApiResult<PrivateProfileClaimPage>> ListPendingProfileClaimsAsync(
+        HttpContext context, Guid familyId, CancellationToken cancellationToken)
+    {
+        if (!CanConnect(context) || familyId == Guid.Empty)
+            return Unavailable<PrivateProfileClaimPage>();
+
+        if (!(await GetCapabilitiesAsync(cancellationToken)).ProfileClaimCapabilities
+                .Contains(PrivateTreeProfileClaimCapability.ListPending))
+            return Unavailable<PrivateProfileClaimPage>();
+
+        var path = $"api/v1/families/{familyId:D}/profile-claims";
+        using var response = await SendGetSafeAsync(path, GetSessionCookie(context), cancellationToken);
+        if (response is null)
+            return Unavailable<PrivateProfileClaimPage>();
+        if (response.StatusCode == HttpStatusCode.NotFound)
+            return NotFound<PrivateProfileClaimPage>();
+        if (response.StatusCode != HttpStatusCode.OK)
+            return Unavailable<PrivateProfileClaimPage>();
+
+        var page = await ReadJsonAsync<PrivateProfileClaimPage>(
+            response, MaxResponseBytes, cancellationToken);
+        if (page is null || page.Claims is null || page.Claims.Count > MaxInboxEntries ||
+            page.Claims.Any(claim => !IsValidProfileClaim(claim)) ||
+            page.Claims.Select(claim => claim.Id).Distinct().Count() != page.Claims.Count)
+            return Unavailable<PrivateProfileClaimPage>();
+        return Success(page);
+    }
+
+    public async Task<PrivateTreeApiResult<PrivateProfileClaim>> ReviewProfileClaimAsync(
+        HttpContext context, Guid familyId, Guid claimId, bool approve,
+        CancellationToken cancellationToken)
+    {
+        if (!CanConnect(context) || familyId == Guid.Empty || claimId == Guid.Empty)
+            return Unavailable<PrivateProfileClaim>();
+
+        if (!(await GetCapabilitiesAsync(cancellationToken)).ProfileClaimCapabilities
+                .Contains(PrivateTreeProfileClaimCapability.Review))
+            return Unavailable<PrivateProfileClaim>();
+
+        return await SendProfileClaimWriteAsync(context,
+            $"api/v1/families/{familyId:D}/profile-claims/{claimId:D}/review",
+            new { approve }, cancellationToken);
+    }
+
+    public async Task<PrivateTreeApiResult<PrivateProfileClaim>> WithdrawProfileClaimAsync(
+        HttpContext context, Guid familyId, Guid claimId, CancellationToken cancellationToken)
+    {
+        if (!CanConnect(context) || familyId == Guid.Empty || claimId == Guid.Empty)
+            return Unavailable<PrivateProfileClaim>();
+
+        if (!(await GetCapabilitiesAsync(cancellationToken)).ProfileClaimCapabilities
+                .Contains(PrivateTreeProfileClaimCapability.Withdraw))
+            return Unavailable<PrivateProfileClaim>();
+
+        return await SendProfileClaimWriteAsync(context,
+            $"api/v1/families/{familyId:D}/profile-claims/{claimId:D}/withdraw",
+            null, cancellationToken);
+    }
+
+    private async Task<PrivateTreeApiResult<bool>> SendNoContentMutationAsync(
+        HttpContext context, Guid familyId, Guid branchId, Guid proposalId,
+        PrivateTreeMutationCapability capability, string path, object? payload,
+        CancellationToken cancellationToken)
+    {
+        if (!CanConnect(context) || familyId == Guid.Empty || branchId == Guid.Empty ||
+            proposalId == Guid.Empty)
+            return Unavailable<bool>();
+
+        if (!(await GetCapabilitiesAsync(cancellationToken)).MutationCapabilities
+                .Contains(capability))
+            return Unavailable<bool>();
+
+        using var response = await SendProtectedWriteAsync(
+            context, HttpMethod.Post, path, payload, cancellationToken);
+        if (response is null)
+            return Unavailable<bool>();
+        if (response.StatusCode == HttpStatusCode.NotFound)
+            return NotFound<bool>();
+        return response.StatusCode == HttpStatusCode.NoContent
+            ? Success(true)
+            : Unavailable<bool>();
+    }
+
+    private async Task<PrivateTreeApiResult<PrivateRelationshipProposalPage>> ListRelationshipReviewPageAsync(
+        HttpContext context, Guid familyId, Guid branchId,
+        PrivateTreeMutationCapability capability, string path,
+        CancellationToken cancellationToken)
+    {
+        if (!CanConnect(context) || familyId == Guid.Empty || branchId == Guid.Empty)
+            return Unavailable<PrivateRelationshipProposalPage>();
+
+        if (!(await GetCapabilitiesAsync(cancellationToken)).MutationCapabilities
+                .Contains(capability))
+            return Unavailable<PrivateRelationshipProposalPage>();
+
+        using var response = await SendGetSafeAsync(path, GetSessionCookie(context), cancellationToken);
+        if (response is null)
+            return Unavailable<PrivateRelationshipProposalPage>();
+        if (response.StatusCode == HttpStatusCode.NotFound)
+            return NotFound<PrivateRelationshipProposalPage>();
+        if (response.StatusCode != HttpStatusCode.OK)
+            return Unavailable<PrivateRelationshipProposalPage>();
+
+        var page = await ReadJsonAsync<PrivateRelationshipProposalPage>(
+            response, MaxResponseBytes, cancellationToken);
+        if (page is null || page.Entries is null || page.Entries.Count > MaxInboxEntries ||
+            page.Entries.Any(entry => entry is null || entry.ProposalId == Guid.Empty ||
+                (entry.Provenance is { } p && (p.RelationshipId == Guid.Empty ||
+                    p.FromPersonId == Guid.Empty || p.ToPersonId == Guid.Empty ||
+                    string.IsNullOrWhiteSpace(p.Kind) || string.IsNullOrWhiteSpace(p.Category) ||
+                    string.IsNullOrWhiteSpace(p.Citation) || p.Citation.Length > MaxCitationLength))) ||
+            page.Entries.Select(entry => entry.ProposalId).Distinct().Count() != page.Entries.Count)
+            return Unavailable<PrivateRelationshipProposalPage>();
+        return Success(page);
+    }
+
+    private async Task<PrivateTreeApiResult<PrivateProfileClaim>> SendProfileClaimWriteAsync(
+        HttpContext context, string path, object? payload, CancellationToken cancellationToken)
+    {
+        using var response = await SendProtectedWriteAsync(
+            context, HttpMethod.Post, path, payload, cancellationToken);
+        if (response is null)
+            return Unavailable<PrivateProfileClaim>();
+        if (response.StatusCode == HttpStatusCode.NotFound)
+            return NotFound<PrivateProfileClaim>();
+        if (response.StatusCode != HttpStatusCode.OK)
+            return Unavailable<PrivateProfileClaim>();
+
+        var claim = await ReadJsonAsync<PrivateProfileClaim>(response, 4096, cancellationToken);
+        return IsValidProfileClaim(claim)
+            ? Success(claim!)
+            : Unavailable<PrivateProfileClaim>();
+    }
+
+    private static bool IsValidProfileClaim(PrivateProfileClaim? claim) =>
+        claim is not null &&
+        claim.Id != Guid.Empty &&
+        claim.FamilyId != Guid.Empty &&
+        claim.BranchId != Guid.Empty &&
+        claim.PersonId != Guid.Empty &&
+        claim.PrincipalId != Guid.Empty &&
+        !string.IsNullOrWhiteSpace(claim.State) &&
+        claim.State.Length <= 64;
+
+    private async Task<AdvertisedCapabilities> GetCapabilitiesAsync(
+        CancellationToken cancellationToken)
+    {
+        using var response = await SendGetSafeAsync("api/v1/capabilities", null, cancellationToken);
+        if (response is null || response.StatusCode != HttpStatusCode.OK)
+            return AdvertisedCapabilities.Empty;
+
+        using var capabilities = await ReadJsonAsync<JsonDocument>(
+            response, 8192, cancellationToken);
+        if (capabilities is null || capabilities.RootElement.ValueKind != JsonValueKind.Object)
+            return AdvertisedCapabilities.Empty;
+
+        var membership = ReadCapabilityArray(capabilities.RootElement, "membershipActions",
+            static value => value switch
+            {
+                "invite" => PrivateTreeMembershipAction.Invite,
+                "accept" => PrivateTreeMembershipAction.AcceptInvitation,
+                "approve" => PrivateTreeMembershipAction.ApproveMember,
+                "revoke" => PrivateTreeMembershipAction.RevokeMember,
+                _ => (PrivateTreeMembershipAction?)null
+            });
+        var mutations = ReadCapabilityArray(capabilities.RootElement, "mutationCapabilities",
+            static value => value switch
+            {
+                "scoped-person-propose" => PrivateTreeMutationCapability.PersonPropose,
+                "scoped-person-review" => PrivateTreeMutationCapability.PersonReview,
+                "scoped-person-quarantine" => PrivateTreeMutationCapability.PersonQuarantine,
+                "scoped-person-undo" => PrivateTreeMutationCapability.PersonUndo,
+                "scoped-relationship-propose" => PrivateTreeMutationCapability.RelationshipPropose,
+                "scoped-relationship-review" => PrivateTreeMutationCapability.RelationshipReview,
+                "scoped-relationship-quarantine" => PrivateTreeMutationCapability.RelationshipQuarantine,
+                "scoped-relationship-undo" => PrivateTreeMutationCapability.RelationshipUndo,
+                "scoped-relationship-visibility" => PrivateTreeMutationCapability.RelationshipVisibility,
+                _ => (PrivateTreeMutationCapability?)null
+            });
+        var claims = ReadCapabilityArray(capabilities.RootElement, "profileClaimCapabilities",
+            static value => value switch
+            {
+                "propose" => PrivateTreeProfileClaimCapability.Propose,
+                "list-pending" => PrivateTreeProfileClaimCapability.ListPending,
+                "review" => PrivateTreeProfileClaimCapability.Review,
+                "withdraw" => PrivateTreeProfileClaimCapability.Withdraw,
+                "audit" => PrivateTreeProfileClaimCapability.Audit,
+                _ => (PrivateTreeProfileClaimCapability?)null
+            });
+        return new(membership, mutations, claims);
+    }
+
+    private static IReadOnlySet<T> ReadCapabilityArray<T>(
+        JsonElement root, string propertyName, Func<string?, T?> map) where T : struct
+    {
+        if (!root.TryGetProperty(propertyName, out var array) ||
+            array.ValueKind != JsonValueKind.Array)
+            return new HashSet<T>();
+
+        var result = new HashSet<T>();
+        foreach (var item in array.EnumerateArray())
+        {
+            if (item.ValueKind == JsonValueKind.String && map(item.GetString()) is { } parsed)
+                result.Add(parsed);
+        }
+        return result;
+    }
+
+    private async Task<HttpResponseMessage?> SendProtectedWriteAsync(
+        HttpContext context, HttpMethod method, string path, object? payload,
+        CancellationToken cancellationToken)
+    {
+        if (!CanConnect(context) || GetSessionCookie(context) is not { } sessionCookie)
+            return null;
 
         var antiforgery = await GetApiAntiforgeryAsync(sessionCookie, cancellationToken);
         if (antiforgery is null)
-            return Unavailable<Guid?>();
-
-        var (method, path) = action switch
-        {
-            PrivateTreeMembershipAction.Invite =>
-                (HttpMethod.Post, $"api/v1/families/{familyId:D}/invitations"),
-            PrivateTreeMembershipAction.AcceptInvitation =>
-                (HttpMethod.Post, $"api/v1/families/{familyId:D}/invitations/{targetId:D}/accept"),
-            PrivateTreeMembershipAction.ApproveMember =>
-                (HttpMethod.Post, $"api/v1/families/{familyId:D}/members/{targetId:D}/approve"),
-            PrivateTreeMembershipAction.RevokeMember =>
-                (HttpMethod.Delete, $"api/v1/families/{familyId:D}/members/{targetId:D}"),
-            _ => throw new ArgumentOutOfRangeException(nameof(action))
-        };
+            return null;
 
         try
         {
-            using var request = new HttpRequestMessage(method,
-                new Uri(_options.ApiBaseUri!, path));
+            using var request = new HttpRequestMessage(method, new Uri(_options.ApiBaseUri!, path));
             request.Headers.TryAddWithoutValidation("Cookie",
                 sessionCookie + "; " + antiforgery.Value.Cookie);
             request.Headers.TryAddWithoutValidation("Origin",
@@ -250,108 +706,50 @@ public sealed class PrivateTreeApiClient(HttpClient http, PrivateTreeModeOptions
             request.Headers.TryAddWithoutValidation("X-CSRF-TOKEN", antiforgery.Value.Token);
             request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
             request.Headers.CacheControl = new CacheControlHeaderValue { NoCache = true };
-            if (action == PrivateTreeMembershipAction.Invite)
+            if (payload is not null)
                 request.Content = new StringContent(
-                    JsonSerializer.Serialize(new { intendedPrincipalId = targetId }),
-                    System.Text.Encoding.UTF8, "application/json");
-
-            using var response = await _http.SendAsync(request,
+                    JsonSerializer.Serialize(payload, JsonOptions),
+                    Encoding.UTF8, "application/json");
+            return await _http.SendAsync(request,
                 HttpCompletionOption.ResponseHeadersRead, cancellationToken);
-            if (response.StatusCode == HttpStatusCode.NotFound)
-                return NotFound<Guid?>();
-            if (action == PrivateTreeMembershipAction.Invite)
-            {
-                if (response.StatusCode != HttpStatusCode.OK)
-                    return Unavailable<Guid?>();
-                using var invitation = await ReadJsonAsync<JsonDocument>(
-                    response, 4096, cancellationToken);
-                return invitation is not null &&
-                    invitation.RootElement.ValueKind == JsonValueKind.Object &&
-                    invitation.RootElement.TryGetProperty("invitationId", out var invitationId) &&
-                    invitationId.ValueKind == JsonValueKind.String &&
-                    Guid.TryParse(invitationId.GetString(), out var parsedId) &&
-                    parsedId != Guid.Empty
-                    ? Success<Guid?>(parsedId)
-                    : Unavailable<Guid?>();
-            }
-
-            return response.StatusCode == HttpStatusCode.NoContent
-                ? Success<Guid?>(null)
-                : Unavailable<Guid?>();
         }
         catch (HttpRequestException)
         {
-            return Unavailable<Guid?>();
+            return null;
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
-            return Unavailable<Guid?>();
+            return null;
         }
     }
 
-    private async Task<IReadOnlySet<PrivateTreeMembershipAction>> GetMembershipActionsAsync(
-        CancellationToken cancellationToken)
+    private static async Task<Guid?> ReadGuidPropertyAsync(
+        HttpResponseMessage response, string propertyName, CancellationToken cancellationToken)
     {
-        try
-        {
-            using var response = await SendAsync(
-                "api/v1/capabilities", null, cancellationToken);
-            if (response.StatusCode != HttpStatusCode.OK)
-                return new HashSet<PrivateTreeMembershipAction>();
-
-            using var capabilities = await ReadJsonAsync<JsonDocument>(
-                response, 4096, cancellationToken);
-            if (capabilities is null ||
-                capabilities.RootElement.ValueKind != JsonValueKind.Object ||
-                !capabilities.RootElement.TryGetProperty(
-                    "membershipActions", out var actions) ||
-                actions.ValueKind != JsonValueKind.Array)
-                return new HashSet<PrivateTreeMembershipAction>();
-
-            return actions.EnumerateArray()
-                .Where(action => action.ValueKind == JsonValueKind.String)
-                .Select(action => action.GetString())
-                .Select(action => action switch
-                {
-                    "invite" => PrivateTreeMembershipAction.Invite,
-                    "accept" => PrivateTreeMembershipAction.AcceptInvitation,
-                    "approve" => PrivateTreeMembershipAction.ApproveMember,
-                    "revoke" => PrivateTreeMembershipAction.RevokeMember,
-                    _ => (PrivateTreeMembershipAction?)null
-                })
-                .Where(action => action.HasValue)
-                .Select(action => action!.Value)
-                .ToHashSet();
-        }
-        catch (HttpRequestException)
-        {
-            return new HashSet<PrivateTreeMembershipAction>();
-        }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-        {
-            return new HashSet<PrivateTreeMembershipAction>();
-        }
+        using var json = await ReadJsonAsync<JsonDocument>(response, 4096, cancellationToken);
+        return json is not null &&
+            json.RootElement.ValueKind == JsonValueKind.Object &&
+            json.RootElement.TryGetProperty(propertyName, out var value) &&
+            value.ValueKind == JsonValueKind.String &&
+            Guid.TryParse(value.GetString(), out var parsedId) &&
+            parsedId != Guid.Empty
+            ? parsedId
+            : null;
     }
 
-    private async Task<HttpResponseMessage> SendAsync(
+    private async Task<HttpResponseMessage?> SendGetSafeAsync(
         string path, string? sessionCookie, CancellationToken cancellationToken)
     {
-        using var request = new HttpRequestMessage(
-            HttpMethod.Get, new Uri(_options.ApiBaseUri!, path));
-        request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
-        request.Headers.CacheControl = new CacheControlHeaderValue { NoCache = true };
-        if (sessionCookie is not null)
-            request.Headers.TryAddWithoutValidation("Cookie", sessionCookie);
-        return await _http.SendAsync(request,
-            HttpCompletionOption.ResponseHeadersRead, cancellationToken);
-    }
-
-    private async Task<HttpResponseMessage?> SendPrivateAsync(
-        HttpContext context, string path, CancellationToken cancellationToken)
-    {
         try
         {
-            return await SendAsync(path, GetSessionCookie(context), cancellationToken);
+            using var request = new HttpRequestMessage(
+                HttpMethod.Get, new Uri(_options.ApiBaseUri!, path));
+            request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+            request.Headers.CacheControl = new CacheControlHeaderValue { NoCache = true };
+            if (sessionCookie is not null)
+                request.Headers.TryAddWithoutValidation("Cookie", sessionCookie);
+            return await _http.SendAsync(request,
+                HttpCompletionOption.ResponseHeadersRead, cancellationToken);
         }
         catch (HttpRequestException)
         {
@@ -366,39 +764,22 @@ public sealed class PrivateTreeApiClient(HttpClient http, PrivateTreeModeOptions
     private async Task<(string Cookie, string Token)?> GetApiAntiforgeryAsync(
         string sessionCookie, CancellationToken cancellationToken)
     {
-        try
-        {
-            using var request = new HttpRequestMessage(HttpMethod.Get,
-                new Uri(_options.ApiBaseUri!, "api/v1/csrf"));
-            request.Headers.TryAddWithoutValidation("Cookie", sessionCookie);
-            request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
-            request.Headers.CacheControl = new CacheControlHeaderValue { NoCache = true };
-            using var response = await _http.SendAsync(request,
-                HttpCompletionOption.ResponseHeadersRead, cancellationToken);
-            if (response.StatusCode != HttpStatusCode.OK)
-                return null;
+        using var response = await SendGetSafeAsync("api/v1/csrf", sessionCookie, cancellationToken);
+        if (response is null || response.StatusCode != HttpStatusCode.OK)
+            return null;
 
-            var cookie = ReadResponseCookie(response, "__Host-FamilyTreeAntiforgery");
-            using var json = await ReadJsonAsync<JsonDocument>(response, 4096, cancellationToken);
-            if (cookie is null || json is null ||
-                json.RootElement.ValueKind != JsonValueKind.Object ||
-                !json.RootElement.TryGetProperty("requestToken", out var requestToken) ||
-                requestToken.ValueKind != JsonValueKind.String ||
-                string.IsNullOrWhiteSpace(requestToken.GetString()) ||
-                requestToken.GetString()!.Length > 4096 ||
-                requestToken.GetString()!.Any(character =>
-                    !char.IsAscii(character) || char.IsControl(character)))
-                return null;
-            return (cookie, requestToken.GetString()!);
-        }
-        catch (HttpRequestException)
-        {
+        var cookie = ReadResponseCookie(response, "__Host-FamilyTreeAntiforgery");
+        using var json = await ReadJsonAsync<JsonDocument>(response, 4096, cancellationToken);
+        if (cookie is null || json is null ||
+            json.RootElement.ValueKind != JsonValueKind.Object ||
+            !json.RootElement.TryGetProperty("requestToken", out var requestToken) ||
+            requestToken.ValueKind != JsonValueKind.String ||
+            string.IsNullOrWhiteSpace(requestToken.GetString()) ||
+            requestToken.GetString()!.Length > 4096 ||
+            requestToken.GetString()!.Any(character =>
+                !char.IsAscii(character) || char.IsControl(character)))
             return null;
-        }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-        {
-            return null;
-        }
+        return (cookie, requestToken.GetString()!);
     }
 
     private static async Task<T?> ReadJsonAsync<T>(

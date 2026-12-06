@@ -6,16 +6,32 @@ using Microsoft.AspNetCore.Antiforgery;
 
 namespace FamilyTree.Web;
 
+public sealed record PrivateWorkspaceInbox(
+    PrivatePersonProposalPage? PendingPeople = null,
+    PrivateRelationshipProposalPage? PendingRelationships = null,
+    PrivateRelationshipProposalPage? ApprovedRelationships = null,
+    PrivateProfileClaimPage? PendingClaims = null,
+    bool Unavailable = false);
+
 public static class PrivateTreeRoutes
 {
-    private const int MaxFormBytes = 4096;
+    private const int MaxFormBytes = 8192;
+    private const string ViewStateCookieName = "FamilyTreePrivateView";
     private static readonly string[] FormFields =
     [
         "__RequestVerificationToken", "action", "familyId", "branchId",
         "query", "centerId", "above", "below", "spouses", "siblings", "social",
-        "membershipAction", "targetId", "confirmRevoke"
+        "membershipAction", "targetId", "confirmRevoke",
+        "displayName", "isLiving", "proposalId", "decision",
+        "fromPersonId", "toPersonId", "relationKind", "associationCategory",
+        "citation", "relationLabel", "startDate", "endDate",
+        "personId", "claimId"
     ];
     private static readonly string[] ToggleFields = ["spouses", "siblings", "social"];
+
+    private sealed record SavedTreeView(
+        Guid FamilyId, Guid BranchId, Guid CenterId,
+        int Above, int Below, bool Spouses, bool Siblings, bool Social);
 
     public static void Map(WebApplication app)
     {
@@ -36,6 +52,30 @@ public static class PrivateTreeRoutes
         SetPrivacyHeaders(context);
         var token = antiforgery.GetAndStoreTokens(context).RequestToken;
         var status = await api.GetStatusAsync(context, context.RequestAborted);
+        if (!status.Available || !status.Authenticated)
+        {
+            ClearViewCookieIfPresent(context);
+            return Results.Content(Render(options, status, token),
+                "text/html; charset=utf-8");
+        }
+
+        if (TryReadViewCookie(context, out var saved))
+        {
+            var tree = await api.EnsureRegisteredAsync(context, context.RequestAborted)
+                ? await api.ReadTreeAsync(context, saved.FamilyId, saved.BranchId,
+                    saved.CenterId, context.RequestAborted)
+                : new PrivateTreeApiResult<AuthorizedTreeProjection>(
+                    PrivateTreeApiResultKind.Unavailable, null);
+            if (tree.Kind == PrivateTreeApiResultKind.Success && tree.Value is not null)
+            {
+                return Results.Content(RenderWorkspace(status, token,
+                    saved.FamilyId, saved.BranchId, null, null, saved.Above, saved.Below,
+                    tree: tree.Value, spouses: saved.Spouses, siblings: saved.Siblings,
+                    social: saved.Social), "text/html; charset=utf-8");
+            }
+            ClearViewCookie(context);
+        }
+
         return Results.Content(Render(options, status, token),
             "text/html; charset=utf-8");
     }
@@ -89,8 +129,11 @@ public static class PrivateTreeRoutes
         var antiforgeryToken = antiforgery.GetAndStoreTokens(context).RequestToken;
         var status = await api.GetStatusAsync(context, context.RequestAborted);
         if (!status.Available || !status.Authenticated)
+        {
+            ClearViewCookieIfPresent(context);
             return Results.Content(Render(options, status, antiforgeryToken),
                 "text/html; charset=utf-8");
+        }
 
         var above = ReadDepth(form, "above");
         var below = ReadDepth(form, "below");
@@ -107,6 +150,7 @@ public static class PrivateTreeRoutes
                 if (!HasShape(form, ["__RequestVerificationToken", "action", "familyId",
                         "branchId", "above", "below"]))
                     return Results.BadRequest();
+                ClearViewCookieIfPresent(context);
                 return Results.Content(RenderWorkspace(status, antiforgeryToken,
                     familyId, branchId, null, null, above.Value, below.Value,
                     spouses: spouses.Value, siblings: siblings.Value, social: social.Value),
@@ -147,6 +191,9 @@ public static class PrivateTreeRoutes
                         social: social.Value), "text/html; charset=utf-8");
                 var tree = await api.ReadTreeAsync(context, familyId, branchId,
                     centerId, context.RequestAborted);
+                if (tree.Kind == PrivateTreeApiResultKind.Success && tree.Value is not null)
+                    SetViewCookie(context, new SavedTreeView(familyId, branchId, centerId,
+                        above.Value, below.Value, spouses.Value, siblings.Value, social.Value));
                 return Results.Content(RenderWorkspace(status, antiforgeryToken,
                     familyId, branchId, null, null, above.Value, below.Value,
                     tree.Kind != PrivateTreeApiResultKind.Success,
@@ -188,10 +235,314 @@ public static class PrivateTreeRoutes
                         ? membership.Value : null,
                     spouses: spouses.Value, siblings: siblings.Value, social: social.Value),
                     "text/html; charset=utf-8");
+            case "propose-person":
+                if (!HasShape(form, ["__RequestVerificationToken", "action", "familyId",
+                        "branchId", "above", "below", "displayName"], "isLiving"))
+                    return Results.BadRequest();
+                if (!Single(form, "displayName", out var displayName) ||
+                    string.IsNullOrWhiteSpace(displayName) || displayName.Trim().Length > 200)
+                    return Results.BadRequest();
+                var isLiving = ReadToggle(form, "isLiving", true);
+                if (isLiving is null)
+                    return Results.BadRequest();
+                if (!status.SupportsMutation(PrivateTreeMutationCapability.PersonPropose))
+                    return RenderActionResult(status, antiforgeryToken, familyId, branchId,
+                        above.Value, below.Value, spouses.Value, siblings.Value, social.Value,
+                        "Editing request unavailable.");
+                var proposedPerson = await api.EnsureRegisteredAsync(context, context.RequestAborted)
+                    ? await api.ProposePersonAsync(context, familyId, branchId,
+                        displayName.Trim(), isLiving.Value, context.RequestAborted)
+                    : new PrivateTreeApiResult<Guid?>(PrivateTreeApiResultKind.Unavailable, null);
+                return RenderActionResult(status, antiforgeryToken, familyId, branchId,
+                    above.Value, below.Value, spouses.Value, siblings.Value, social.Value,
+                    proposedPerson.Kind == PrivateTreeApiResultKind.Success
+                        ? "Person proposal submitted for review."
+                        : "Editing request unavailable.",
+                    proposedPerson.Kind == PrivateTreeApiResultKind.Success
+                        ? proposedPerson.Value : null);
+            case "propose-relationship":
+                if (!HasShape(form, ["__RequestVerificationToken", "action", "familyId",
+                        "branchId", "above", "below", "fromPersonId", "toPersonId",
+                        "relationKind", "associationCategory", "citation"],
+                        "relationLabel", "startDate", "endDate"))
+                    return Results.BadRequest();
+                if (!TryReadGuidField(form, "fromPersonId", out var fromPersonId) ||
+                    !TryReadGuidField(form, "toPersonId", out var toPersonId) ||
+                    fromPersonId == toPersonId ||
+                    !Single(form, "relationKind", out var kindText) ||
+                    !TryParseEnumName<RelationKind>(kindText, out var relationKind) ||
+                    !Single(form, "associationCategory", out var categoryText) ||
+                    !TryParseEnumName<AssociationCategory>(categoryText, out var associationCategory) ||
+                    !Single(form, "citation", out var citation) ||
+                    string.IsNullOrWhiteSpace(citation) || citation.Trim().Length > 300 ||
+                    !TryReadOptionalText(form, "relationLabel", 120, out var relationLabel) ||
+                    (relationKind == RelationKind.Other && relationLabel is null) ||
+                    !TryReadOptionalDate(form, "startDate", out var startDate) ||
+                    !TryReadOptionalDate(form, "endDate", out var endDate) ||
+                    (startDate is not null && endDate is not null && endDate < startDate))
+                    return Results.BadRequest();
+                if (!status.SupportsMutation(PrivateTreeMutationCapability.RelationshipPropose))
+                    return RenderActionResult(status, antiforgeryToken, familyId, branchId,
+                        above.Value, below.Value, spouses.Value, siblings.Value, social.Value,
+                        "Editing request unavailable.");
+                var proposedRel = await api.EnsureRegisteredAsync(context, context.RequestAborted)
+                    ? await api.ProposeRelationshipAsync(context, familyId, branchId,
+                        fromPersonId, toPersonId, relationKind, associationCategory,
+                        citation.Trim(), relationLabel, startDate, endDate,
+                        context.RequestAborted)
+                    : new PrivateTreeApiResult<Guid?>(PrivateTreeApiResultKind.Unavailable, null);
+                return RenderActionResult(status, antiforgeryToken, familyId, branchId,
+                    above.Value, below.Value, spouses.Value, siblings.Value, social.Value,
+                    proposedRel.Kind == PrivateTreeApiResultKind.Success
+                        ? "Relationship proposal submitted for review."
+                        : "Editing request unavailable.",
+                    proposedRel.Kind == PrivateTreeApiResultKind.Success
+                        ? proposedRel.Value : null);
+            case "load-inbox":
+                if (!HasShape(form, ["__RequestVerificationToken", "action", "familyId",
+                        "branchId", "above", "below"]))
+                    return Results.BadRequest();
+                if (!HasAnyInboxCapability(status))
+                    return RenderActionResult(status, antiforgeryToken, familyId, branchId,
+                        above.Value, below.Value, spouses.Value, siblings.Value, social.Value,
+                        "Moderation inbox unavailable.");
+                if (!await api.EnsureRegisteredAsync(context, context.RequestAborted))
+                    return RenderActionResult(status, antiforgeryToken, familyId, branchId,
+                        above.Value, below.Value, spouses.Value, siblings.Value, social.Value,
+                        "Moderation inbox unavailable.", inbox: new PrivateWorkspaceInbox(Unavailable: true));
+                var inbox = await LoadInboxAsync(context, api, status, familyId, branchId,
+                    context.RequestAborted);
+                return RenderActionResult(status, antiforgeryToken, familyId, branchId,
+                    above.Value, below.Value, spouses.Value, siblings.Value, social.Value,
+                    inbox.Unavailable ? "Moderation inbox unavailable." : "Moderation inbox updated.",
+                    inbox: inbox);
+            case "review-person":
+                if (!HasShape(form, ["__RequestVerificationToken", "action", "familyId",
+                        "branchId", "above", "below", "proposalId", "decision"]))
+                    return Results.BadRequest();
+                if (!TryReadGuidField(form, "proposalId", out var reviewPersonId) ||
+                    !TryReadDecision(form, out var approvePerson))
+                    return Results.BadRequest();
+                if (!status.SupportsMutation(PrivateTreeMutationCapability.PersonReview))
+                    return RenderActionResult(status, antiforgeryToken, familyId, branchId,
+                        above.Value, below.Value, spouses.Value, siblings.Value, social.Value,
+                        "Moderation request unavailable.");
+                var personReviewed = await api.EnsureRegisteredAsync(context, context.RequestAborted)
+                    ? await api.ReviewPersonProposalAsync(context, familyId, branchId,
+                        reviewPersonId, approvePerson, context.RequestAborted)
+                    : new PrivateTreeApiResult<bool>(PrivateTreeApiResultKind.Unavailable, false);
+                return RenderActionResult(status, antiforgeryToken, familyId, branchId,
+                    above.Value, below.Value, spouses.Value, siblings.Value, social.Value,
+                    personReviewed.Kind == PrivateTreeApiResultKind.Success
+                        ? "Person proposal decision recorded."
+                        : "Moderation request unavailable.");
+            case "undo-person":
+                if (!HasShape(form, ["__RequestVerificationToken", "action", "familyId",
+                        "branchId", "above", "below", "proposalId"]))
+                    return Results.BadRequest();
+                if (!TryReadGuidField(form, "proposalId", out var undoPersonId))
+                    return Results.BadRequest();
+                if (!status.SupportsMutation(PrivateTreeMutationCapability.PersonUndo))
+                    return RenderActionResult(status, antiforgeryToken, familyId, branchId,
+                        above.Value, below.Value, spouses.Value, siblings.Value, social.Value,
+                        "Moderation request unavailable.");
+                var personUndone = await api.EnsureRegisteredAsync(context, context.RequestAborted)
+                    ? await api.UndoPersonProposalAsync(context, familyId, branchId,
+                        undoPersonId, context.RequestAborted)
+                    : new PrivateTreeApiResult<bool>(PrivateTreeApiResultKind.Unavailable, false);
+                return RenderActionResult(status, antiforgeryToken, familyId, branchId,
+                    above.Value, below.Value, spouses.Value, siblings.Value, social.Value,
+                    personUndone.Kind == PrivateTreeApiResultKind.Success
+                        ? "Person proposal undone."
+                        : "Moderation request unavailable.");
+            case "review-relationship":
+                if (!HasShape(form, ["__RequestVerificationToken", "action", "familyId",
+                        "branchId", "above", "below", "proposalId", "decision"]))
+                    return Results.BadRequest();
+                if (!TryReadGuidField(form, "proposalId", out var reviewRelId) ||
+                    !TryReadDecision(form, out var approveRel))
+                    return Results.BadRequest();
+                if (!status.SupportsMutation(PrivateTreeMutationCapability.RelationshipReview))
+                    return RenderActionResult(status, antiforgeryToken, familyId, branchId,
+                        above.Value, below.Value, spouses.Value, siblings.Value, social.Value,
+                        "Moderation request unavailable.");
+                var relReviewed = await api.EnsureRegisteredAsync(context, context.RequestAborted)
+                    ? await api.ReviewRelationshipProposalAsync(context, familyId, branchId,
+                        reviewRelId, approveRel, context.RequestAborted)
+                    : new PrivateTreeApiResult<bool>(PrivateTreeApiResultKind.Unavailable, false);
+                return RenderActionResult(status, antiforgeryToken, familyId, branchId,
+                    above.Value, below.Value, spouses.Value, siblings.Value, social.Value,
+                    relReviewed.Kind == PrivateTreeApiResultKind.Success
+                        ? "Relationship proposal decision recorded."
+                        : "Moderation request unavailable.");
+            case "undo-relationship":
+                if (!HasShape(form, ["__RequestVerificationToken", "action", "familyId",
+                        "branchId", "above", "below", "proposalId"]))
+                    return Results.BadRequest();
+                if (!TryReadGuidField(form, "proposalId", out var undoRelId))
+                    return Results.BadRequest();
+                if (!status.SupportsMutation(PrivateTreeMutationCapability.RelationshipUndo))
+                    return RenderActionResult(status, antiforgeryToken, familyId, branchId,
+                        above.Value, below.Value, spouses.Value, siblings.Value, social.Value,
+                        "Moderation request unavailable.");
+                var relUndone = await api.EnsureRegisteredAsync(context, context.RequestAborted)
+                    ? await api.UndoRelationshipProposalAsync(context, familyId, branchId,
+                        undoRelId, context.RequestAborted)
+                    : new PrivateTreeApiResult<bool>(PrivateTreeApiResultKind.Unavailable, false);
+                return RenderActionResult(status, antiforgeryToken, familyId, branchId,
+                    above.Value, below.Value, spouses.Value, siblings.Value, social.Value,
+                    relUndone.Kind == PrivateTreeApiResultKind.Success
+                        ? "Relationship proposal undone."
+                        : "Moderation request unavailable.");
+            case "propose-claim":
+                if (!HasShape(form, ["__RequestVerificationToken", "action", "familyId",
+                        "branchId", "above", "below", "personId"]))
+                    return Results.BadRequest();
+                if (!TryReadGuidField(form, "personId", out var claimPersonId))
+                    return Results.BadRequest();
+                if (!status.SupportsProfileClaim(PrivateTreeProfileClaimCapability.Propose))
+                    return RenderActionResult(status, antiforgeryToken, familyId, branchId,
+                        above.Value, below.Value, spouses.Value, siblings.Value, social.Value,
+                        "Profile claim request unavailable.");
+                var proposedClaim = await api.EnsureRegisteredAsync(context, context.RequestAborted)
+                    ? await api.ProposeProfileClaimAsync(context, familyId, branchId,
+                        claimPersonId, context.RequestAborted)
+                    : new PrivateTreeApiResult<PrivateProfileClaim>(
+                        PrivateTreeApiResultKind.Unavailable, null);
+                return RenderActionResult(status, antiforgeryToken, familyId, branchId,
+                    above.Value, below.Value, spouses.Value, siblings.Value, social.Value,
+                    proposedClaim.Kind == PrivateTreeApiResultKind.Success
+                        ? "Profile claim submitted."
+                        : "Profile claim request unavailable.",
+                    proposedClaim.Kind == PrivateTreeApiResultKind.Success
+                        ? proposedClaim.Value?.Id : null);
+            case "review-claim":
+                if (!HasShape(form, ["__RequestVerificationToken", "action", "familyId",
+                        "branchId", "above", "below", "claimId", "decision"]))
+                    return Results.BadRequest();
+                if (!TryReadGuidField(form, "claimId", out var reviewClaimId) ||
+                    !TryReadDecision(form, out var approveClaim))
+                    return Results.BadRequest();
+                if (!status.SupportsProfileClaim(PrivateTreeProfileClaimCapability.Review))
+                    return RenderActionResult(status, antiforgeryToken, familyId, branchId,
+                        above.Value, below.Value, spouses.Value, siblings.Value, social.Value,
+                        "Profile claim request unavailable.");
+                var reviewedClaim = await api.EnsureRegisteredAsync(context, context.RequestAborted)
+                    ? await api.ReviewProfileClaimAsync(context, familyId,
+                        reviewClaimId, approveClaim, context.RequestAborted)
+                    : new PrivateTreeApiResult<PrivateProfileClaim>(
+                        PrivateTreeApiResultKind.Unavailable, null);
+                return RenderActionResult(status, antiforgeryToken, familyId, branchId,
+                    above.Value, below.Value, spouses.Value, siblings.Value, social.Value,
+                    reviewedClaim.Kind == PrivateTreeApiResultKind.Success
+                        ? "Profile claim decision recorded."
+                        : "Profile claim request unavailable.");
+            case "withdraw-claim":
+                if (!HasShape(form, ["__RequestVerificationToken", "action", "familyId",
+                        "branchId", "above", "below", "claimId"]))
+                    return Results.BadRequest();
+                if (!TryReadGuidField(form, "claimId", out var withdrawClaimId))
+                    return Results.BadRequest();
+                if (!status.SupportsProfileClaim(PrivateTreeProfileClaimCapability.Withdraw))
+                    return RenderActionResult(status, antiforgeryToken, familyId, branchId,
+                        above.Value, below.Value, spouses.Value, siblings.Value, social.Value,
+                        "Profile claim request unavailable.");
+                var withdrawnClaim = await api.EnsureRegisteredAsync(context, context.RequestAborted)
+                    ? await api.WithdrawProfileClaimAsync(context, familyId,
+                        withdrawClaimId, context.RequestAborted)
+                    : new PrivateTreeApiResult<PrivateProfileClaim>(
+                        PrivateTreeApiResultKind.Unavailable, null);
+                return RenderActionResult(status, antiforgeryToken, familyId, branchId,
+                    above.Value, below.Value, spouses.Value, siblings.Value, social.Value,
+                    withdrawnClaim.Kind == PrivateTreeApiResultKind.Success
+                        ? "Profile claim withdrawn."
+                        : "Profile claim request unavailable.");
             default:
                 return Results.BadRequest();
         }
     }
+
+    private static IResult RenderActionResult(
+        PrivateTreeApiStatus status,
+        string? token,
+        Guid familyId,
+        Guid branchId,
+        int above,
+        int below,
+        bool spouses,
+        bool siblings,
+        bool social,
+        string message,
+        Guid? referenceId = null,
+        PrivateWorkspaceInbox? inbox = null) =>
+        Results.Content(RenderWorkspace(status, token, familyId, branchId, null, null,
+            above, below, spouses: spouses, siblings: siblings, social: social,
+            actionMessage: message, actionReferenceId: referenceId, inbox: inbox),
+            "text/html; charset=utf-8");
+
+    private static async Task<PrivateWorkspaceInbox> LoadInboxAsync(
+        HttpContext context,
+        PrivateTreeApiClient api,
+        PrivateTreeApiStatus status,
+        Guid familyId,
+        Guid branchId,
+        CancellationToken cancellationToken)
+    {
+        PrivatePersonProposalPage? pendingPeople = null;
+        PrivateRelationshipProposalPage? pendingRelationships = null;
+        PrivateRelationshipProposalPage? approvedRelationships = null;
+        PrivateProfileClaimPage? pendingClaims = null;
+        var anySucceeded = false;
+
+        if (status.SupportsMutation(PrivateTreeMutationCapability.PersonReview))
+        {
+            var result = await api.ListPendingPersonProposalsAsync(
+                context, familyId, branchId, cancellationToken);
+            if (result.Kind == PrivateTreeApiResultKind.Success)
+            {
+                pendingPeople = result.Value;
+                anySucceeded = true;
+            }
+        }
+        if (status.SupportsMutation(PrivateTreeMutationCapability.RelationshipReview))
+        {
+            var result = await api.ListPendingRelationshipProposalsAsync(
+                context, familyId, branchId, cancellationToken);
+            if (result.Kind == PrivateTreeApiResultKind.Success)
+            {
+                pendingRelationships = result.Value;
+                anySucceeded = true;
+            }
+        }
+        if (status.SupportsMutation(PrivateTreeMutationCapability.RelationshipUndo))
+        {
+            var result = await api.ListApprovedRelationshipsForUndoAsync(
+                context, familyId, branchId, cancellationToken);
+            if (result.Kind == PrivateTreeApiResultKind.Success)
+            {
+                approvedRelationships = result.Value;
+                anySucceeded = true;
+            }
+        }
+        if (status.SupportsProfileClaim(PrivateTreeProfileClaimCapability.ListPending))
+        {
+            var result = await api.ListPendingProfileClaimsAsync(
+                context, familyId, cancellationToken);
+            if (result.Kind == PrivateTreeApiResultKind.Success)
+            {
+                pendingClaims = result.Value;
+                anySucceeded = true;
+            }
+        }
+        return new(pendingPeople, pendingRelationships, approvedRelationships,
+            pendingClaims, Unavailable: !anySucceeded);
+    }
+
+    private static bool HasAnyInboxCapability(PrivateTreeApiStatus status) =>
+        status.SupportsMutation(PrivateTreeMutationCapability.PersonReview) ||
+        status.SupportsMutation(PrivateTreeMutationCapability.RelationshipReview) ||
+        status.SupportsMutation(PrivateTreeMutationCapability.RelationshipUndo) ||
+        status.SupportsProfileClaim(PrivateTreeProfileClaimCapability.ListPending);
 
     private static string Render(
         PrivateTreeModeOptions options, PrivateTreeApiStatus status, string? token)
@@ -200,13 +551,13 @@ public static class PrivateTreeRoutes
         html.Append("<h1>Private family tree</h1>");
         if (!status.Available)
         {
-            html.Append("<p role='status'>Private sign-in is unavailable. The configured local API could not be reached securely.</p>");
+            html.Append("<p role='status' aria-live='polite' aria-atomic='true'>Private sign-in is unavailable. The configured local API could not be reached securely.</p>");
         }
         else if (!status.Authenticated)
         {
             if (status.SignInProviders.Count == 0)
             {
-                html.Append("<p role='status'>No sign-in providers are configured. Private access remains unavailable.</p>");
+                html.Append("<p role='status' aria-live='polite' aria-atomic='true'>No sign-in providers are configured. Private access remains unavailable.</p>");
             }
             else
             {
@@ -224,7 +575,7 @@ public static class PrivateTreeRoutes
         }
         else
         {
-            html.Append("<p role='status'>Your sign-in is verified. Family and branch access are checked by the API for each request.</p>");
+            html.Append("<p role='status' aria-live='polite' aria-atomic='true'>Your sign-in is verified. Family and branch access are checked by the API for each request.</p>");
             AppendScopeForm(html, token, "open", Guid.Empty, Guid.Empty, 4, 4,
                 true, true, false,
                 includeScopeInputs: true);
@@ -249,14 +600,17 @@ public static class PrivateTreeRoutes
         Guid? invitationId = null,
         bool spouses = true,
         bool siblings = true,
-        bool social = false)
+        bool social = false,
+        string? actionMessage = null,
+        Guid? actionReferenceId = null,
+        PrivateWorkspaceInbox? inbox = null)
     {
         var html = StartPage();
         html.Append("<h1>Private family tree</h1>")
-            .Append("<p role='status'>Only records returned by the authenticated API are shown. Unknown, forbidden, or revoked access is not disclosed.</p>");
+            .Append("<p role='status' aria-live='polite' aria-atomic='true'>Only records returned by the authenticated API are shown. Unknown, forbidden, or revoked access is not disclosed.</p>");
         if (!status.Available || !status.Authenticated)
         {
-            html.Append("<p role='status'>The authenticated private API is unavailable. No family data is shown.</p>");
+            html.Append("<p role='status' aria-live='polite' aria-atomic='true'>The authenticated private API is unavailable. No family data is shown.</p>");
             html.Append("<p><a href='/private'>Return to sign-in</a></p>");
             return EndPage(html);
         }
@@ -280,12 +634,12 @@ public static class PrivateTreeRoutes
 
         if (unavailable)
         {
-            html.Append("<p role='status'>Private records are unavailable. Try again or check the selected family and branch.</p>");
+            html.Append("<p role='status' aria-live='polite' aria-atomic='true'>Private records are unavailable. Try again or check the selected family and branch.</p>");
         }
         else if (people is not null)
         {
             if (people.Count == 0)
-                html.Append("<p role='status'>No authorized people matched this search.</p>");
+                html.Append("<p role='status' aria-live='polite' aria-atomic='true'>No authorized people matched this search.</p>");
             else
             {
                 html.Append("<h2>Authorized search results</h2><ul>");
@@ -303,10 +657,22 @@ public static class PrivateTreeRoutes
 
         if (membershipMessage is not null)
         {
-            html.Append("<p role='status'>").Append(WebUtility.HtmlEncode(membershipMessage));
+            html.Append("<p role='status' aria-live='polite' aria-atomic='true'>")
+                .Append(WebUtility.HtmlEncode(membershipMessage));
             if (invitationId is { } createdInvitation)
                 html.Append(" Invitation ID: <code>")
                     .Append(WebUtility.HtmlEncode(createdInvitation.ToString("D")))
+                    .Append("</code>");
+            html.Append("</p>");
+        }
+
+        if (actionMessage is not null)
+        {
+            html.Append("<p role='status' aria-live='polite' aria-atomic='true'>")
+                .Append(WebUtility.HtmlEncode(actionMessage));
+            if (actionReferenceId is { } refId)
+                html.Append(" Reference ID: <code>")
+                    .Append(WebUtility.HtmlEncode(refId.ToString("D")))
                     .Append("</code>");
             html.Append("</p>");
         }
@@ -315,6 +681,12 @@ public static class PrivateTreeRoutes
             AppendTree(html, token, familyId, branchId, tree, above, below,
                 spouses, siblings, social);
 
+        AppendEditingControls(html, token, familyId, branchId, above, below,
+            spouses, siblings, social, status.MutationCapabilities);
+        AppendModerationInbox(html, token, familyId, branchId, above, below,
+            spouses, siblings, social, status, inbox);
+        AppendProfileClaimControls(html, token, familyId, branchId, above, below,
+            spouses, siblings, social, status.ProfileClaimCapabilities, inbox?.PendingClaims);
         AppendMembershipControls(html, token, familyId, branchId, above, below,
             spouses, siblings, social, status.MembershipActions);
         html.Append("<p><a href='/'>Return to FamilyTree</a></p>");
@@ -476,6 +848,7 @@ public static class PrivateTreeRoutes
                 visible.Contains(connection.FirstPersonId) &&
                 visible.Contains(connection.SecondPersonId)).ToArray());
         var options = new TreeOptions(above, below, spouses, siblings, social);
+        html.Append("<a class='skip' href='#visible-people'>Skip to visible people</a>");
         html.Append(FictionalSvgTree.Render(graph, options, "/private", false,
             recenterLinks: false));
         html.Append("<form method='post' action='/private'>");
@@ -497,9 +870,9 @@ public static class PrivateTreeRoutes
         AppendHidden(html, "centerId", tree.CenterPersonId.ToString("D"));
         AppendDepthSelect(html, "above", "Generations above", above);
         AppendDepthSelect(html, "below", "Generations below", below);
-        AppendDisplayToggles(html, spouses, siblings, social);
+        AppendDisplayToggles(html, spouses, siblings, social, "tree");
         html.Append("<button type='submit'>Update depth</button></form>")
-            .Append("<h2 id='visible-people'>Visible people</h2>")
+            .Append("<h2 id='visible-people' tabindex='-1'>Visible people</h2>")
             .Append("<table><caption>Authorized people in the selected generations</caption>")
             .Append("<thead><tr><th scope='col'>Person</th><th scope='col'>Relative generation</th><th scope='col'>Action</th></tr></thead><tbody>");
         foreach (var node in nodes)
@@ -513,8 +886,6 @@ public static class PrivateTreeRoutes
             html.Append("</td></tr>");
         }
         html.Append("</tbody></table>");
-        if (above == 4 && below == 4)
-            html.Append("<p>The API currently returns up to four generations in each direction; lower values limit the displayed authorized projection.</p>");
     }
 
     private static void AppendRecenterForm(
@@ -549,7 +920,7 @@ public static class PrivateTreeRoutes
         html.Append("<label for='").Append(name).Append("'>")
             .Append(label).Append("</label><select id='").Append(name)
             .Append("' name='").Append(name).Append("'>");
-        for (var depth = 0; depth <= 4; depth++)
+        for (var depth = 0; depth <= 8; depth++)
             html.Append("<option value='").Append(depth)
                 .Append(depth == value ? "' selected>" : "'>")
                 .Append(depth).Append("</option>");
@@ -564,9 +935,9 @@ public static class PrivateTreeRoutes
             idPrefix + "-spouses");
         AppendToggleSelect(html, "siblings", "Sibling branches", siblings,
             idPrefix + "-siblings");
-        AppendHidden(html, "social", social.ToString().ToLowerInvariant());
+        AppendToggleSelect(html, "social", "Social connections", social,
+            idPrefix + "-social");
         html.Append("</fieldset>");
-        html.Append("<p>Social connections are unavailable because the authorized tree API currently omits them.</p>");
     }
 
     private static void AppendToggleSelect(
@@ -587,6 +958,376 @@ public static class PrivateTreeRoutes
         AppendHidden(html, "spouses", spouses.ToString().ToLowerInvariant());
         AppendHidden(html, "siblings", siblings.ToString().ToLowerInvariant());
         AppendHidden(html, "social", social.ToString().ToLowerInvariant());
+    }
+
+    private static void AppendWorkspaceContext(
+        StringBuilder html, string? token, string action,
+        Guid familyId, Guid branchId, int above, int below,
+        bool spouses, bool siblings, bool social)
+    {
+        AppendToken(html, token);
+        AppendHidden(html, "action", action);
+        AppendHidden(html, "familyId", familyId.ToString("D"));
+        AppendHidden(html, "branchId", branchId.ToString("D"));
+        AppendHidden(html, "above", above.ToString(CultureInfo.InvariantCulture));
+        AppendHidden(html, "below", below.ToString(CultureInfo.InvariantCulture));
+        AppendToggleValues(html, spouses, siblings, social);
+    }
+
+    private static void AppendEditingControls(
+        StringBuilder html,
+        string? token,
+        Guid familyId,
+        Guid branchId,
+        int above,
+        int below,
+        bool spouses,
+        bool siblings,
+        bool social,
+        IReadOnlySet<PrivateTreeMutationCapability>? capabilities)
+    {
+        if (capabilities is null)
+            return;
+        var canProposePerson = capabilities.Contains(PrivateTreeMutationCapability.PersonPropose);
+        var canProposeRel = capabilities.Contains(PrivateTreeMutationCapability.RelationshipPropose);
+        if (!canProposePerson && !canProposeRel)
+            return;
+
+        html.Append("<section aria-labelledby='editing-controls'><h2 id='editing-controls'>Propose genealogy edits</h2>")
+            .Append("<p>Submitted proposals stay pending until an independent authorized moderator approves them.</p>");
+
+        if (canProposePerson)
+        {
+            html.Append("<form method='post' action='/private' aria-label='Propose person'>");
+            AppendWorkspaceContext(html, token, "propose-person",
+                familyId, branchId, above, below, spouses, siblings, social);
+            html.Append("<label for='propose-person-name'>Display name</label>")
+                .Append("<input id='propose-person-name' name='displayName' type='text' maxlength='200' autocomplete='off' required>")
+                .Append("<label for='propose-person-living'>Living status</label>")
+                .Append("<select id='propose-person-living' name='isLiving'>")
+                .Append("<option value='true' selected>Living</option>")
+                .Append("<option value='false'>Historical / deceased</option></select>")
+                .Append("<button type='submit'>Propose person</button></form>");
+        }
+
+        if (canProposeRel)
+        {
+            html.Append("<form method='post' action='/private' aria-label='Propose relationship'>");
+            AppendWorkspaceContext(html, token, "propose-relationship",
+                familyId, branchId, above, below, spouses, siblings, social);
+            html.Append("<label for='rel-from'>From person ID</label>")
+                .Append("<input id='rel-from' name='fromPersonId' type='text' autocomplete='off' required>")
+                .Append("<label for='rel-to'>To person ID</label>")
+                .Append("<input id='rel-to' name='toPersonId' type='text' autocomplete='off' required>")
+                .Append("<label for='rel-kind'>Relationship kind</label>")
+                .Append("<select id='rel-kind' name='relationKind'>")
+                .Append("<option value='Parent'>Parent</option>")
+                .Append("<option value='Spouse'>Spouse</option>")
+                .Append("<option value='Partner'>Partner</option>")
+                .Append("<option value='Sibling'>Sibling</option>")
+                .Append("<option value='Friend'>Friend</option>")
+                .Append("<option value='Neighbor'>Neighbor</option>")
+                .Append("<option value='Mentor'>Mentor</option>")
+                .Append("<option value='Other'>Other</option></select>")
+                .Append("<label for='rel-category'>Association category</label>")
+                .Append("<select id='rel-category' name='associationCategory'>")
+                .Append("<option value='Genealogical'>Genealogical</option>")
+                .Append("<option value='Social'>Social</option></select>")
+                .Append("<label for='rel-citation'>Source citation</label>")
+                .Append("<input id='rel-citation' name='citation' type='text' maxlength='300' autocomplete='off' required>")
+                .Append("<label for='rel-label'>Custom label (required for Other)</label>")
+                .Append("<input id='rel-label' name='relationLabel' type='text' maxlength='120' autocomplete='off'>")
+                .Append("<label for='rel-start'>Start date (optional)</label>")
+                .Append("<input id='rel-start' name='startDate' type='date'>")
+                .Append("<label for='rel-end'>End date (optional)</label>")
+                .Append("<input id='rel-end' name='endDate' type='date'>")
+                .Append("<button type='submit'>Propose relationship</button></form>");
+        }
+
+        html.Append("</section>");
+    }
+
+    private static void AppendModerationInbox(
+        StringBuilder html,
+        string? token,
+        Guid familyId,
+        Guid branchId,
+        int above,
+        int below,
+        bool spouses,
+        bool siblings,
+        bool social,
+        PrivateTreeApiStatus status,
+        PrivateWorkspaceInbox? inbox)
+    {
+        var canReviewPerson = status.SupportsMutation(PrivateTreeMutationCapability.PersonReview);
+        var canUndoPerson = status.SupportsMutation(PrivateTreeMutationCapability.PersonUndo);
+        var canReviewRel = status.SupportsMutation(PrivateTreeMutationCapability.RelationshipReview);
+        var canUndoRel = status.SupportsMutation(PrivateTreeMutationCapability.RelationshipUndo);
+        if (!canReviewPerson && !canUndoPerson && !canReviewRel && !canUndoRel)
+            return;
+
+        html.Append("<section aria-labelledby='moderation-inbox'><h2 id='moderation-inbox'>Moderation inbox</h2>")
+            .Append("<p>Independent moderator approval is enforced by the API; authors cannot approve their own proposals.</p>");
+
+        if (HasAnyInboxCapability(status))
+        {
+            html.Append("<form method='post' action='/private'>");
+            AppendWorkspaceContext(html, token, "load-inbox",
+                familyId, branchId, above, below, spouses, siblings, social);
+            html.Append("<button type='submit'>Load moderation inbox</button></form>");
+        }
+
+        if (canReviewPerson)
+        {
+            if (inbox?.PendingPeople is { } peoplePage)
+            {
+                html.Append("<h3>Pending person proposals</h3>");
+                if (peoplePage.Entries.Count == 0)
+                    html.Append("<p>No pending person proposals.</p>");
+                else
+                {
+                    html.Append("<table><caption>Pending person proposals</caption>")
+                        .Append("<thead><tr><th scope='col'>Name</th><th scope='col'>Proposal ID</th><th scope='col'>Decision</th></tr></thead><tbody>");
+                    foreach (var entry in peoplePage.Entries)
+                    {
+                        html.Append("<tr><td>").Append(WebUtility.HtmlEncode(entry.DisplayName))
+                            .Append("</td><td><code>").Append(entry.ProposalId.ToString("D"))
+                            .Append("</code></td><td>");
+                        AppendDecisionButtons(html, token, "review-person", "proposalId",
+                            entry.ProposalId, familyId, branchId, above, below,
+                            spouses, siblings, social);
+                        html.Append("</td></tr>");
+                    }
+                    html.Append("</tbody></table>");
+                }
+            }
+            AppendDirectDecisionForm(html, token, "review-person", "proposalId",
+                "Person proposal ID", "Review person proposal",
+                familyId, branchId, above, below, spouses, siblings, social);
+        }
+
+        if (canUndoPerson)
+        {
+            AppendDirectUndoForm(html, token, "undo-person", "Person proposal ID to undo",
+                "Undo person proposal", familyId, branchId, above, below,
+                spouses, siblings, social);
+        }
+
+        if (canReviewRel)
+        {
+            if (inbox?.PendingRelationships is { } relPage)
+            {
+                html.Append("<h3>Pending relationship proposals</h3>");
+                if (relPage.Entries.Count == 0)
+                    html.Append("<p>No pending relationship proposals.</p>");
+                else
+                {
+                    html.Append("<table><caption>Pending relationship proposals</caption>")
+                        .Append("<thead><tr><th scope='col'>Details</th><th scope='col'>Proposal ID</th><th scope='col'>Decision</th></tr></thead><tbody>");
+                    foreach (var entry in relPage.Entries)
+                    {
+                        html.Append("<tr><td>");
+                        if (entry.Provenance is { } p)
+                            html.Append(WebUtility.HtmlEncode(p.Kind))
+                                .Append(" (").Append(WebUtility.HtmlEncode(p.Category))
+                                .Append(") — ").Append(WebUtility.HtmlEncode(p.Citation));
+                        else
+                            html.Append("Unreadable proposal content");
+                        html.Append("</td><td><code>").Append(entry.ProposalId.ToString("D"))
+                            .Append("</code></td><td>");
+                        AppendDecisionButtons(html, token, "review-relationship", "proposalId",
+                            entry.ProposalId, familyId, branchId, above, below,
+                            spouses, siblings, social);
+                        html.Append("</td></tr>");
+                    }
+                    html.Append("</tbody></table>");
+                }
+            }
+            AppendDirectDecisionForm(html, token, "review-relationship", "proposalId",
+                "Relationship proposal ID", "Review relationship proposal",
+                familyId, branchId, above, below, spouses, siblings, social);
+        }
+
+        if (canUndoRel)
+        {
+            if (inbox?.ApprovedRelationships is { } approvedPage && approvedPage.Entries.Count > 0)
+            {
+                html.Append("<h3>Approved relationships eligible for undo</h3>")
+                    .Append("<table><caption>Approved relationships</caption>")
+                    .Append("<thead><tr><th scope='col'>Details</th><th scope='col'>Proposal ID</th><th scope='col'>Action</th></tr></thead><tbody>");
+                foreach (var entry in approvedPage.Entries)
+                {
+                    html.Append("<tr><td>")
+                        .Append(entry.Provenance is { } p
+                            ? WebUtility.HtmlEncode(p.Kind + " — " + p.Citation)
+                            : "Approved relationship")
+                        .Append("</td><td><code>").Append(entry.ProposalId.ToString("D"))
+                        .Append("</code></td><td><form method='post' action='/private'>");
+                    AppendWorkspaceContext(html, token, "undo-relationship",
+                        familyId, branchId, above, below, spouses, siblings, social);
+                    AppendHidden(html, "proposalId", entry.ProposalId.ToString("D"));
+                    html.Append("<button type='submit'>Undo</button></form></td></tr>");
+                }
+                html.Append("</tbody></table>");
+            }
+            AppendDirectUndoForm(html, token, "undo-relationship",
+                "Relationship proposal ID to undo", "Undo relationship proposal",
+                familyId, branchId, above, below, spouses, siblings, social);
+        }
+
+        html.Append("</section>");
+    }
+
+    private static void AppendProfileClaimControls(
+        StringBuilder html,
+        string? token,
+        Guid familyId,
+        Guid branchId,
+        int above,
+        int below,
+        bool spouses,
+        bool siblings,
+        bool social,
+        IReadOnlySet<PrivateTreeProfileClaimCapability>? capabilities,
+        PrivateProfileClaimPage? pendingClaims)
+    {
+        if (capabilities is null)
+            return;
+        var canPropose = capabilities.Contains(PrivateTreeProfileClaimCapability.Propose);
+        var canList = capabilities.Contains(PrivateTreeProfileClaimCapability.ListPending);
+        var canReview = capabilities.Contains(PrivateTreeProfileClaimCapability.Review);
+        var canWithdraw = capabilities.Contains(PrivateTreeProfileClaimCapability.Withdraw);
+        if (!canPropose && !canList && !canReview && !canWithdraw)
+            return;
+
+        html.Append("<section aria-labelledby='profile-claims'><h2 id='profile-claims'>Profile claims</h2>")
+            .Append("<p>Members may claim their own living profile subject to independent review.</p>");
+
+        if (canPropose)
+        {
+            html.Append("<form method='post' action='/private' aria-label='Submit profile claim'>");
+            AppendWorkspaceContext(html, token, "propose-claim",
+                familyId, branchId, above, below, spouses, siblings, social);
+            html.Append("<label for='claim-person-id'>Person ID to claim</label>")
+                .Append("<input id='claim-person-id' name='personId' type='text' autocomplete='off' required>")
+                .Append("<button type='submit'>Submit profile claim</button></form>");
+        }
+
+        if (canList)
+        {
+            html.Append("<form method='post' action='/private'>");
+            AppendWorkspaceContext(html, token, "load-inbox",
+                familyId, branchId, above, below, spouses, siblings, social);
+            html.Append("<button type='submit'>List pending profile claims</button></form>");
+
+            if (pendingClaims is not null)
+            {
+                if (pendingClaims.Claims.Count == 0)
+                    html.Append("<p>No pending profile claims.</p>");
+                else
+                {
+                    html.Append("<table><caption>Pending profile claims</caption>")
+                        .Append("<thead><tr><th scope='col'>Claim ID</th><th scope='col'>State</th><th scope='col'>Actions</th></tr></thead><tbody>");
+                    foreach (var claim in pendingClaims.Claims)
+                    {
+                        html.Append("<tr><td><code>").Append(claim.Id.ToString("D"))
+                            .Append("</code></td><td>").Append(WebUtility.HtmlEncode(claim.State))
+                            .Append("</td><td>");
+                        if (canReview)
+                            AppendDecisionButtons(html, token, "review-claim", "claimId",
+                                claim.Id, familyId, branchId, above, below,
+                                spouses, siblings, social);
+                        if (canWithdraw)
+                        {
+                            html.Append("<form method='post' action='/private'>");
+                            AppendWorkspaceContext(html, token, "withdraw-claim",
+                                familyId, branchId, above, below, spouses, siblings, social);
+                            AppendHidden(html, "claimId", claim.Id.ToString("D"));
+                            html.Append("<button type='submit'>Withdraw</button></form>");
+                        }
+                        html.Append("</td></tr>");
+                    }
+                    html.Append("</tbody></table>");
+                }
+            }
+        }
+
+        if (canReview)
+            AppendDirectDecisionForm(html, token, "review-claim", "claimId",
+                "Claim ID", "Review profile claim",
+                familyId, branchId, above, below, spouses, siblings, social);
+
+        if (canWithdraw)
+        {
+            html.Append("<form method='post' action='/private' aria-label='Withdraw profile claim'>");
+            AppendWorkspaceContext(html, token, "withdraw-claim",
+                familyId, branchId, above, below, spouses, siblings, social);
+            html.Append("<label for='withdraw-claim-id'>Claim ID to withdraw</label>")
+                .Append("<input id='withdraw-claim-id' name='claimId' type='text' autocomplete='off' required>")
+                .Append("<button type='submit'>Withdraw claim</button></form>");
+        }
+
+        html.Append("</section>");
+    }
+
+    private static void AppendDecisionButtons(
+        StringBuilder html, string? token, string action, string idField, Guid id,
+        Guid familyId, Guid branchId, int above, int below,
+        bool spouses, bool siblings, bool social)
+    {
+        foreach (var (decision, label) in new[] { ("approve", "Approve"), ("reject", "Reject") })
+        {
+            html.Append("<form method='post' action='/private'>");
+            AppendWorkspaceContext(html, token, action,
+                familyId, branchId, above, below, spouses, siblings, social);
+            AppendHidden(html, idField, id.ToString("D"));
+            AppendHidden(html, "decision", decision);
+            html.Append("<button type='submit'>").Append(label).Append("</button></form>");
+        }
+    }
+
+    private static void AppendDirectDecisionForm(
+        StringBuilder html, string? token, string action, string idField,
+        string fieldLabel, string buttonLabel,
+        Guid familyId, Guid branchId, int above, int below,
+        bool spouses, bool siblings, bool social)
+    {
+        var inputId = action + "-" + idField;
+        var decisionId = action + "-decision";
+        html.Append("<form method='post' action='/private' aria-label='")
+            .Append(WebUtility.HtmlEncode(buttonLabel)).Append("'>");
+        AppendWorkspaceContext(html, token, action,
+            familyId, branchId, above, below, spouses, siblings, social);
+        html.Append("<label for='").Append(inputId).Append("'>")
+            .Append(WebUtility.HtmlEncode(fieldLabel)).Append("</label>")
+            .Append("<input id='").Append(inputId).Append("' name='").Append(idField)
+            .Append("' type='text' autocomplete='off' required>")
+            .Append("<label for='").Append(decisionId).Append("'>Decision</label>")
+            .Append("<select id='").Append(decisionId).Append("' name='decision'>")
+            .Append("<option value='approve'>Approve</option>")
+            .Append("<option value='reject'>Reject</option></select>")
+            .Append("<button type='submit'>").Append(WebUtility.HtmlEncode(buttonLabel))
+            .Append("</button></form>");
+    }
+
+    private static void AppendDirectUndoForm(
+        StringBuilder html, string? token, string action,
+        string fieldLabel, string buttonLabel,
+        Guid familyId, Guid branchId, int above, int below,
+        bool spouses, bool siblings, bool social)
+    {
+        var inputId = action + "-id";
+        html.Append("<form method='post' action='/private' aria-label='")
+            .Append(WebUtility.HtmlEncode(buttonLabel)).Append("'>");
+        AppendWorkspaceContext(html, token, action,
+            familyId, branchId, above, below, spouses, siblings, social);
+        html.Append("<label for='").Append(inputId).Append("'>")
+            .Append(WebUtility.HtmlEncode(fieldLabel)).Append("</label>")
+            .Append("<input id='").Append(inputId)
+            .Append("' name='proposalId' type='text' autocomplete='off' required>")
+            .Append("<button type='submit'>").Append(WebUtility.HtmlEncode(buttonLabel))
+            .Append("</button></form>");
     }
 
     private static void AppendMembershipControls(
@@ -695,11 +1436,15 @@ public static class PrivateTreeRoutes
             .Append("<meta name='viewport' content='width=device-width,initial-scale=1'>")
             .Append("<title>Private family tree</title><style>")
             .Append("body{font:1rem system-ui;max-width:62rem;margin:2rem auto;padding:0 1rem}")
-            .Append("form{display:flex;flex-wrap:wrap;gap:.8rem;margin:1rem 0}")
-            .Append("label{display:grid;gap:.3rem}input,select,button{font:inherit;padding:.45rem}")
+            .Append("form{display:flex;flex-wrap:wrap;gap:.8rem;margin:1rem 0;align-items:end}")
+            .Append("label{display:grid;gap:.3rem;min-height:44px}")
+            .Append("input,select,button{font:inherit;padding:.5rem .75rem;min-height:44px;min-width:44px;box-sizing:border-box}")
+            .Append("input[type='checkbox']{min-width:24px;min-height:24px}")
+            .Append("a{display:inline-flex;align-items:center;min-height:44px;padding:0 .25rem}")
             .Append("a:focus-visible,button:focus-visible,input:focus-visible,select:focus-visible")
             .Append("{outline:3px solid #185abc;outline-offset:3px}")
-            .Append("</style></head><body><main>");
+            .Append(".skip{position:absolute;left:-10000px}.skip:focus{position:static}")
+            .Append("</style></head><body><a class='skip' href='#main-content'>Skip to main content</a><main id='main-content' tabindex='-1'>");
         return html;
     }
 
@@ -723,6 +1468,126 @@ public static class PrivateTreeRoutes
         return true;
     }
 
+    private static bool TryReadGuidField(IFormCollection form, string name, out Guid value)
+    {
+        value = Guid.Empty;
+        return Single(form, name, out var raw) &&
+            Guid.TryParse(raw, out value) && value != Guid.Empty;
+    }
+
+    private static bool TryReadDecision(IFormCollection form, out bool approve)
+    {
+        approve = false;
+        if (!Single(form, "decision", out var raw))
+            return false;
+        if (raw == "approve") { approve = true; return true; }
+        return raw == "reject";
+    }
+
+    private static bool TryReadOptionalText(
+        IFormCollection form, string name, int maxLength, out string? value)
+    {
+        value = null;
+        if (!form.ContainsKey(name))
+            return true;
+        if (!Single(form, name, out var raw))
+            return false;
+        var trimmed = raw.Trim();
+        if (trimmed.Length == 0)
+            return true;
+        if (trimmed.Length > maxLength)
+            return false;
+        value = trimmed;
+        return true;
+    }
+
+    private static bool TryReadOptionalDate(
+        IFormCollection form, string name, out DateOnly? value)
+    {
+        value = null;
+        if (!form.ContainsKey(name))
+            return true;
+        if (!Single(form, name, out var raw))
+            return false;
+        var trimmed = raw.Trim();
+        if (trimmed.Length == 0)
+            return true;
+        if (!DateOnly.TryParseExact(trimmed, "yyyy-MM-dd", CultureInfo.InvariantCulture,
+                DateTimeStyles.None, out var parsed))
+            return false;
+        value = parsed;
+        return true;
+    }
+
+    private static bool TryParseEnumName<TEnum>(string raw, out TEnum value)
+        where TEnum : struct, Enum
+    {
+        value = default;
+        if (string.IsNullOrWhiteSpace(raw) || raw.Any(ch => !char.IsAsciiLetter(ch)))
+            return false;
+        return Enum.TryParse(raw, ignoreCase: true, out value) && Enum.IsDefined(value);
+    }
+
+    private static void SetViewCookie(HttpContext context, SavedTreeView view)
+    {
+        var payload = string.Join('|',
+            view.FamilyId.ToString("D"),
+            view.BranchId.ToString("D"),
+            view.CenterId.ToString("D"),
+            view.Above.ToString(CultureInfo.InvariantCulture),
+            view.Below.ToString(CultureInfo.InvariantCulture),
+            view.Spouses ? "1" : "0",
+            view.Siblings ? "1" : "0",
+            view.Social ? "1" : "0");
+        context.Response.Cookies.Append(ViewStateCookieName, payload, new CookieOptions
+        {
+            HttpOnly = true,
+            Secure = context.Request.IsHttps,
+            SameSite = SameSiteMode.Strict,
+            Path = "/private",
+            IsEssential = true
+        });
+    }
+
+    private static bool TryReadViewCookie(HttpContext context, out SavedTreeView view)
+    {
+        view = null!;
+        if (!context.Request.Cookies.TryGetValue(ViewStateCookieName, out var raw) ||
+            string.IsNullOrWhiteSpace(raw) || raw.Length > 256)
+            return false;
+        var parts = raw.Split('|');
+        if (parts.Length != 8 ||
+            !Guid.TryParseExact(parts[0], "D", out var familyId) || familyId == Guid.Empty ||
+            !Guid.TryParseExact(parts[1], "D", out var branchId) || branchId == Guid.Empty ||
+            !Guid.TryParseExact(parts[2], "D", out var centerId) || centerId == Guid.Empty ||
+            !int.TryParse(parts[3], NumberStyles.None, CultureInfo.InvariantCulture, out var above) ||
+            above is < 0 or > 8 ||
+            !int.TryParse(parts[4], NumberStyles.None, CultureInfo.InvariantCulture, out var below) ||
+            below is < 0 or > 8 ||
+            parts[5] is not ("0" or "1") ||
+            parts[6] is not ("0" or "1") ||
+            parts[7] is not ("0" or "1"))
+            return false;
+        view = new SavedTreeView(familyId, branchId, centerId, above, below,
+            parts[5] == "1", parts[6] == "1", parts[7] == "1");
+        return true;
+    }
+
+    private static void ClearViewCookie(HttpContext context) =>
+        context.Response.Cookies.Delete(ViewStateCookieName, new CookieOptions
+        {
+            HttpOnly = true,
+            Secure = context.Request.IsHttps,
+            SameSite = SameSiteMode.Strict,
+            Path = "/private"
+        });
+
+    private static void ClearViewCookieIfPresent(HttpContext context)
+    {
+        if (context.Request.Cookies.ContainsKey(ViewStateCookieName))
+            ClearViewCookie(context);
+    }
+
     private static bool HasShape(
         IFormCollection form, string[] required, params string[] optional) =>
         required.All(form.ContainsKey) &&
@@ -733,7 +1598,7 @@ public static class PrivateTreeRoutes
     private static int? ReadDepth(IFormCollection form, string name) =>
         Single(form, name, out var value) &&
         int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var depth) &&
-        depth is >= 0 and <= 4 ? depth : null;
+        depth is >= 0 and <= 8 ? depth : null;
 
     private static bool? ReadToggle(IFormCollection form, string name, bool defaultValue) =>
         !form.ContainsKey(name) ? defaultValue :

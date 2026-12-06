@@ -96,7 +96,8 @@ public static class SyntheticWorkbenchRoutes
         html.Append("<meta name='viewport' content='width=device-width,initial-scale=1'>");
         html.Append("<title>Fictional genealogy review workbench</title><style>");
         html.Append("body{font:1rem system-ui;max-width:54rem;margin:2rem auto;padding:0 1rem}");
-        html.Append("button{font:inherit;padding:.65rem;margin:.35rem}");
+        html.Append("button{font:inherit;padding:.65rem;margin:.35rem;min-height:44px;min-width:44px}");
+        html.Append("a{display:inline-flex;align-items:center;min-height:44px}");
         html.Append("button:focus-visible,a:focus-visible{outline:3px solid #245ac3}");
         html.Append("table{width:100%;border-collapse:collapse}");
         html.Append("td,th{text-align:left;padding:.55rem;border-bottom:1px solid #aaa}");
