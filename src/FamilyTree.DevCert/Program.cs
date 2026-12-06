@@ -37,8 +37,8 @@ internal static class Program
           setup <new-public-certificate.cer>
           status <exact-40-hex-thumbprint>
           renew <exact-40-hex-thumbprint> <new-public-certificate.cer>
-          graph-register --tenant-id <guid> --app-id <guid> --object-id <guid> --cer <public.cer> [--dry-run | --apply]
-          graph-retire --tenant-id <guid> --app-id <guid> --object-id <guid> --retire-thumbprint <40-hex> --confirm-login-validated [--dry-run | --apply]
+          graph-register --tenant-id <guid> --app-id <guid> --object-id <guid> --cer <public.cer> [--proof-thumbprint <active-40-hex>] [--dry-run | --apply]
+          graph-retire --tenant-id <guid> --app-id <guid> --object-id <guid> --retire-thumbprint <40-hex> --proof-thumbprint <active-40-hex> --confirm-login-validated [--dry-run | --apply]
 
         Specify a new destination explicitly; existing files are never overwritten.
         Renew keeps the old certificate. Graph commands dry-run by default and never persist tokens.
@@ -50,6 +50,9 @@ internal static class Program
         if (args.Length > 0 && args[0] is "graph-register" or "graph-retire")
         {
             using var handler = new SocketsHttpHandler { UseProxy = true };
+            Func<string, Guid, Guid, DateTimeOffset, string>? proofSigner = OperatingSystem.IsWindows()
+                ? CreateWindowsProofJwt
+                : null;
             return await RunGraphAsync(
                 args,
                 handler,
@@ -59,6 +62,7 @@ internal static class Program
                         () => Console.ReadKey(intercept: true),
                         Console.Out)
                     : await Task.FromResult<string?>(null),
+                proofSigner,
                 Console.Out,
                 Console.Error,
                 DateTimeOffset.UtcNow);
@@ -74,10 +78,21 @@ internal static class Program
             Console.Error);
     }
 
+    [SupportedOSPlatform("windows")]
+    private static string CreateWindowsProofJwt(string proofThumbprint, Guid appId, Guid objectId, DateTimeOffset now)
+    {
+        using var backend = new WindowsCertificateBackend(readWrite: false);
+        using var owned = new OwnedCertificates(backend.GetCertificates());
+        var cert = CertificatePolicy.Select(owned.Certificates, proofThumbprint);
+        backend.ValidateCertificate(cert, now);
+        return GraphKeyRegistration.CreateProofJwt(cert, appId, objectId, now);
+    }
+
     internal static async Task<int> RunGraphAsync(
         string[] args,
         HttpMessageHandler httpHandler,
         Func<bool, CancellationToken, Task<string?>> readAccessTokenAsync,
+        Func<string, Guid, Guid, DateTimeOffset, string>? createProofJwt,
         TextWriter stdout,
         TextWriter stderr,
         DateTimeOffset now,
@@ -93,6 +108,7 @@ internal static class Program
             options,
             httpHandler,
             ct => readAccessTokenAsync(options.Apply, ct),
+            createProofJwt,
             stdout,
             stderr,
             now,

@@ -89,14 +89,17 @@ startup by design.
 - **Zero-downtime rotation**:
   1. Run `FamilyTree.DevCert renew <old-thumbprint> <new-public.cer>` (keeps
      the old key active in `CurrentUser\My`).
-  2. Upload `<new-public.cer>` alongside the active key (`graph-register --apply`
-     preserves existing `keyCredentials`, or upload manually in Entra).
+  2. Upload `<new-public.cer>` alongside the active key
+     (`graph-register --proof-thumbprint <old-thumbprint> --apply` performs
+     an atomic Graph `addKey` rotation without risking concurrent overwrites,
+     or upload manually in Entra).
   3. Update `FAMILYTREE_OIDC_MICROSOFT_CERT_THUMBPRINT` to the new thumbprint
      and verify interactive sign-in over `https://localhost:5182`.
   4. Only after sign-in succeeds, retire the old key with
-     `graph-retire --retire-thumbprint <old-thumbprint> --confirm-login-validated --apply`
-     (or delete only the old cert in Entra). `graph-retire` refuses to remove
-     the last active key so rollback remains available.
+     `graph-retire --retire-thumbprint <old-thumbprint> --proof-thumbprint <new-thumbprint> --confirm-login-validated --apply`
+     (atomic Graph `removeKey`, or delete only the old cert in Entra).
+     `graph-retire` refuses to remove the last active `AsymmetricX509Cert`/`Verify`
+     signing certificate so rollback remains available.
 - **Troubleshooting**:
   - *Startup fails on Microsoft config*: Ensure no client secret is set
     alongside `FAMILYTREE_OIDC_MICROSOFT_CERT_THUMBPRINT`, verify the

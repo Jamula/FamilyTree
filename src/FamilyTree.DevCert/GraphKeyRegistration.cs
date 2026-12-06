@@ -1,3 +1,4 @@
+using System.Buffers.Text;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Security;
@@ -21,6 +22,7 @@ internal sealed record GraphCommandOptions(
     Guid ObjectId,
     string? CertificatePath,
     string? RetireThumbprint,
+    string? ProofThumbprint,
     bool Apply,
     bool ConfirmLoginValidated);
 
@@ -41,11 +43,14 @@ internal sealed record ExistingKeyCredential(
 /// Optional, owner-authorized Microsoft Graph application key credential
 /// registration and rotation helper. Dry-run by default; live mutations require
 /// explicit <c>--apply</c> and a short-lived, unpersisted delegated Graph token.
+/// Uses atomic <c>addKey</c>/<c>removeKey</c> with proof-of-possession for
+/// rotation and retirement, reserving <c>PATCH</c> for serialized first registration.
 /// </summary>
 internal static class GraphKeyRegistration
 {
     internal const string GraphBaseUrl = "https://graph.microsoft.com/v1.0";
     internal const string RequiredDelegatedScopes = "Application.ReadWrite.All Organization.Read.All";
+    internal const string ProofOfPossessionAudience = "00000002-0000-0000-c000-000000000000";
     internal static readonly TimeSpan ExpiryWarningWindow = TimeSpan.FromDays(30);
 
     internal static bool TryParseArgs(string[] args, out GraphCommandOptions? options)
@@ -60,6 +65,7 @@ internal static class GraphKeyRegistration
         Guid? objectId = null;
         string? cerPath = null;
         string? retireThumbprint = null;
+        string? proofThumbprint = null;
         var seenDryRun = false;
         var seenApply = false;
         var confirmLoginValidated = false;
@@ -96,6 +102,13 @@ internal static class GraphKeyRegistration
                     if (!Program.IsThumbprint(retireThumbprint)) return false;
                     retireThumbprint = retireThumbprint.ToUpperInvariant();
                     break;
+                case "--proof-thumbprint":
+                    if (proofThumbprint is not null || i + 1 >= args.Length)
+                        return false;
+                    proofThumbprint = args[++i];
+                    if (!Program.IsThumbprint(proofThumbprint)) return false;
+                    proofThumbprint = proofThumbprint.ToUpperInvariant();
+                    break;
                 case "--dry-run":
                     if (seenDryRun || seenApply) return false;
                     seenDryRun = true;
@@ -119,7 +132,9 @@ internal static class GraphKeyRegistration
         if (operation == GraphOperation.Register && cerPath is null)
             return false;
 
-        if (operation == GraphOperation.Retire && (retireThumbprint is null || !confirmLoginValidated))
+        if (operation == GraphOperation.Retire &&
+            (retireThumbprint is null || proofThumbprint is null || !confirmLoginValidated ||
+             string.Equals(retireThumbprint, proofThumbprint, StringComparison.OrdinalIgnoreCase)))
             return false;
 
         options = new GraphCommandOptions(
@@ -129,6 +144,7 @@ internal static class GraphKeyRegistration
             objectId.Value,
             cerPath,
             retireThumbprint,
+            proofThumbprint,
             seenApply,
             confirmLoginValidated);
         return true;
@@ -142,10 +158,51 @@ internal static class GraphKeyRegistration
         return Guid.TryParseExact(raw, "D", out value) && value != Guid.Empty;
     }
 
+    /// <summary>
+    /// Creates a short-lived RS256 proof-of-possession JWT for Microsoft Graph
+    /// <c>addKey</c>/<c>removeKey</c> using a validated RSA signing certificate.
+    /// </summary>
+    internal static string CreateProofJwt(
+        X509Certificate2 proofCertificate,
+        Guid appId,
+        Guid objectId,
+        DateTimeOffset now)
+    {
+        ArgumentNullException.ThrowIfNull(proofCertificate);
+        using var rsa = proofCertificate.GetRSAPrivateKey()
+            ?? throw new InvalidOperationException("Proof certificate requires an RSA private key.");
+        if (rsa.KeySize < 2048)
+            throw new InvalidOperationException("Proof certificate RSA key size must be at least 2048 bits.");
+
+        var x5t = Base64Url.EncodeToString(proofCertificate.GetCertHash(HashAlgorithmName.SHA1));
+        var headerJson = JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            alg = "RS256",
+            typ = "JWT",
+            x5t
+        });
+        var payloadJson = JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            aud = ProofOfPossessionAudience,
+            iss = appId.ToString("D"),
+            sub = objectId.ToString("D"),
+            nbf = now.ToUnixTimeSeconds(),
+            iat = now.ToUnixTimeSeconds(),
+            exp = now.AddMinutes(5).ToUnixTimeSeconds()
+        });
+        var signingInput = $"{Base64Url.EncodeToString(headerJson)}.{Base64Url.EncodeToString(payloadJson)}";
+        var signature = rsa.SignData(
+            Encoding.ASCII.GetBytes(signingInput),
+            HashAlgorithmName.SHA256,
+            RSASignaturePadding.Pkcs1);
+        return $"{signingInput}.{Base64Url.EncodeToString(signature)}";
+    }
+
     internal static async Task<int> ExecuteAsync(
         GraphCommandOptions options,
         HttpMessageHandler httpHandler,
         Func<CancellationToken, Task<string?>> readAccessTokenAsync,
+        Func<string, Guid, Guid, DateTimeOffset, string>? createProofJwt,
         TextWriter stdout,
         TextWriter stderr,
         DateTimeOffset now,
@@ -157,7 +214,7 @@ internal static class GraphKeyRegistration
         ArgumentNullException.ThrowIfNull(stdout);
         ArgumentNullException.ThrowIfNull(stderr);
 
-        byte[]? publicCerBytes = null;
+        byte[]? canonicalPublicCerBytes = null;
         string? newThumbprint = null;
         string? newCustomKeyId = null;
         DateTimeOffset newNotBefore = default;
@@ -167,9 +224,12 @@ internal static class GraphKeyRegistration
         {
             if (options.Operation == GraphOperation.Register)
             {
-                publicCerBytes = await File.ReadAllBytesAsync(options.CertificatePath!, cancellationToken);
-                using var cert = X509CertificateLoader.LoadCertificate(publicCerBytes);
+                var rawCerBytes = await File.ReadAllBytesAsync(options.CertificatePath!, cancellationToken);
+                using var cert = X509CertificateLoader.LoadCertificate(rawCerBytes);
                 CertificatePolicy.ValidatePublicCertificate(cert, now);
+                // Always re-export canonical DER public certificate bytes so PEM files
+                // containing appended private-key blocks can never leak private material.
+                canonicalPublicCerBytes = cert.Export(X509ContentType.Cert);
                 newThumbprint = cert.Thumbprint.ToUpperInvariant();
                 newCustomKeyId = Convert.ToBase64String(cert.GetCertHash(HashAlgorithmName.SHA1));
                 newNotBefore = new DateTimeOffset(cert.NotBefore.ToUniversalTime(), TimeSpan.Zero);
@@ -237,8 +297,6 @@ internal static class GraphKeyRegistration
 
             ReportExistingKeyExpiryWarnings(existingKeys, now, stdout);
 
-            var patchUri = new Uri($"{GraphBaseUrl}/applications/{options.ObjectId:D}");
-            string patchJson;
             if (options.Operation == GraphOperation.Register)
             {
                 if (existingKeys.Any(k => string.Equals(k.ThumbprintHex, newThumbprint, StringComparison.OrdinalIgnoreCase)))
@@ -247,34 +305,76 @@ internal static class GraphKeyRegistration
                     return 0;
                 }
 
-                patchJson = BuildPatchPayload(
-                    existingKeys,
-                    newKey: new NewKeyPayload(
-                        Convert.ToBase64String(publicCerBytes!),
-                        newCustomKeyId!,
-                        CertificatePolicy.Subject,
-                        newNotBefore,
-                        newNotAfter));
+                var newKey = new NewKeyPayload(
+                    Convert.ToBase64String(canonicalPublicCerBytes!),
+                    newCustomKeyId!,
+                    CertificatePolicy.Subject,
+                    newNotBefore,
+                    newNotAfter);
 
+                var activeSigningCerts = existingKeys.Where(k => IsActiveSigningCert(k, now)).ToArray();
+                if (activeSigningCerts.Length > 0)
+                {
+                    // Atomic rotation via Graph addKey prevents full-collection PATCH lost updates.
+                    if (options.ProofThumbprint is null ||
+                        !activeSigningCerts.Any(k => string.Equals(k.ThumbprintHex, options.ProofThumbprint, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        stderr.WriteLine("Application already has an active signing certificate. Supply --proof-thumbprint <active-40-hex> matching an active certificate to rotate atomically via Microsoft Graph addKey.");
+                        WriteManualFallbackInstructions(stderr, options);
+                        return 1;
+                    }
+
+                    var addKeyUri = new Uri($"{GraphBaseUrl}/applications/{options.ObjectId:D}/addKey");
+                    if (!options.Apply)
+                    {
+                        stdout.WriteLine("DRY RUN: No Microsoft Graph changes were applied.");
+                        stdout.WriteLine($"Planned request: POST {addKeyUri}");
+                        stdout.WriteLine($"Required delegated Graph scopes (requires owner/admin consent): {RequiredDelegatedScopes}");
+                        stdout.WriteLine($"Atomic addKey rotation using proof thumbprint {options.ProofThumbprint}; adding thumbprint: {newThumbprint}");
+                        WriteManualFallbackInstructions(stdout, options);
+                        return 0;
+                    }
+
+                    if (createProofJwt is null)
+                    {
+                        stderr.WriteLine("Proof-of-possession signing requires a local RSA certificate signer.");
+                        return 1;
+                    }
+
+                    var proofJwt = createProofJwt(options.ProofThumbprint, options.AppId, options.ObjectId, now);
+                    var addKeyJson = BuildAddKeyPayload(newKey, proofJwt);
+                    using var addKeyContent = new StringContent(addKeyJson, Encoding.UTF8, "application/json");
+                    using var addKeyResponse = await SendGraphAsync(client, HttpMethod.Post, addKeyUri, accessToken!, addKeyContent, cancellationToken);
+                    if (!HandleGraphStatus(addKeyResponse.StatusCode, options, stderr, "key rotation (addKey)"))
+                        return 1;
+
+                    stdout.WriteLine($"Registered public certificate {newThumbprint} atomically via addKey alongside {activeSigningCerts.Length} active signing certificate(s).");
+                    stdout.WriteLine("Rotation guidance: validate Microsoft OIDC sign-in with the new thumbprint before retiring any previous key.");
+                    stdout.WriteLine("Rollback: keep using the previous thumbprint if sign-in fails, then retire the unused thumbprint explicitly.");
+                    return 0;
+                }
+
+                // Serialized first registration when no active signing certificate exists yet.
+                var patchUri = new Uri($"{GraphBaseUrl}/applications/{options.ObjectId:D}");
                 if (!options.Apply)
                 {
                     stdout.WriteLine("DRY RUN: No Microsoft Graph changes were applied.");
                     stdout.WriteLine($"Planned request: PATCH {patchUri}");
                     stdout.WriteLine($"Required delegated Graph scopes (requires owner/admin consent): {RequiredDelegatedScopes}");
-                    stdout.WriteLine($"Preserved existing key credentials: {existingKeys.Count}; adding thumbprint: {newThumbprint}");
+                    stdout.WriteLine($"First signing certificate registration preserving {existingKeys.Count} existing key credential(s); adding thumbprint: {newThumbprint}");
                     stdout.WriteLine("Re-run with --apply to execute, or use the manual portal upload fallback below.");
                     WriteManualFallbackInstructions(stdout, options);
                     return 0;
                 }
 
+                var patchJson = BuildPatchPayload(existingKeys, newKey);
                 using var patchContent = new StringContent(patchJson, Encoding.UTF8, "application/json");
                 using var patchResponse = await SendGraphAsync(client, HttpMethod.Patch, patchUri, accessToken!, patchContent, cancellationToken);
-                if (!HandleGraphStatus(patchResponse.StatusCode, options, stderr, "key registration"))
+                if (!HandleGraphStatus(patchResponse.StatusCode, options, stderr, "first key registration"))
                     return 1;
 
-                stdout.WriteLine($"Registered public certificate {newThumbprint} while preserving {existingKeys.Count} existing key credential(s).");
-                stdout.WriteLine("Rotation guidance: validate Microsoft OIDC sign-in with the new thumbprint before retiring any previous key.");
-                stdout.WriteLine("Rollback: keep using the previous thumbprint if sign-in fails, then retire the unused thumbprint explicitly.");
+                stdout.WriteLine($"Registered initial public certificate {newThumbprint} while preserving {existingKeys.Count} existing key credential(s).");
+                stdout.WriteLine("Rotation guidance: use --proof-thumbprint on subsequent rotations for atomic Graph addKey updates.");
                 return 0;
             }
             else
@@ -288,34 +388,52 @@ internal static class GraphKeyRegistration
                     stdout.WriteLine($"Thumbprint {target} is not registered on the application. Nothing to retire (idempotent).");
                     return 0;
                 }
+                if (matching.Length > 1 || !Guid.TryParseExact(matching[0].KeyId, "D", out var retireKeyId))
+                {
+                    stderr.WriteLine("Target key credential has an ambiguous or missing keyId; refusing automated retirement.");
+                    WriteManualFallbackInstructions(stderr, options);
+                    return 1;
+                }
 
                 var remaining = existingKeys
                     .Where(k => !string.Equals(k.ThumbprintHex, target, StringComparison.OrdinalIgnoreCase))
                     .ToArray();
-                var activeRemaining = remaining.Count(k =>
-                    k.ParsedEnd is not null && k.ParsedEnd.Value > now &&
-                    (k.ParsedStart is null || k.ParsedStart.Value <= now));
-                if (activeRemaining == 0)
+                var activeRemainingCerts = remaining.Where(k => IsActiveSigningCert(k, now)).ToArray();
+                if (activeRemainingCerts.Length == 0)
                 {
-                    stderr.WriteLine("Refusing to retire the last active key credential. Register and validate a replacement certificate first.");
+                    stderr.WriteLine("Refusing to retire the last active AsymmetricX509Cert/Verify signing credential. Register and validate a replacement certificate first.");
                     return 1;
                 }
 
-                patchJson = BuildPatchPayload(remaining, newKey: null);
+                if (!activeRemainingCerts.Any(k => string.Equals(k.ThumbprintHex, options.ProofThumbprint, StringComparison.OrdinalIgnoreCase)))
+                {
+                    stderr.WriteLine("Specified --proof-thumbprint does not match an active remaining AsymmetricX509Cert/Verify credential.");
+                    return 1;
+                }
+
+                var removeKeyUri = new Uri($"{GraphBaseUrl}/applications/{options.ObjectId:D}/removeKey");
                 if (!options.Apply)
                 {
                     stdout.WriteLine("DRY RUN: No Microsoft Graph changes were applied.");
-                    stdout.WriteLine($"Planned request: PATCH {patchUri}");
-                    stdout.WriteLine($"Would retire thumbprint {target} while preserving {remaining.Length} key credential(s) ({activeRemaining} active).");
+                    stdout.WriteLine($"Planned request: POST {removeKeyUri}");
+                    stdout.WriteLine($"Would retire thumbprint {target} (keyId {retireKeyId:D}) via atomic removeKey while preserving {activeRemainingCerts.Length} active signing certificate(s).");
                     return 0;
                 }
 
-                using var patchContent = new StringContent(patchJson, Encoding.UTF8, "application/json");
-                using var patchResponse = await SendGraphAsync(client, HttpMethod.Patch, patchUri, accessToken!, patchContent, cancellationToken);
-                if (!HandleGraphStatus(patchResponse.StatusCode, options, stderr, "key retirement"))
+                if (createProofJwt is null)
+                {
+                    stderr.WriteLine("Proof-of-possession signing requires a local RSA certificate signer.");
+                    return 1;
+                }
+
+                var proofJwt = createProofJwt(options.ProofThumbprint!, options.AppId, options.ObjectId, now);
+                var removeKeyJson = BuildRemoveKeyPayload(retireKeyId, proofJwt);
+                using var removeContent = new StringContent(removeKeyJson, Encoding.UTF8, "application/json");
+                using var removeResponse = await SendGraphAsync(client, HttpMethod.Post, removeKeyUri, accessToken!, removeContent, cancellationToken);
+                if (!HandleGraphStatus(removeResponse.StatusCode, options, stderr, "key retirement (removeKey)"))
                     return 1;
 
-                stdout.WriteLine($"Retired certificate thumbprint {target}. Remaining key credentials: {remaining.Length} ({activeRemaining} active).");
+                stdout.WriteLine($"Retired certificate thumbprint {target} atomically via removeKey. Remaining active signing certificates: {activeRemainingCerts.Length}.");
                 return 0;
             }
         }
@@ -334,6 +452,13 @@ internal static class GraphKeyRegistration
             return 1;
         }
     }
+
+    private static bool IsActiveSigningCert(ExistingKeyCredential key, DateTimeOffset now) =>
+        string.Equals(key.Type, "AsymmetricX509Cert", StringComparison.OrdinalIgnoreCase) &&
+        string.Equals(key.Usage, "Verify", StringComparison.OrdinalIgnoreCase) &&
+        key.ParsedEnd is not null &&
+        key.ParsedEnd.Value > now &&
+        (key.ParsedStart is null || key.ParsedStart.Value <= now);
 
     private static async Task<HttpResponseMessage> SendGraphAsync(
         HttpClient client,
@@ -376,15 +501,21 @@ internal static class GraphKeyRegistration
         string? newThumbprint)
     {
         stdout.WriteLine("DRY RUN (offline): No Microsoft Graph calls or changes were made.");
-        stdout.WriteLine($"Target tenant: {options.TenantId:D}");
+        stdout.WriteLine("Target tenant: [redacted; verified internally against Graph /organization]");
         stdout.WriteLine($"Target application appId: {options.AppId:D}, objectId: {options.ObjectId:D}");
         stdout.WriteLine($"Required delegated Graph scopes (requires owner/admin consent): {RequiredDelegatedScopes}");
         stdout.WriteLine($"Planned verification: GET {GraphBaseUrl}/organization?$select=id");
         stdout.WriteLine($"Planned lookup: GET {GraphBaseUrl}/applications/{options.ObjectId:D}?$select=id,appId,displayName,keyCredentials");
         if (options.Operation == GraphOperation.Register)
-            stdout.WriteLine($"Planned mutation: PATCH {GraphBaseUrl}/applications/{options.ObjectId:D} (preserve existing keyCredentials, append public .cer {newThumbprint})");
+        {
+            stdout.WriteLine(options.ProofThumbprint is not null
+                ? $"Planned mutation: POST {GraphBaseUrl}/applications/{options.ObjectId:D}/addKey (atomic rotation using proof {options.ProofThumbprint}, adding canonical public .cer {newThumbprint})"
+                : $"Planned mutation: PATCH {GraphBaseUrl}/applications/{options.ObjectId:D} (first signing cert registration, preserving existing credentials, adding canonical public .cer {newThumbprint})");
+        }
         else
-            stdout.WriteLine($"Planned mutation: PATCH {GraphBaseUrl}/applications/{options.ObjectId:D} (retire thumbprint {options.RetireThumbprint}, preserving active keys)");
+        {
+            stdout.WriteLine($"Planned mutation: POST {GraphBaseUrl}/applications/{options.ObjectId:D}/removeKey (atomic retire thumbprint {options.RetireThumbprint} using proof {options.ProofThumbprint})");
+        }
         stdout.WriteLine("Pass --apply with an interactive owner-authorized delegated Graph token (never persisted) to execute.");
         WriteManualFallbackInstructions(stdout, options);
     }
@@ -444,9 +575,22 @@ internal static class GraphKeyRegistration
         {
             if (item.ValueKind != JsonValueKind.Object) return false;
             var customKeyId = GetOptionalString(item, "customKeyIdentifier");
+            var keyBase64 = GetOptionalString(item, "key");
             string? thumbprintHex = null;
-            if (!string.IsNullOrEmpty(customKeyId) && !TryDecodeSha1Thumbprint(customKeyId, out thumbprintHex))
+
+            // Derive thumbprint from returned public certificate bytes whenever present
+            // instead of trusting caller-controlled customKeyIdentifier.
+            if (!string.IsNullOrEmpty(keyBase64))
+            {
+                if (!TryDeriveThumbprintFromCertificateKey(keyBase64, out thumbprintHex))
+                    return false;
+            }
+            else if (!string.IsNullOrEmpty(customKeyId) &&
+                     !TryParseCustomKeyIdentifier(customKeyId, out thumbprintHex))
+            {
                 return false;
+            }
+
             var startRaw = GetOptionalString(item, "startDateTime");
             var endRaw = GetOptionalString(item, "endDateTime");
             DateTimeOffset? parsedStart = DateTimeOffset.TryParse(startRaw, out var s) ? s.ToUniversalTime() : null;
@@ -460,7 +604,7 @@ internal static class GraphKeyRegistration
                 customKeyId,
                 startRaw,
                 endRaw,
-                GetOptionalString(item, "key"),
+                keyBase64,
                 thumbprintHex,
                 parsedStart,
                 parsedEnd));
@@ -468,6 +612,38 @@ internal static class GraphKeyRegistration
 
         keys = list;
         return true;
+    }
+
+    private static bool TryDeriveThumbprintFromCertificateKey(string base64Key, out string? thumbprintHex)
+    {
+        thumbprintHex = null;
+        try
+        {
+            var raw = Convert.FromBase64String(base64Key);
+            using var cert = X509CertificateLoader.LoadCertificate(raw);
+            thumbprintHex = cert.Thumbprint.ToUpperInvariant();
+            return true;
+        }
+        catch (Exception ex) when (ex is FormatException or CryptographicException)
+        {
+            return false;
+        }
+    }
+
+    private static bool TryParseCustomKeyIdentifier(string base64, out string? thumbprintHex)
+    {
+        thumbprintHex = null;
+        try
+        {
+            var decoded = Convert.FromBase64String(base64);
+            if (decoded.Length == 20)
+                thumbprintHex = Convert.ToHexString(decoded);
+            return true;
+        }
+        catch (FormatException)
+        {
+            return false;
+        }
     }
 
     private static bool TryGetGuidProperty(JsonElement obj, string name, out Guid value)
@@ -482,16 +658,6 @@ internal static class GraphKeyRegistration
         obj.TryGetProperty(name, out var prop) && prop.ValueKind == JsonValueKind.String
             ? prop.GetString()
             : null;
-
-    private static bool TryDecodeSha1Thumbprint(string base64, out string? hex)
-    {
-        hex = null;
-        var buffer = new byte[32];
-        if (!Convert.TryFromBase64String(base64, buffer, out var written) || written != 20)
-            return false;
-        hex = Convert.ToHexString(buffer.AsSpan(0, 20));
-        return true;
-    }
 
     private static void ReportExistingKeyExpiryWarnings(
         IReadOnlyList<ExistingKeyCredential> keys,
@@ -516,9 +682,36 @@ internal static class GraphKeyRegistration
         DateTimeOffset StartDateTime,
         DateTimeOffset EndDateTime);
 
+    private static string BuildAddKeyPayload(NewKeyPayload newKey, string proofJwt)
+    {
+        using var stream = new MemoryStream();
+        using (var writer = new Utf8JsonWriter(stream))
+        {
+            writer.WriteStartObject();
+            writer.WritePropertyName("keyCredential");
+            WriteNewKeyObject(writer, newKey);
+            writer.WriteString("proof", proofJwt);
+            writer.WriteEndObject();
+        }
+        return Encoding.UTF8.GetString(stream.ToArray());
+    }
+
+    private static string BuildRemoveKeyPayload(Guid keyId, string proofJwt)
+    {
+        using var stream = new MemoryStream();
+        using (var writer = new Utf8JsonWriter(stream))
+        {
+            writer.WriteStartObject();
+            writer.WriteString("keyId", keyId.ToString("D"));
+            writer.WriteString("proof", proofJwt);
+            writer.WriteEndObject();
+        }
+        return Encoding.UTF8.GetString(stream.ToArray());
+    }
+
     private static string BuildPatchPayload(
         IReadOnlyList<ExistingKeyCredential> preservedKeys,
-        NewKeyPayload? newKey)
+        NewKeyPayload newKey)
     {
         using var stream = new MemoryStream();
         using (var writer = new Utf8JsonWriter(stream))
@@ -541,23 +734,24 @@ internal static class GraphKeyRegistration
                 writer.WriteEndObject();
             }
 
-            if (newKey is not null)
-            {
-                writer.WriteStartObject();
-                writer.WriteString("type", "AsymmetricX509Cert");
-                writer.WriteString("usage", "Verify");
-                writer.WriteString("key", newKey.KeyBase64);
-                writer.WriteString("displayName", newKey.DisplayName);
-                writer.WriteString("customKeyIdentifier", newKey.CustomKeyIdentifierBase64);
-                writer.WriteString("startDateTime", newKey.StartDateTime.ToString("O"));
-                writer.WriteString("endDateTime", newKey.EndDateTime.ToString("O"));
-                writer.WriteEndObject();
-            }
-
+            WriteNewKeyObject(writer, newKey);
             writer.WriteEndArray();
             writer.WriteEndObject();
         }
         return Encoding.UTF8.GetString(stream.ToArray());
+    }
+
+    private static void WriteNewKeyObject(Utf8JsonWriter writer, NewKeyPayload newKey)
+    {
+        writer.WriteStartObject();
+        writer.WriteString("type", "AsymmetricX509Cert");
+        writer.WriteString("usage", "Verify");
+        writer.WriteString("key", newKey.KeyBase64);
+        writer.WriteString("displayName", newKey.DisplayName);
+        writer.WriteString("customKeyIdentifier", newKey.CustomKeyIdentifierBase64);
+        writer.WriteString("startDateTime", newKey.StartDateTime.ToString("O"));
+        writer.WriteString("endDateTime", newKey.EndDateTime.ToString("O"));
+        writer.WriteEndObject();
     }
 
     private static void WriteIfPresent(Utf8JsonWriter writer, string name, string? value)

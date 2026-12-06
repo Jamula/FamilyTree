@@ -78,14 +78,20 @@ keys in Windows `CurrentUser\My` (Microsoft Software Key Storage Provider,
   # Preview (dry-run by default; zero writes)
   dotnet run --project src/FamilyTree.DevCert/FamilyTree.DevCert.csproj -c Release -- graph-register --tenant-id <tenant-guid> --app-id <app-guid> --object-id <object-guid> --cer "$env:LOCALAPPDATA\FamilyTreeDev\ms-oidc-signing.cer"
 
-  # Apply (preserves existing keyCredentials; idempotent if thumbprint already exists)
+  # First registration (serialized PATCH preserving existing non-signing credentials; idempotent if already present)
   dotnet run --project src/FamilyTree.DevCert/FamilyTree.DevCert.csproj -c Release -- graph-register --tenant-id <tenant-guid> --app-id <app-guid> --object-id <object-guid> --cer "$env:LOCALAPPDATA\FamilyTreeDev\ms-oidc-signing.cer" --apply
 
-  # Retire previous key ONLY after validating actual login with the new thumbprint
-  dotnet run --project src/FamilyTree.DevCert/FamilyTree.DevCert.csproj -c Release -- graph-retire --tenant-id <tenant-guid> --app-id <app-guid> --object-id <object-guid> --retire-thumbprint <old-40-hex-thumbprint> --confirm-login-validated --apply
+  # Atomic rotation alongside active key via Graph addKey (requires proof-of-possession from an existing active cert)
+  dotnet run --project src/FamilyTree.DevCert/FamilyTree.DevCert.csproj -c Release -- graph-register --tenant-id <tenant-guid> --app-id <app-guid> --object-id <object-guid> --cer "$env:LOCALAPPDATA\FamilyTreeDev\ms-oidc-signing-next.cer" --proof-thumbprint <old-40-hex-thumbprint> --apply
+
+  # Retire previous key atomically via Graph removeKey ONLY after validating actual login with the new thumbprint
+  dotnet run --project src/FamilyTree.DevCert/FamilyTree.DevCert.csproj -c Release -- graph-retire --tenant-id <tenant-guid> --app-id <app-guid> --object-id <object-guid> --retire-thumbprint <old-40-hex-thumbprint> --proof-thumbprint <new-40-hex-thumbprint> --confirm-login-validated --apply
   ```
-- **Safe rollback & manual fallback**: `graph-retire` refuses to remove the
-  last active key credential. If tenant policy or consent returns HTTP
+- **Safe rollback & manual fallback**: `graph-retire` uses atomic `removeKey`
+  and refuses to remove the last active `AsymmetricX509Cert`/`Verify` signing
+  certificate. Public `.cer` files are re-exported as canonical DER before
+  upload so private-key blocks can never leave the machine, and tenant GUIDs
+  are never echoed to stdout/stderr. If tenant policy or consent returns HTTP
   401/403 from Graph, `FamilyTree.DevCert` never escalates permissions or
   bypasses policy; upload ONLY the public `.cer` manually in Microsoft Entra
   admin center -> App registrations -> Certificates & secrets -> Certificates.
