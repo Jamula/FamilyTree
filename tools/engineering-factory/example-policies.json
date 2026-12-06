@@ -1,0 +1,86 @@
+[
+  {
+    "version": 1,
+    "repository": "example/family-tree",
+    "repositoryAllowlist": ["example/family-tree"],
+    "defaultBranch": "main",
+    "mergeMethod": "squash",
+    "mode": "disabled",
+    "killSwitch": true,
+    "checks": [{"name": "build-test", "appId": 12345}],
+    "reviewers": ["synthetic-reviewer"],
+    "coverage": {"line": 95, "branch": 90},
+    "owners": [
+      {"prefix": "src/", "owner": "synthetic-owner"},
+      {"prefix": "tools/engineering-factory/", "owner": "synthetic-factory-owner"}
+    ],
+    "maxActive": 1,
+    "creditLimit": 100,
+    "maxSpendUsd": 0,
+    "priorities": {"min": 0, "max": 100},
+    "riskClasses": ["low", "high"]
+  },
+  {
+    "version": 1,
+    "repository": "example/family-hub",
+    "repositoryAllowlist": ["example/family-hub"],
+    "defaultBranch": "trunk",
+    "mergeMethod": "merge",
+    "mode": "disabled",
+    "killSwitch": true,
+    "checks": [
+      {"name": "fictional-hub-gate", "appId": 23456},
+      {"name": "fictional-hub-prod-boundary", "appId": 23456}
+    ],
+    "reviewers": ["synthetic-reviewer"],
+    "coverage": {"line": 100, "branch": 100},
+    "owners": [{"prefix": "app/", "owner": "synthetic-owner"}],
+    "maxActive": 1,
+    "creditLimit": 100,
+    "maxSpendUsd": 0,
+    "priorities": {"min": 0, "max": 100},
+    "riskClasses": ["low", "high"]
+  },
+  {
+    "version": 1,
+    "repository": "example/spellbook",
+    "repositoryAllowlist": ["example/spellbook"],
+    "defaultBranch": "main",
+    "mergeMethod": "squash",
+    "mode": "disabled",
+    "killSwitch": true,
+    "checks": [{"name": "fictional-spellbook-gate", "appId": 34567}],
+    "reviewers": ["synthetic-reviewer"],
+    "coverage": {"line": 100, "branch": 100},
+    "owners": [{"prefix": "src/", "owner": "synthetic-owner"}],
+    "maxActive": 2,
+    "creditLimit": 100,
+    "maxSpendUsd": 0,
+    "priorities": {"min": 0, "max": 100},
+    "riskClasses": ["low", "high"]
+  },
+  {
+    "version": 1,
+    "repository": "example/rust-ledger",
+    "repositoryAllowlist": ["example/rust-ledger"],
+    "defaultBranch": "main",
+    "mergeMethod": "rebase",
+    "mode": "disabled",
+    "killSwitch": true,
+    "checks": [
+      {"name": "cargo-clippy-test", "appId": 45678},
+      {"name": "ts-lint-unit", "appId": 45679}
+    ],
+    "reviewers": ["synthetic-rust-reviewer"],
+    "coverage": {"line": 95, "branch": 90},
+    "owners": [
+      {"prefix": "crates/", "owner": "synthetic-rust-owner"},
+      {"prefix": "web/", "owner": "synthetic-web-owner"}
+    ],
+    "maxActive": 2,
+    "creditLimit": 100,
+    "maxSpendUsd": 0,
+    "priorities": {"min": 0, "max": 100},
+    "riskClasses": ["low", "medium", "high"]
+  }
+]
