@@ -303,33 +303,21 @@ public static class SqliteRecovery
 
     private static void ValidateSchema(SqliteConnection connection)
     {
-        using (var objects = connection.CreateCommand())
+        var presentTables = ValidateSchemaObjects(connection, "table", SchemaDefinitions,
+            allowLegacyAudit: true);
+        var presentIndexes = ValidateSchemaObjects(connection, "index", IndexDefinitions,
+            allowLegacyAudit: false);
+        var presentTriggers = ValidateSchemaObjects(connection, "trigger", TriggerDefinitions,
+            allowLegacyAudit: false);
+
+        using (var views = connection.CreateCommand())
         {
-            objects.CommandText = """
-                SELECT COUNT(*) FROM sqlite_master
-                WHERE type IN ('trigger','view') OR (type='index' AND sql IS NOT NULL);
-                """;
-            if (Convert.ToInt64(objects.ExecuteScalar()) != 0)
+            views.CommandText = "SELECT COUNT(*) FROM sqlite_master WHERE type='view';";
+            if (Convert.ToInt64(views.ExecuteScalar()) != 0)
                 throw new InvalidDataException("SQLite snapshot schema is unsupported.");
         }
-        var present = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var (name, required, definition) in SchemaDefinitions)
-        {
-            using var command = connection.CreateCommand();
-            command.CommandText = "SELECT sql FROM sqlite_master WHERE type='table' AND name=$name;";
-            command.Parameters.AddWithValue("$name", name);
-            var actual = command.ExecuteScalar() as string;
-            if (actual is null ? required :
-                NormalizeSchema(actual) != NormalizeSchema(definition) &&
-                !(name == "audit" && NormalizeSchema(actual) == NormalizeSchema(LegacyAuditDefinition)))
-                throw new InvalidDataException("SQLite snapshot schema is unsupported.");
-            if (actual is not null)
-                present.Add(name);
-        }
-        if (present.Contains("external_principals") != present.Contains("identity_key_verifier") ||
-            present.Contains("person_visibility") != present.Contains("person_display_name_visibility") ||
-            present.Contains("relationships") != present.Contains("relationship_proposals"))
-            throw new InvalidDataException("SQLite snapshot schema is incomplete.");
+
+        ValidateOptionalSchemaGroups(presentTables, presentIndexes, presentTriggers);
 
         using var verifiers = connection.CreateCommand();
         verifiers.CommandText = """
@@ -340,7 +328,7 @@ public static class SqliteRecovery
             """;
         if (Convert.ToInt64(verifiers.ExecuteScalar()) != 0)
             throw new InvalidDataException("SQLite snapshot key metadata is incomplete.");
-        if (present.Contains("external_principals"))
+        if (presentTables.Contains("external_principals"))
         {
             verifiers.CommandText = """
                 SELECT (EXISTS(SELECT 1 FROM external_principals) AND
@@ -352,7 +340,99 @@ public static class SqliteRecovery
             if (Convert.ToInt64(verifiers.ExecuteScalar()) != 0)
                 throw new InvalidDataException("SQLite snapshot key metadata is incomplete.");
         }
+        if (presentTables.Contains("collab_key_verifier"))
+        {
+            verifiers.CommandText = """
+                SELECT ((EXISTS(SELECT 1 FROM collab_contributions)
+                         OR EXISTS(SELECT 1 FROM collab_gratitudes)
+                         OR EXISTS(SELECT 1 FROM collab_feedback))
+                        AND NOT EXISTS(SELECT 1 FROM collab_key_verifier WHERE id=1))
+                       OR EXISTS(SELECT 1 FROM collab_key_verifier
+                                 WHERE typeof(envelope) != 'blob' OR length(envelope) != 52);
+                """;
+            if (Convert.ToInt64(verifiers.ExecuteScalar()) != 0)
+                throw new InvalidDataException("SQLite snapshot key metadata is incomplete.");
+        }
     }
+
+    private static HashSet<string> ValidateSchemaObjects(
+        SqliteConnection connection,
+        string objectType,
+        IReadOnlyList<(string Name, bool Required, string Definition)> definitions,
+        bool allowLegacyAudit)
+    {
+        var expected = definitions.ToDictionary(item => item.Name, StringComparer.Ordinal);
+        var present = new HashSet<string>(StringComparer.Ordinal);
+        using (var command = connection.CreateCommand())
+        {
+            command.CommandText = objectType == "table"
+                ? "SELECT name, sql FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%';"
+                : $"SELECT name, sql FROM sqlite_master WHERE type='{objectType}' AND sql IS NOT NULL;";
+            using var reader = command.ExecuteReader();
+            while (reader.Read())
+            {
+                var name = reader.GetString(0);
+                var actual = reader.IsDBNull(1) ? null : reader.GetString(1);
+                if (!expected.TryGetValue(name, out var definition) || actual is null)
+                    throw new InvalidDataException("SQLite snapshot schema is unsupported.");
+                var normalizedActual = NormalizeSchema(actual);
+                if (normalizedActual != NormalizeSchema(definition.Definition) &&
+                    !(allowLegacyAudit && name == "audit" &&
+                      normalizedActual == NormalizeSchema(LegacyAuditDefinition)))
+                    throw new InvalidDataException("SQLite snapshot schema is unsupported.");
+                present.Add(name);
+            }
+        }
+        foreach (var (name, required, _) in definitions)
+            if (required && !present.Contains(name))
+                throw new InvalidDataException("SQLite snapshot schema is unsupported.");
+        return present;
+    }
+
+    private static void ValidateOptionalSchemaGroups(
+        HashSet<string> tables, HashSet<string> indexes, HashSet<string> triggers)
+    {
+        foreach (var group in OptionalSchemaGroups)
+        {
+            var matched = group.Tables.Count(tables.Contains) +
+                group.Indexes.Count(indexes.Contains) +
+                group.Triggers.Count(triggers.Contains);
+            var total = group.Tables.Length + group.Indexes.Length + group.Triggers.Length;
+            if (matched != 0 && matched != total)
+                throw new InvalidDataException("SQLite snapshot schema is incomplete.");
+        }
+    }
+
+    private sealed record SchemaGroup(string[] Tables, string[] Indexes, string[] Triggers);
+
+    private static readonly SchemaGroup[] OptionalSchemaGroups =
+    [
+        new(["external_principals", "identity_key_verifier"], [], []),
+        new(["person_visibility", "person_display_name_visibility"], [], []),
+        new(["relationships", "relationship_proposals"], [], []),
+        new(["profile_claims"],
+            ["profile_claim_person_active", "profile_claim_principal_active"], []),
+        new(["gedcom_branch_authority", "gedcom_import_proposals", "gedcom_imported_metadata"],
+            [], ["gedcom_branch_authority_membership_change"]),
+        new(["scoped_person_grants", "scoped_person_proposals",
+             "scoped_person_events", "scoped_person_grant_audit"],
+            ["scoped_person_pending_id", "scoped_person_family_person",
+             "scoped_person_events_proposal"],
+            ["scoped_person_grants_membership_change", "scoped_person_legacy_pending_conflict"]),
+        new(["scoped_relationship_grants", "scoped_relationship_families",
+             "scoped_relationship_grant_audit", "scoped_relationship_proposals",
+             "scoped_relationship_publications", "scoped_relationship_events",
+             "scoped_relationship_visibility", "scoped_relationship_visibility_audit"],
+            ["scoped_relationship_event_latest"],
+            ["scoped_relationship_membership_change", "scoped_relationship_protect_endpoints",
+             "scoped_relationship_protect_endpoint_identity",
+             "relationship_visibility_membership_change",
+             "relationship_visibility_publication_delete"]),
+        new(["collab_key_verifier", "collab_contributions", "collab_gratitudes",
+             "collab_feedback", "collab_feedback_rate_events", "collab_audit"],
+            ["ix_collab_rate_submitted", "ix_collab_rate_submitter_ts",
+             "ix_collab_rate_family_ts", "ix_collab_rate_submitter_hash_ts"], [])
+    ];
 
     private static string NormalizeSchema(string sql)
     {
@@ -476,6 +556,351 @@ public static class SqliteRecovery
                 FOREIGN KEY (family_id,branch_id,principal_id,person_id)
                     REFERENCES person_visibility(family_id,branch_id,principal_id,person_id)
                     ON DELETE CASCADE)
+            """),
+        ("owner_bootstraps", false, """
+            CREATE TABLE owner_bootstraps (
+                principal_id TEXT PRIMARY KEY NOT NULL,
+                family_id TEXT NOT NULL UNIQUE,
+                FOREIGN KEY(family_id) REFERENCES families(id))
+            """),
+        ("profile_claims", false, """
+            CREATE TABLE profile_claims (
+                id TEXT PRIMARY KEY NOT NULL,
+                family_id TEXT NOT NULL,
+                branch_id TEXT NOT NULL,
+                person_id TEXT NOT NULL,
+                principal_id TEXT NOT NULL,
+                identity_envelope BLOB NOT NULL,
+                state TEXT NOT NULL CHECK(state IN ('Pending','Approved','Rejected','Withdrawn')),
+                reviewed_by TEXT NULL,
+                FOREIGN KEY(family_id,person_id) REFERENCES people(family_id,id),
+                FOREIGN KEY(family_id,principal_id) REFERENCES memberships(family_id,principal_id),
+                FOREIGN KEY(family_id,reviewed_by) REFERENCES memberships(family_id,principal_id))
+            """),
+        ("gedcom_branch_authority", false, """
+            CREATE TABLE gedcom_branch_authority (
+                family_id TEXT NOT NULL,
+                branch_id TEXT NOT NULL,
+                principal_id TEXT NOT NULL,
+                can_submit INTEGER NOT NULL CHECK(can_submit IN (0,1)),
+                can_review INTEGER NOT NULL CHECK(can_review IN (0,1)),
+                PRIMARY KEY(family_id, branch_id, principal_id),
+                FOREIGN KEY(family_id, principal_id)
+                    REFERENCES memberships(family_id, principal_id))
+            """),
+        ("gedcom_import_proposals", false, """
+            CREATE TABLE gedcom_import_proposals (
+                id TEXT PRIMARY KEY NOT NULL,
+                family_id TEXT NOT NULL,
+                branch_id TEXT NOT NULL,
+                submitter TEXT NOT NULL,
+                state TEXT NOT NULL CHECK(state IN ('Pending','Approved','Rejected')),
+                reviewer TEXT NULL,
+                encrypted_payload BLOB NOT NULL,
+                payload_binding TEXT NOT NULL,
+                identity_envelope BLOB NOT NULL,
+                state_envelope BLOB NOT NULL,
+                candidates_digest TEXT NOT NULL,
+                FOREIGN KEY(family_id) REFERENCES families(id))
+            """),
+        ("gedcom_imported_metadata", false, """
+            CREATE TABLE gedcom_imported_metadata (
+                proposal_id TEXT PRIMARY KEY NOT NULL,
+                family_id TEXT NOT NULL,
+                branch_id TEXT NOT NULL,
+                encrypted_metadata BLOB NOT NULL,
+                FOREIGN KEY(family_id) REFERENCES families(id),
+                FOREIGN KEY(proposal_id) REFERENCES gedcom_import_proposals(id))
+            """),
+        ("scoped_person_grants", false, """
+            CREATE TABLE scoped_person_grants (
+                family_id TEXT NOT NULL, branch_id TEXT NOT NULL,
+                principal_id TEXT NOT NULL, permission TEXT NOT NULL
+                    CHECK(permission IN ('CreatePerson','ReviewPerson','UndoPerson')),
+                PRIMARY KEY(family_id,branch_id,principal_id,permission),
+                FOREIGN KEY(family_id,principal_id)
+                    REFERENCES memberships(family_id,principal_id))
+            """),
+        ("scoped_person_proposals", false, """
+            CREATE TABLE scoped_person_proposals (
+                id TEXT PRIMARY KEY NOT NULL, family_id TEXT NOT NULL,
+                branch_id TEXT NOT NULL, person_id TEXT NOT NULL,
+                submitter TEXT NOT NULL, living INTEGER NOT NULL CHECK(living IN (0,1)),
+                payload BLOB NOT NULL, state_envelope BLOB NOT NULL,
+                state TEXT NOT NULL CHECK(state IN ('Pending','Approved','Rejected','Undone')),
+                reviewer TEXT NULL,
+                FOREIGN KEY(family_id) REFERENCES families(id))
+            """),
+        ("scoped_person_events", false, """
+            CREATE TABLE scoped_person_events (
+                seq INTEGER PRIMARY KEY AUTOINCREMENT, proposal_id TEXT NOT NULL,
+                envelope BLOB NOT NULL)
+            """),
+        ("scoped_person_grant_audit", false, """
+            CREATE TABLE scoped_person_grant_audit (
+                seq INTEGER PRIMARY KEY AUTOINCREMENT, family_id TEXT NOT NULL,
+                branch_id TEXT NOT NULL, actor_id TEXT NULL, recipient_id TEXT NOT NULL,
+                permission TEXT NOT NULL, action TEXT NOT NULL, created_utc TEXT NOT NULL)
+            """),
+        ("scoped_relationship_grants", false, """
+            CREATE TABLE scoped_relationship_grants (
+                family_id TEXT NOT NULL, branch_id TEXT NOT NULL, principal_id TEXT NOT NULL,
+                permission TEXT NOT NULL CHECK(permission IN ('Propose','Review','Undo')),
+                PRIMARY KEY(family_id,branch_id,principal_id,permission),
+                FOREIGN KEY(family_id,principal_id) REFERENCES memberships(family_id,principal_id))
+            """),
+        ("scoped_relationship_families", false, """
+            CREATE TABLE scoped_relationship_families (
+                family_id TEXT PRIMARY KEY NOT NULL REFERENCES families(id))
+            """),
+        ("scoped_relationship_grant_audit", false, """
+            CREATE TABLE scoped_relationship_grant_audit (
+                seq INTEGER PRIMARY KEY AUTOINCREMENT, family_id TEXT NOT NULL,
+                branch_id TEXT NOT NULL, actor_id TEXT, recipient_id TEXT NOT NULL,
+                permission TEXT NOT NULL, action TEXT NOT NULL, created_utc TEXT NOT NULL)
+            """),
+        ("scoped_relationship_proposals", false, """
+            CREATE TABLE scoped_relationship_proposals (
+                id TEXT PRIMARY KEY NOT NULL, family_id TEXT NOT NULL, branch_id TEXT NOT NULL,
+                relation_id TEXT NOT NULL, from_id TEXT NOT NULL, to_id TEXT NOT NULL,
+                author TEXT NOT NULL, payload BLOB NOT NULL,
+                state TEXT NOT NULL CHECK(state IN ('Pending','Approved','Rejected','Undone')),
+                reviewer TEXT, seal BLOB NOT NULL, identity_envelope BLOB,
+                UNIQUE(family_id,relation_id), FOREIGN KEY(family_id) REFERENCES families(id))
+            """),
+        ("scoped_relationship_publications", false, """
+            CREATE TABLE scoped_relationship_publications (
+                family_id TEXT NOT NULL, branch_id TEXT NOT NULL, relation_id TEXT NOT NULL,
+                proposal_id TEXT NOT NULL UNIQUE, payload BLOB NOT NULL,
+                PRIMARY KEY(family_id,relation_id),
+                FOREIGN KEY(proposal_id) REFERENCES scoped_relationship_proposals(id))
+            """),
+        ("scoped_relationship_events", false, """
+            CREATE TABLE scoped_relationship_events (
+                seq INTEGER PRIMARY KEY AUTOINCREMENT, proposal_id TEXT NOT NULL,
+                seal BLOB NOT NULL, FOREIGN KEY(proposal_id) REFERENCES scoped_relationship_proposals(id))
+            """),
+        ("scoped_relationship_visibility", false, """
+            CREATE TABLE scoped_relationship_visibility (
+                family_id TEXT NOT NULL, branch_id TEXT NOT NULL, principal_id TEXT NOT NULL,
+                relation_id TEXT NOT NULL, envelope BLOB NOT NULL,
+                PRIMARY KEY(family_id,branch_id,principal_id,relation_id),
+                FOREIGN KEY(family_id,principal_id) REFERENCES memberships(family_id,principal_id),
+                FOREIGN KEY(family_id,relation_id) REFERENCES scoped_relationship_publications(family_id,relation_id))
+            """),
+        ("scoped_relationship_visibility_audit", false, """
+            CREATE TABLE scoped_relationship_visibility_audit (
+                seq INTEGER PRIMARY KEY AUTOINCREMENT, family_id TEXT NOT NULL, branch_id TEXT NOT NULL,
+                principal_id TEXT NOT NULL, relation_id TEXT NOT NULL, actor_id TEXT,
+                action TEXT NOT NULL, created_utc TEXT NOT NULL)
+            """),
+        ("collab_key_verifier", false, """
+            CREATE TABLE collab_key_verifier (
+                id INTEGER PRIMARY KEY CHECK(id=1),
+                envelope BLOB NOT NULL)
+            """),
+        ("collab_contributions", false, """
+            CREATE TABLE collab_contributions (
+                id TEXT PRIMARY KEY NOT NULL,
+                family_id TEXT NOT NULL,
+                branch_id TEXT NOT NULL,
+                contributor_id TEXT NOT NULL,
+                subject_person_id TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                visibility TEXT NOT NULL,
+                status TEXT NOT NULL,
+                subject_is_minor INTEGER NOT NULL,
+                subject_consent INTEGER NOT NULL,
+                media_owner_consent INTEGER NOT NULL,
+                guardian_consent INTEGER NOT NULL,
+                moderator_id TEXT NULL,
+                created_utc TEXT NOT NULL,
+                reviewed_utc TEXT NULL,
+                encrypted_payload BLOB NOT NULL)
+            """),
+        ("collab_gratitudes", false, """
+            CREATE TABLE collab_gratitudes (
+                id TEXT PRIMARY KEY NOT NULL,
+                family_id TEXT NOT NULL,
+                branch_id TEXT NOT NULL,
+                sender_id TEXT NOT NULL,
+                recipient_id TEXT NOT NULL,
+                visibility TEXT NOT NULL,
+                sender_consent INTEGER NOT NULL,
+                recipient_consent INTEGER NOT NULL,
+                moderation_status TEXT NOT NULL,
+                moderator_id TEXT NULL,
+                created_utc TEXT NOT NULL,
+                updated_utc TEXT NOT NULL,
+                encrypted_message BLOB NOT NULL)
+            """),
+        ("collab_feedback", false, """
+            CREATE TABLE collab_feedback (
+                id TEXT PRIMARY KEY NOT NULL,
+                family_id TEXT NOT NULL,
+                branch_id TEXT NOT NULL,
+                submitter_id TEXT NOT NULL,
+                topic TEXT NOT NULL,
+                severity TEXT NOT NULL,
+                status TEXT NOT NULL,
+                moderator_id TEXT NULL,
+                created_utc TEXT NOT NULL,
+                updated_utc TEXT NOT NULL,
+                encrypted_details BLOB NOT NULL)
+            """),
+        ("collab_feedback_rate_events", false, """
+            CREATE TABLE collab_feedback_rate_events (
+                seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                family_id TEXT NOT NULL,
+                submitter_id TEXT NOT NULL,
+                content_hash TEXT NOT NULL,
+                submitted_unix_ms INTEGER NOT NULL)
+            """),
+        ("collab_audit", false, """
+            CREATE TABLE collab_audit (
+                seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                family_id TEXT NOT NULL,
+                branch_id TEXT NOT NULL,
+                subject_id TEXT NOT NULL,
+                actor_id TEXT NOT NULL,
+                action TEXT NOT NULL,
+                created_utc TEXT NOT NULL)
+            """)
+    ];
+
+    private static readonly (string Name, bool Required, string Definition)[] IndexDefinitions =
+    [
+        ("profile_claim_person_active", false, """
+            CREATE UNIQUE INDEX profile_claim_person_active
+                ON profile_claims(family_id,person_id)
+                WHERE state IN ('Pending','Approved')
+            """),
+        ("profile_claim_principal_active", false, """
+            CREATE UNIQUE INDEX profile_claim_principal_active
+                ON profile_claims(family_id,principal_id)
+                WHERE state IN ('Pending','Approved')
+            """),
+        ("scoped_person_pending_id", false, """
+            CREATE UNIQUE INDEX scoped_person_pending_id
+                ON scoped_person_proposals(family_id,person_id) WHERE state='Pending'
+            """),
+        ("scoped_person_family_person", false, """
+            CREATE INDEX scoped_person_family_person
+                ON scoped_person_proposals(family_id,person_id)
+            """),
+        ("scoped_person_events_proposal", false, """
+            CREATE INDEX scoped_person_events_proposal
+                ON scoped_person_events(proposal_id,seq)
+            """),
+        ("scoped_relationship_event_latest", false, """
+            CREATE INDEX scoped_relationship_event_latest
+                ON scoped_relationship_events(proposal_id,seq DESC)
+            """),
+        ("ix_collab_rate_submitted", false, """
+            CREATE INDEX ix_collab_rate_submitted
+                ON collab_feedback_rate_events(submitted_unix_ms)
+            """),
+        ("ix_collab_rate_submitter_ts", false, """
+            CREATE INDEX ix_collab_rate_submitter_ts
+                ON collab_feedback_rate_events(submitter_id, submitted_unix_ms)
+            """),
+        ("ix_collab_rate_family_ts", false, """
+            CREATE INDEX ix_collab_rate_family_ts
+                ON collab_feedback_rate_events(family_id, submitted_unix_ms)
+            """),
+        ("ix_collab_rate_submitter_hash_ts", false, """
+            CREATE INDEX ix_collab_rate_submitter_hash_ts
+                ON collab_feedback_rate_events(submitter_id, content_hash, submitted_unix_ms)
+            """)
+    ];
+
+    private static readonly (string Name, bool Required, string Definition)[] TriggerDefinitions =
+    [
+        ("gedcom_branch_authority_membership_change", false, """
+            CREATE TRIGGER gedcom_branch_authority_membership_change
+            AFTER UPDATE OF state ON memberships
+            WHEN OLD.state <> NEW.state
+            BEGIN
+                DELETE FROM gedcom_branch_authority
+                WHERE family_id=OLD.family_id AND principal_id=OLD.principal_id;
+            END
+            """),
+        ("scoped_person_grants_membership_change", false, """
+            CREATE TRIGGER scoped_person_grants_membership_change
+            AFTER UPDATE OF state ON memberships
+            WHEN OLD.state <> NEW.state
+            BEGIN
+                INSERT INTO scoped_person_grant_audit
+                  (family_id,branch_id,actor_id,recipient_id,permission,action,created_utc)
+                SELECT family_id,branch_id,NULL,principal_id,permission,'membership-changed',
+                       strftime('%Y-%m-%dT%H:%M:%fZ','now')
+                FROM scoped_person_grants
+                WHERE family_id=OLD.family_id AND principal_id=OLD.principal_id;
+                DELETE FROM scoped_person_grants
+                WHERE family_id=OLD.family_id AND principal_id=OLD.principal_id;
+            END
+            """),
+        ("scoped_person_legacy_pending_conflict", false, """
+            CREATE TRIGGER scoped_person_legacy_pending_conflict
+            BEFORE INSERT ON person_proposals
+            WHEN NEW.state='Pending' AND EXISTS (
+                SELECT 1 FROM scoped_person_proposals
+                WHERE family_id=NEW.family_id AND person_id=NEW.person_id AND state='Pending')
+            BEGIN
+                SELECT RAISE(ABORT,'Pending person ID unavailable.');
+            END
+            """),
+        ("scoped_relationship_membership_change", false, """
+            CREATE TRIGGER scoped_relationship_membership_change
+            AFTER UPDATE OF state ON memberships WHEN OLD.state<>NEW.state BEGIN
+              INSERT INTO scoped_relationship_grant_audit
+                (family_id,branch_id,actor_id,recipient_id,permission,action,created_utc)
+              SELECT family_id,branch_id,NULL,principal_id,permission,'membership-changed',
+                strftime('%Y-%m-%dT%H:%M:%fZ','now') FROM scoped_relationship_grants
+                WHERE family_id=OLD.family_id AND principal_id=OLD.principal_id;
+              DELETE FROM scoped_relationship_grants
+                WHERE family_id=OLD.family_id AND principal_id=OLD.principal_id;
+            END
+            """),
+        ("scoped_relationship_protect_endpoints", false, """
+            CREATE TRIGGER scoped_relationship_protect_endpoints
+            BEFORE DELETE ON people WHEN EXISTS (
+              SELECT 1 FROM scoped_relationship_proposals
+              WHERE family_id=OLD.family_id AND state IN ('Pending','Approved')
+                AND (from_id=OLD.id OR to_id=OLD.id))
+            BEGIN SELECT RAISE(ABORT,'Person has scoped relationships.'); END
+            """),
+        ("scoped_relationship_protect_endpoint_identity", false, """
+            CREATE TRIGGER scoped_relationship_protect_endpoint_identity
+            BEFORE UPDATE OF family_id,id ON people WHEN EXISTS (
+              SELECT 1 FROM scoped_relationship_proposals
+              WHERE family_id=OLD.family_id AND state IN ('Pending','Approved')
+                AND (from_id=OLD.id OR to_id=OLD.id))
+            BEGIN SELECT RAISE(ABORT,'Person has scoped relationships.'); END
+            """),
+        ("relationship_visibility_membership_change", false, """
+            CREATE TRIGGER relationship_visibility_membership_change
+            AFTER UPDATE OF state ON memberships WHEN OLD.state<>NEW.state BEGIN
+              INSERT INTO scoped_relationship_visibility_audit
+                (family_id,branch_id,principal_id,relation_id,actor_id,action,created_utc)
+              SELECT family_id,branch_id,principal_id,relation_id,NULL,'membership-changed',
+                strftime('%Y-%m-%dT%H:%M:%fZ','now') FROM scoped_relationship_visibility
+              WHERE family_id=OLD.family_id AND principal_id=OLD.principal_id;
+              DELETE FROM scoped_relationship_visibility
+              WHERE family_id=OLD.family_id AND principal_id=OLD.principal_id;
+            END
+            """),
+        ("relationship_visibility_publication_delete", false, """
+            CREATE TRIGGER relationship_visibility_publication_delete
+            BEFORE DELETE ON scoped_relationship_publications BEGIN
+              INSERT INTO scoped_relationship_visibility_audit
+                (family_id,branch_id,principal_id,relation_id,actor_id,action,created_utc)
+              SELECT family_id,branch_id,principal_id,relation_id,NULL,'publication-removed',
+                strftime('%Y-%m-%dT%H:%M:%fZ','now') FROM scoped_relationship_visibility
+              WHERE family_id=OLD.family_id AND relation_id=OLD.relation_id;
+              DELETE FROM scoped_relationship_visibility
+              WHERE family_id=OLD.family_id AND relation_id=OLD.relation_id;
+            END
             """)
     ];
 
