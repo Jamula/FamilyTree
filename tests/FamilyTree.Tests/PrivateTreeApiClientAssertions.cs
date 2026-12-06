@@ -113,6 +113,7 @@ internal static class PrivateTreeApiClientAssertions
         {
             Console.WriteLine("PASS bounded private API body read and caller cancellation");
         }
+        await WebPrivateEditingAndCoverageAssertions.RunAsync();
     }
 
     private static void Ensure(bool condition, string message)

@@ -51,7 +51,8 @@ public static class SyntheticTreeExplorer
         html.Append("<title>Fictional FamilyTree explorer</title>");
         html.Append("<style>body{font:1rem system-ui;margin:2rem auto;padding:0 1rem;max-width:62rem}");
         html.Append("form{display:flex;flex-wrap:wrap;gap:.9rem;margin:1.5rem 0}");
-        html.Append("label{display:grid;gap:.3rem}select,input,button{font:inherit;padding:.4rem}");
+        html.Append("label{display:grid;gap:.3rem}select,input,button{font:inherit;padding:.5rem .75rem;min-height:44px;min-width:44px;box-sizing:border-box}");
+        html.Append("a{display:inline-flex;align-items:center;min-height:44px}");
         html.Append("table{width:100%;border-collapse:collapse}td,th{padding:.65rem;border-bottom:1px solid #aaa;text-align:left}");
         html.Append("small{color:#555}caption{text-align:left;margin:.5rem 0}");
         html.Append("a:focus-visible,button:focus-visible,select:focus-visible,input:focus-visible");
