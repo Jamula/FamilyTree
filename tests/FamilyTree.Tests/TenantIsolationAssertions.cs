@@ -401,7 +401,7 @@ internal static class TenantIsolationAssertions
         ExpectThrows<InvalidOperationException>(() =>
             workflow.RecordPersonalDataErasure(true, true, true, true));
         ExpectThrows<InvalidOperationException>(() =>
-            workflow.FinalizeTombstone(tombstoneKey, t0.AddMinutes(1)));
+            workflow.FinalizeTombstone("v1", tombstoneKey, t0.AddMinutes(1)));
         ExpectThrows<InvalidOperationException>(() => workflow.RecordAccessRevocation(false, true, true));
         ExpectThrows<InvalidOperationException>(() => workflow.RecordAccessRevocation(true, false, true));
         ExpectThrows<InvalidOperationException>(() => workflow.RecordAccessRevocation(true, true, false));
@@ -425,49 +425,89 @@ internal static class TenantIsolationAssertions
             "erasure retry is idempotent");
         ExpectThrows<InvalidOperationException>(() => erased.RecordAccessRevocation(true, true, true));
 
-        // Tombstone rejects invalid/zero keys and backdated timestamps.
-        ExpectThrows<ArgumentException>(() => erased.FinalizeTombstone(ReadOnlySpan<byte>.Empty, t0.AddMinutes(5)));
-        ExpectThrows<ArgumentException>(() => erased.FinalizeTombstone(zeroKey, t0.AddMinutes(5)));
+        // Tombstone rejects blank key IDs, invalid/zero keys, and backdated timestamps.
+        ExpectThrows<ArgumentException>(() => erased.FinalizeTombstone(" ", tombstoneKey, t0.AddMinutes(5)));
+        ExpectThrows<ArgumentException>(() => erased.FinalizeTombstone("v1", ReadOnlySpan<byte>.Empty, t0.AddMinutes(5)));
+        ExpectThrows<ArgumentException>(() => erased.FinalizeTombstone("v1", zeroKey, t0.AddMinutes(5)));
         ExpectThrows<ArgumentOutOfRangeException>(() =>
-            erased.FinalizeTombstone(tombstoneKey, t0.AddSeconds(-1)));
+            erased.FinalizeTombstone("v1", tombstoneKey, t0.AddSeconds(-1)));
 
         // Simulate cleanup finishing 2 days after initiation so any backup taken
         // before erasure finishes is still covered until completedAt + 30 days.
         var completedAt = t0.AddDays(2);
-        var completed = erased.FinalizeTombstone(tombstoneKey, completedAt);
+        var completed = erased.FinalizeTombstone(" v1 ", tombstoneKey, completedAt);
         Check(completed.Stage == DeletionRequestStage.CompletedTombstoned &&
               completed.Tombstone is not null &&
               completed.Tombstone.TombstoneId != Guid.Empty &&
               completed.Tombstone.TenantId == tenantId &&
+              completed.Tombstone.KeyId == "v1" &&
               completed.Tombstone.SaltedPrincipalHash == derivedDigest &&
               completed.Tombstone.DeletedAtUtc == completedAt &&
               completed.BackupExpiryUtc == completedAt.AddDays(30) &&
               completed.Tombstone.BackupExpiryUtc == completedAt.AddDays(30),
-            "tombstone finalized with server-derived HMAC-SHA256 digest and expiry anchored at cleanup completion");
+            "tombstone finalized with key-versioned HMAC-SHA256 digest and expiry anchored at cleanup completion");
 
         var tombstone = completed.Tombstone!;
         // Completed workflow rejects further mutations.
         ExpectThrows<InvalidOperationException>(() => completed.RecordAccessRevocation(true, true, true));
         ExpectThrows<InvalidOperationException>(() => completed.RecordPersonalDataErasure(true, true, true, true));
-        ExpectThrows<InvalidOperationException>(() => completed.FinalizeTombstone(tombstoneKey, completedAt.AddMinutes(1)));
+        ExpectThrows<InvalidOperationException>(() => completed.FinalizeTombstone("v1", tombstoneKey, completedAt.AddMinutes(1)));
 
-        // Restoring an older backup must not resurrect deleted access.
-        var malformedTombstone = new AccountTombstone(Guid.NewGuid(), tenantId, "", completedAt, completedAt.AddDays(30));
-        var tombstones = new AccountTombstone?[] { null, malformedTombstone, tombstone };
+        // Key-versioned restore verification: retains v1 through backup expiry alongside rotated v2.
+        var validKeyRing = new Dictionary<string, byte[]> { ["v1"] = tombstoneKey, ["v2"] = otherKey };
+        var rotatedOnlyKeyRing = new Dictionary<string, byte[]> { ["v2"] = otherKey };
+        var nullKeyRing = new Dictionary<string, byte[]> { ["v1"] = null! };
+        var zeroKeyRing = new Dictionary<string, byte[]> { ["v1"] = zeroKey };
+        var validTombstones = new[] { tombstone };
+
         ExpectThrows<ArgumentNullException>(() =>
-            AccountDeletionWorkflow.CanRestoreAccessFromBackup(null!, tenantId, principalId, tombstoneKey));
-        ExpectThrows<ArgumentException>(() =>
-            AccountDeletionWorkflow.CanRestoreAccessFromBackup(tombstones!, tenantId, principalId, zeroKey));
-        Check(!AccountDeletionWorkflow.CanRestoreAccessFromBackup(tombstones!, Guid.Empty, principalId, tombstoneKey),
+            AccountDeletionWorkflow.CanRestoreAccessFromBackup(null!, tenantId, principalId, validKeyRing));
+        ExpectThrows<ArgumentNullException>(() =>
+            AccountDeletionWorkflow.CanRestoreAccessFromBackup(validTombstones, tenantId, principalId, null!));
+        Check(!AccountDeletionWorkflow.CanRestoreAccessFromBackup(validTombstones, Guid.Empty, principalId, validKeyRing),
             "empty tenant rejected on backup restore check");
-        Check(!AccountDeletionWorkflow.CanRestoreAccessFromBackup(tombstones!, tenantId, Guid.Empty, tombstoneKey),
+        Check(!AccountDeletionWorkflow.CanRestoreAccessFromBackup(validTombstones, tenantId, Guid.Empty, validKeyRing),
             "empty principal rejected on backup restore check");
-        Check(!AccountDeletionWorkflow.CanRestoreAccessFromBackup(tombstones!, tenantId, principalId, tombstoneKey),
+        Check(!AccountDeletionWorkflow.CanRestoreAccessFromBackup(validTombstones, tenantId, principalId, validKeyRing),
             "deleted principal cannot be resurrected from backup");
-        Check(AccountDeletionWorkflow.CanRestoreAccessFromBackup(tombstones!, otherTenantId, principalId, tombstoneKey),
+        Check(AccountDeletionWorkflow.CanRestoreAccessFromBackup(validTombstones, otherTenantId, principalId, validKeyRing),
             "tombstone is tenant-scoped");
-        Check(AccountDeletionWorkflow.CanRestoreAccessFromBackup(tombstones!, tenantId, otherPrincipalId, tombstoneKey),
-            "non-deleted principal remains restorable");
+        Check(AccountDeletionWorkflow.CanRestoreAccessFromBackup(validTombstones, tenantId, otherPrincipalId, validKeyRing),
+            "non-deleted principal remains restorable when key ring contains bound key version");
+
+        // Key misconfiguration or missing rotated key version fails closed (never resurrects deleted access).
+        Check(!AccountDeletionWorkflow.CanRestoreAccessFromBackup(validTombstones, tenantId, principalId, rotatedOnlyKeyRing),
+            "missing referenced key version denies restoration");
+        Check(!AccountDeletionWorkflow.CanRestoreAccessFromBackup(validTombstones, tenantId, otherPrincipalId, rotatedOnlyKeyRing),
+            "missing referenced key version denies tenant restoration fail-closed");
+        Check(!AccountDeletionWorkflow.CanRestoreAccessFromBackup(validTombstones, tenantId, otherPrincipalId, nullKeyRing),
+            "null key entry for referenced key version fails closed");
+        Check(!AccountDeletionWorkflow.CanRestoreAccessFromBackup(validTombstones, tenantId, otherPrincipalId, zeroKeyRing),
+            "all-zero key entry for referenced key version fails closed");
+
+        // Corrupt or malformed tombstone records fail closed instead of being ignored.
+        Check(!AccountDeletionWorkflow.CanRestoreAccessFromBackup(new AccountTombstone?[] { null }, tenantId, otherPrincipalId, validKeyRing),
+            "null tombstone entry fails closed");
+        Check(!AccountDeletionWorkflow.CanRestoreAccessFromBackup(
+                new[] { new AccountTombstone(Guid.NewGuid(), tenantId, " ", derivedDigest, completedAt, completedAt.AddDays(30)) },
+                tenantId, otherPrincipalId, validKeyRing),
+            "blank key ID on tenant tombstone fails closed");
+        Check(!AccountDeletionWorkflow.CanRestoreAccessFromBackup(
+                new[] { new AccountTombstone(Guid.NewGuid(), tenantId, "v1", null!, completedAt, completedAt.AddDays(30)) },
+                tenantId, otherPrincipalId, validKeyRing),
+            "null digest on tenant tombstone fails closed");
+        Check(!AccountDeletionWorkflow.CanRestoreAccessFromBackup(
+                new[] { new AccountTombstone(Guid.NewGuid(), tenantId, "v1", "", completedAt, completedAt.AddDays(30)) },
+                tenantId, otherPrincipalId, validKeyRing),
+            "empty digest on tenant tombstone fails closed");
+        Check(!AccountDeletionWorkflow.CanRestoreAccessFromBackup(
+                new[] { new AccountTombstone(Guid.NewGuid(), tenantId, "v1", new string('z', 64), completedAt, completedAt.AddDays(30)) },
+                tenantId, otherPrincipalId, validKeyRing),
+            "non-hex digest on tenant tombstone fails closed");
+        Check(!AccountDeletionWorkflow.CanRestoreAccessFromBackup(
+                new[] { new AccountTombstone(Guid.NewGuid(), tenantId, "v1", new string('A', 64), completedAt, completedAt.AddDays(30)) },
+                tenantId, otherPrincipalId, validKeyRing),
+            "uppercase non-canonical digest on tenant tombstone fails closed");
 
         ExpectThrows<ArgumentNullException>(() =>
             AccountDeletionWorkflow.IsBackupRetentionExpired(null!, t0));

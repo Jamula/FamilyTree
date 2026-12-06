@@ -127,11 +127,13 @@ public enum DeletionRequestStage
 
 /// <summary>
 /// Minimal non-PII tombstone retained until encrypted backups age out so
-/// restoring an older backup never resurrects deleted login access.
+/// restoring an older backup never resurrects deleted login access. Bound to
+/// the exact server key identifier used to derive the HMAC-SHA256 digest.
 /// </summary>
 public sealed record AccountTombstone(
     Guid TombstoneId,
     Guid TenantId,
+    string KeyId,
     string SaltedPrincipalHash,
     DateTimeOffset DeletedAtUtc,
     DateTimeOffset BackupExpiryUtc);
@@ -264,12 +266,16 @@ public sealed class AccountDeletionWorkflow
     }
 
     public AccountDeletionWorkflow FinalizeTombstone(
+        string tombstoneKeyId,
         ReadOnlySpan<byte> tombstoneKey,
         DateTimeOffset completedAtUtc)
     {
         if (Stage != DeletionRequestStage.PersonalDataErased)
             throw new InvalidOperationException(
                 "Personal data erasure must complete before writing a tombstone.");
+        if (string.IsNullOrWhiteSpace(tombstoneKeyId))
+            throw new ArgumentException("Tombstone key identifier must be non-blank.",
+                nameof(tombstoneKeyId));
         ValidateTombstoneKey(tombstoneKey);
 
         var utcCompleted = completedAtUtc.ToUniversalTime();
@@ -283,6 +289,7 @@ public sealed class AccountDeletionWorkflow
         var tombstone = new AccountTombstone(
             Guid.NewGuid(),
             TenantId,
+            tombstoneKeyId.Trim(),
             digest,
             utcCompleted,
             backupExpiryUtc);
@@ -294,30 +301,25 @@ public sealed class AccountDeletionWorkflow
     }
 
     /// <summary>
-    /// Backup restoration must consult active tombstones using the same
-    /// server-managed tombstone key derivation so restoring an older snapshot
-    /// never reactivates deleted login sessions or grants.
+    /// Backup restoration must consult active tombstones using each tombstone's
+    /// bound server key version so restoring an older snapshot never reactivates
+    /// deleted login sessions or grants. Fails closed on corrupt tombstones or
+    /// missing/invalid referenced key versions.
     /// </summary>
     public static bool CanRestoreAccessFromBackup(
-        IEnumerable<AccountTombstone> activeTombstones,
+        IEnumerable<AccountTombstone?> activeTombstones,
         Guid tenantId,
         Guid candidatePrincipalId,
-        ReadOnlySpan<byte> tombstoneKey)
+        IReadOnlyDictionary<string, byte[]> tombstoneKeysById)
     {
         ArgumentNullException.ThrowIfNull(activeTombstones);
-        ValidateTombstoneKey(tombstoneKey);
+        ArgumentNullException.ThrowIfNull(tombstoneKeysById);
         if (tenantId == Guid.Empty || candidatePrincipalId == Guid.Empty)
             return false;
 
-        var expectedBytes = Encoding.UTF8.GetBytes(
-            ComputePrincipalDigest(tenantId, candidatePrincipalId, tombstoneKey));
         return !activeTombstones
-            .Where(t => t is not null &&
-                        t.TenantId == tenantId &&
-                        !string.IsNullOrEmpty(t.SaltedPrincipalHash))
-            .Any(t => CryptographicOperations.FixedTimeEquals(
-                Encoding.UTF8.GetBytes(t.SaltedPrincipalHash),
-                expectedBytes));
+            .Where(t => t is null || t.TenantId == tenantId)
+            .Any(t => BlocksRestoration(t, tenantId, candidatePrincipalId, tombstoneKeysById));
     }
 
     public static bool IsBackupRetentionExpired(AccountTombstone tombstone, DateTimeOffset nowUtc)
@@ -326,14 +328,44 @@ public sealed class AccountDeletionWorkflow
         return nowUtc.ToUniversalTime() >= tombstone.BackupExpiryUtc;
     }
 
-    private static void ValidateTombstoneKey(ReadOnlySpan<byte> tombstoneKey)
+    private static bool BlocksRestoration(
+        AccountTombstone? tombstone,
+        Guid tenantId,
+        Guid candidatePrincipalId,
+        IReadOnlyDictionary<string, byte[]> tombstoneKeysById)
+    {
+        if (tombstone is null ||
+            string.IsNullOrWhiteSpace(tombstone.KeyId) ||
+            !IsValidHexDigest(tombstone.SaltedPrincipalHash))
+            return true;
+
+        if (!tombstoneKeysById.TryGetValue(tombstone.KeyId, out var keyBytes) ||
+            keyBytes is null || !IsValidKeyBytes(keyBytes))
+            return true;
+
+        var expectedBytes = Encoding.UTF8.GetBytes(
+            ComputePrincipalDigest(tenantId, candidatePrincipalId, keyBytes));
+        var storedBytes = Encoding.UTF8.GetBytes(tombstone.SaltedPrincipalHash);
+        return CryptographicOperations.FixedTimeEquals(storedBytes, expectedBytes);
+    }
+
+    private static bool IsValidHexDigest(string? digest) =>
+        digest is not null &&
+        digest.Length == SHA256.HashSizeInBytes * 2 &&
+        digest.All(static c => c is (>= '0' and <= '9') or (>= 'a' and <= 'f'));
+
+    private static bool IsValidKeyBytes(ReadOnlySpan<byte> tombstoneKey)
     {
         if (tombstoneKey.Length != TombstoneKeyLength)
-            throw new ArgumentException(
-                "Tombstone key must be exactly 32 bytes.", nameof(tombstoneKey));
+            return false;
         Span<byte> zeros = stackalloc byte[TombstoneKeyLength];
-        if (CryptographicOperations.FixedTimeEquals(tombstoneKey, zeros))
+        return !CryptographicOperations.FixedTimeEquals(tombstoneKey, zeros);
+    }
+
+    private static void ValidateTombstoneKey(ReadOnlySpan<byte> tombstoneKey)
+    {
+        if (!IsValidKeyBytes(tombstoneKey))
             throw new ArgumentException(
-                "Tombstone key must be non-zero.", nameof(tombstoneKey));
+                "Tombstone key must be a non-zero 32-byte key.", nameof(tombstoneKey));
     }
 }
