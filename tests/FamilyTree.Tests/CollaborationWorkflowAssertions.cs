@@ -341,6 +341,19 @@ internal static class CollaborationWorkflowAssertions
             !bothConsented.CanRead(member, family, branch, true),
             "both consents require independent moderation before branch visibility");
 
+        // Moderator inspection allowed ONLY for consented pending broader-display review
+        Check(bothConsented.RevealForModeration(moderator, family, branch, true) == message,
+            "independent moderator can inspect consented pending gratitude");
+        Expect<UnauthorizedAccessException>(() => entry.RevealForModeration(moderator, family, branch, true), "private gratitude not readable by moderator");
+        Expect<UnauthorizedAccessException>(() => pendingWithOnlySender.RevealForModeration(moderator, family, branch, true), "single-consent gratitude not readable by moderator");
+        Expect<UnauthorizedAccessException>(() => pendingWithOnlyRecipient.RevealForModeration(moderator, family, branch, true), "recipient-only gratitude not readable by moderator");
+        Expect<UnauthorizedAccessException>(() => bothConsented.RevealForModeration(Guid.Empty, family, branch, true), "empty mod denied");
+        Expect<UnauthorizedAccessException>(() => bothConsented.RevealForModeration(sender, family, branch, true), "sender cannot moderate-read");
+        Expect<UnauthorizedAccessException>(() => bothConsented.RevealForModeration(recipient, family, branch, true), "recipient cannot moderate-read");
+        Expect<UnauthorizedAccessException>(() => bothConsented.RevealForModeration(moderator, otherFamily, branch, true), "cross-family mod read denied");
+        Expect<UnauthorizedAccessException>(() => bothConsented.RevealForModeration(moderator, family, otherBranch, true), "cross-branch mod read denied");
+        Expect<UnauthorizedAccessException>(() => bothConsented.RevealForModeration(moderator, family, branch, false), "unprivileged mod read denied");
+
         // Moderation guards
         Expect<UnauthorizedAccessException>(() => bothConsented.ModerateDisplay(Guid.Empty, family, branch, true, true, BaseTime), "empty mod");
         Expect<UnauthorizedAccessException>(() => bothConsented.ModerateDisplay(sender, family, branch, true, true, BaseTime), "sender cannot moderate");
@@ -500,95 +513,88 @@ internal static class CollaborationWorkflowAssertions
             "Tree zoom button overlaps label on narrow viewport.", BaseTime.AddMinutes(12), limiter);
         Check(afterExpiry.Status == FeedbackWorkflowStatus.Submitted, "expired rate-limit window prunes cleanly");
 
-        // Default escalation without independent publication review stays strictly canned
-        var defaultUnreviewed = FeedbackPiiSanitizer.BuildPublicEscalationPayload(
-            FeedbackTopic.Accessibility, FeedbackSeverity.High,
-            "The fictional Alderwick family lives at 42 Example Lane 98101.",
-            ["Oakridge"], [family]);
-        Check(defaultUnreviewed.FellBackToCannedTemplate &&
-            !defaultUnreviewed.Body.Contains("Alderwick", StringComparison.OrdinalIgnoreCase) &&
-            !defaultUnreviewed.Body.Contains("42 Example Lane", StringComparison.OrdinalIgnoreCase),
-            "default escalation without independent publication review stays strictly canned");
+        // Concurrent rate limiter thread-safety check
+        var concurrentLimiter = new FeedbackRateLimiter(new FeedbackAbusePolicy(
+            MaxSubmissionsPerPrincipalPerWindow: 5,
+            MaxSubmissionsPerFamilyPerWindow: 5,
+            Window: TimeSpan.FromMinutes(10),
+            Cooldown: TimeSpan.Zero,
+            DuplicateWindow: TimeSpan.Zero,
+            MaxTrackedPrincipals: 16,
+            MaxTrackedFamilies: 16));
+        var allowedCount = 0;
+        var blockedCount = 0;
+        Parallel.For(0, 32, i =>
+        {
+            try
+            {
+                concurrentLimiter.CheckAndRecord(family, member1, $"hash-{i}", BaseTime);
+                Interlocked.Increment(ref allowedCount);
+            }
+            catch (FeedbackRateLimitException)
+            {
+                Interlocked.Increment(ref blockedCount);
+            }
+        });
+        Check(allowedCount == 5 && blockedCount == 27,
+            "concurrent rate-limit checks enforce exact cap without races");
 
-        // Independent publication review without non-empty forbiddenTerms fails closed to canned
-        var missingBlocklist = FeedbackPiiSanitizer.BuildPublicEscalationPayload(
-            FeedbackTopic.Accessibility, FeedbackSeverity.High,
-            "The fictional Alderwick family lives at 42 Example Lane.",
-            null, [family], independentPublicationReviewApproved: true);
-        Check(missingBlocklist.FellBackToCannedTemplate &&
-            !missingBlocklist.Body.Contains("Alderwick", StringComparison.OrdinalIgnoreCase),
-            "missing forbiddenTerms blocklist fails closed to canned template");
-
-        // Even when independent review is approved and Alderwick is omitted from forbiddenTerms,
-        // family phrase, street address, and ZIP code are redacted deterministically
-        var addressAndFamilyScrub = FeedbackPiiSanitizer.BuildPublicEscalationPayload(
-            FeedbackTopic.Usability, FeedbackSeverity.Low,
-            "The fictional Alderwick family lives at 42 Example Lane, ZIP 98101; zoom button clipped.",
-            ["Oakridge"], [family], independentPublicationReviewApproved: true);
-        Check(!addressAndFamilyScrub.FellBackToCannedTemplate &&
-            !addressAndFamilyScrub.Body.Contains("Alderwick", StringComparison.OrdinalIgnoreCase) &&
-            !addressAndFamilyScrub.Body.Contains("42 Example Lane", StringComparison.OrdinalIgnoreCase) &&
-            !addressAndFamilyScrub.Body.Contains("98101", StringComparison.OrdinalIgnoreCase) &&
-            addressAndFamilyScrub.Body.Contains("zoom button clipped", StringComparison.OrdinalIgnoreCase),
-            "street addresses, ZIP codes, and family phrases are stripped");
-
-        // Adversarial PII / member-ID / family-name stripping
+        // Deterministic PII / member-ID / family-name scrubber tests (including day-first dates & obfuscated GUIDs)
         var forbiddenTerms = new[] { "Oakridge", "Avery North", "Pinehollow Branch", "x", " ", "---" };
         var leakedId = Guid.NewGuid();
-        var adversarialSummary =
+        var adversarialInput =
             $"User A\u200bvery N\u00f3rth from Óakridge ({leakedId:D} / {leakedId:N} / {leakedId:B} / {leakedId:P}) " +
             $"reported keyboard focus trap. Contact avery.north@example.invalid or avery [at] example [dot] invalid, " +
-            $"phone +1-555-014-2233 / 555-0199, DOB 1984-05-12 and May 12, 1984, SSN 123-45-6789, " +
-            $"IP 192.0.2.44, handle @avery_north, URL https://private.example.invalid/oakridge/tree.";
+            $"phone +1-555-014-2233 / 555-0199, DOB 1984-05-12, 12 May 1984, and May 12, 1984, SSN 123-45-6789, " +
+            $"IP 192.0.2.44, handle @avery_north, URL https://private.example.invalid/oakridge/tree, " +
+            $"The fictional Alderwick family lives at 42 Example Lane, ZIP 98101.";
 
-        var sanitized = FeedbackPiiSanitizer.BuildPublicEscalationPayload(
-            FeedbackTopic.Accessibility, FeedbackSeverity.High,
-            adversarialSummary, forbiddenTerms, [family, branch, member1, moderator, leakedId],
-            independentPublicationReviewApproved: true);
-
-        var serializedPayload = JsonSerializer.Serialize(sanitized);
-        Check(!sanitized.FellBackToCannedTemplate && sanitized.RedactionsApplied >= 12,
-            "adversarial summary redacted while preserving technical bug description");
-        Check(serializedPayload.Contains("keyboard focus trap", StringComparison.OrdinalIgnoreCase),
-            "safe technical description preserved");
-        Check(!FeedbackPiiSanitizer.ContainsSensitiveLeak(
-            sanitized.Title + "\n" + sanitized.Body, forbiddenTerms, [family, branch, member1, moderator, leakedId]),
-            "zero sensitive leaks detected by post-check");
-
+        var scrubbed = FeedbackPiiSanitizer.StripSensitiveData(
+            adversarialInput, forbiddenTerms, [family, branch, member1, moderator, leakedId]);
+        Check(scrubbed.PassedLeakCheck && scrubbed.RedactionsApplied >= 15,
+            "adversarial text scrubbed cleanly");
         foreach (var forbidden in new[]
         {
-            "Avery", "North", "Oakridge", "Pinehollow", "example.invalid",
-            "555-014-2233", "555-0199", "1984-05-12", "May 12, 1984",
+            "Avery", "North", "Oakridge", "Pinehollow", "Alderwick", "42 Example Lane", "98101",
+            "example.invalid", "555-014-2233", "555-0199", "1984-05-12", "12 May 1984", "May 12, 1984",
             "123-45-6789", "192.0.2.44", "@avery_north", "https://",
             leakedId.ToString("D"), leakedId.ToString("N"), family.ToString("D"), member1.ToString("D")
         })
         {
-            Check(!serializedPayload.Contains(forbidden, StringComparison.OrdinalIgnoreCase),
-                $"forbidden token leaked: {forbidden}");
+            Check(!scrubbed.RedactedText.Contains(forbidden, StringComparison.OrdinalIgnoreCase),
+                $"forbidden token survived scrubbing: {forbidden}");
         }
 
-        // Obfuscated character-split name triggers fail-closed fallback to pure canned template
-        var splitAttack = FeedbackPiiSanitizer.BuildPublicEscalationPayload(
-            FeedbackTopic.Security, FeedbackSeverity.High,
-            "Bug seen in O.a.k.r.i.d.g.e tree view", ["Oakridge"], [family],
-            independentPublicationReviewApproved: true);
-        Check(splitAttack.FellBackToCannedTemplate &&
-            !splitAttack.Body.Contains("O.a.k.r.i.d.g.e", StringComparison.OrdinalIgnoreCase),
-            "obfuscated split family name fails closed to canned template");
+        // Obfuscated character-split name AND separator-obfuscated GUID fail closed
+        var splitNameScrub = FeedbackPiiSanitizer.StripSensitiveData(
+            "Bug seen in O.a.k.r.i.d.g.e tree view", ["Oakridge"], [family]);
+        Check(!splitNameScrub.PassedLeakCheck && splitNameScrub.RedactedText.Length == 0,
+            "obfuscated split family name fails closed");
 
-        // Placeholder-only summary falls back to pure canned template
-        var onlyPii = FeedbackPiiSanitizer.BuildPublicEscalationPayload(
-            FeedbackTopic.Other, FeedbackSeverity.Low,
-            $"avery@example.invalid {leakedId:D}", ["Oakridge"], [leakedId],
-            independentPublicationReviewApproved: true);
-        Check(onlyPii.FellBackToCannedTemplate && !onlyPii.Body.Contains("Sanitized summary:", StringComparison.Ordinal),
-            "placeholder-only summary falls back to canned template");
+        var dottedGuid = string.Join('.', leakedId.ToString("N").Chunk(4).Select(c => new string(c)));
+        var splitGuidScrub = FeedbackPiiSanitizer.StripSensitiveData(
+            $"Issue linked to {dottedGuid}", null, [leakedId]);
+        Check(!splitGuidScrub.PassedLeakCheck && splitGuidScrub.RedactedText.Length == 0,
+            "separator-obfuscated GUID fails closed");
 
-        // Null summary produces pure canned template
+        // Public GitHub escalation payloads are ALWAYS strictly canned (zero arbitrary free text)
+        var publicPayload = FeedbackPiiSanitizer.BuildPublicEscalationPayload(
+            FeedbackTopic.Accessibility, FeedbackSeverity.High,
+            adversarialInput, forbiddenTerms, [family, branch, member1, moderator, leakedId]);
+        var serializedPayload = JsonSerializer.Serialize(publicPayload);
+        Check(publicPayload.StrictlyCanned && publicPayload.RedactionsApplied >= 15 &&
+            !serializedPayload.Contains("Alderwick", StringComparison.OrdinalIgnoreCase) &&
+            !serializedPayload.Contains("42 Example Lane", StringComparison.OrdinalIgnoreCase) &&
+            !serializedPayload.Contains("12 May 1984", StringComparison.OrdinalIgnoreCase) &&
+            !serializedPayload.Contains("keyboard focus trap", StringComparison.OrdinalIgnoreCase) &&
+            !FeedbackPiiSanitizer.ContainsSensitiveLeak(
+                publicPayload.Title + "\n" + publicPayload.Body, forbiddenTerms, [family, branch, member1, moderator, leakedId]),
+            "public GitHub escalation is strictly canned and leaks zero private data or free text");
+
         var cannedOnly = FeedbackPiiSanitizer.BuildPublicEscalationPayload(
             FeedbackTopic.Correctness, FeedbackSeverity.Medium, null);
-        Check(cannedOnly.FellBackToCannedTemplate && cannedOnly.RedactionsApplied == 0,
-            "null summary uses canned template");
+        Check(cannedOnly.StrictlyCanned && cannedOnly.RedactionsApplied == 0,
+            "null summary uses strictly canned template");
 
         // Invalid inputs to sanitizer
         Expect<ArgumentException>(() => FeedbackPiiSanitizer.BuildPublicEscalationPayload((FeedbackTopic)99, FeedbackSeverity.Low, "ok"), "bad topic");
@@ -600,13 +606,15 @@ internal static class CollaborationWorkflowAssertions
         Check(FeedbackPiiSanitizer.ContainsSensitiveLeak("contact a@b.co"), "email leak detected");
         Check(FeedbackPiiSanitizer.ContainsSensitiveLeak("lives at 42 Example Lane"), "address leak detected");
         Check(FeedbackPiiSanitizer.ContainsSensitiveLeak("zip 98101"), "zip leak detected");
+        Check(FeedbackPiiSanitizer.ContainsSensitiveLeak("DOB 12 May 1984"), "day-first date leak detected");
         Check(FeedbackPiiSanitizer.ContainsSensitiveLeak("Alderwick family notes"), "family phrase leak detected");
         Check(FeedbackPiiSanitizer.ContainsSensitiveLeak("id " + leakedId.ToString("D"), null, [Guid.Empty, leakedId]), "guid leak detected");
+        Check(FeedbackPiiSanitizer.ContainsSensitiveLeak("id " + dottedGuid, null, [leakedId]), "separator-obfuscated guid leak detected");
         Check(FeedbackPiiSanitizer.ContainsSensitiveLeak("token Oakridge", ["Oakridge"]), "term leak detected");
         Check(FeedbackPiiSanitizer.ContainsSensitiveLeak("token O-a-k-r-i-d-g-e", ["Oakridge"]), "collapsed term leak detected");
         Check(!FeedbackPiiSanitizer.ContainsSensitiveLeak("Tree layout overlaps on small screens.", ["Oakridge"], [leakedId]), "clean text passes");
 
-        // Feedback lifecycle & serialization
+        // Feedback lifecycle, moderator read & serialization
         var fbJson = JsonSerializer.Serialize(fb1);
         Check(!fbJson.Contains("Tree zoom button", StringComparison.Ordinal) &&
             typeof(CollaborationFeedbackEntry).GetConstructors().Length == 0,
@@ -617,6 +625,14 @@ internal static class CollaborationWorkflowAssertions
         Expect<UnauthorizedAccessException>(() => fb1.RevealToTrustedSubmitter(moderator, family, branch), "non-submitter denied");
         Expect<UnauthorizedAccessException>(() => fb1.RevealToTrustedSubmitter(member1, Guid.NewGuid(), branch), "wrong family denied");
         Expect<UnauthorizedAccessException>(() => fb1.RevealToTrustedSubmitter(member1, family, Guid.NewGuid()), "wrong branch denied");
+
+        Check(fb1.RevealForModeration(moderator, family, branch, true).Contains("Tree zoom", StringComparison.Ordinal),
+            "independent moderator can inspect feedback for triage");
+        Expect<UnauthorizedAccessException>(() => fb1.RevealForModeration(Guid.Empty, family, branch, true), "empty mod denied");
+        Expect<UnauthorizedAccessException>(() => fb1.RevealForModeration(member1, family, branch, true), "submitter cannot moderate-read own feedback");
+        Expect<UnauthorizedAccessException>(() => fb1.RevealForModeration(moderator, Guid.NewGuid(), branch, true), "cross-family mod read denied");
+        Expect<UnauthorizedAccessException>(() => fb1.RevealForModeration(moderator, family, Guid.NewGuid(), true), "cross-branch mod read denied");
+        Expect<UnauthorizedAccessException>(() => fb1.RevealForModeration(moderator, family, branch, false), "unprivileged mod read denied");
 
         // Triage & escalation guards
         Expect<UnauthorizedAccessException>(() => fb1.Triage(Guid.Empty, family, branch, true, FeedbackWorkflowStatus.Triaged, BaseTime), "empty mod");
@@ -649,12 +665,12 @@ internal static class CollaborationWorkflowAssertions
 
         var (escalated, escPayload) = triaged.PreparePublicEscalation(
             moderator, family, branch, true, true,
-            $"Zoom overlaps in Oakridge branch for {member1:D}", ["Oakridge"], BaseTime.AddMinutes(3),
-            independentPublicationReviewApproved: true);
+            $"Zoom overlaps in Oakridge branch for {member1:D}", ["Oakridge"], BaseTime.AddMinutes(3));
         Check(escalated.Status == FeedbackWorkflowStatus.Escalated &&
+            escPayload.StrictlyCanned &&
             !escPayload.Body.Contains("Oakridge", StringComparison.OrdinalIgnoreCase) &&
             !escPayload.Body.Contains(member1.ToString("D"), StringComparison.OrdinalIgnoreCase),
-            "escalated feedback strips family name and member ID");
+            "escalated feedback emits strictly canned payload with zero family name or member ID");
         Check(escalated.Triage(moderator, family, branch, true, FeedbackWorkflowStatus.Closed, BaseTime.AddMinutes(4)).Status == FeedbackWorkflowStatus.Closed,
             "escalated -> closed allowed");
 
@@ -760,8 +776,12 @@ internal static class CollaborationWorkflowAssertions
 
                 var gratitude = store.CreateGratitude(familyA, branchA, contributor, recipient, gratitudeSecret, BaseTime);
                 gratitudeId = gratitude.Id;
+                Expect<UnauthorizedAccessException>(() => store.ReadGratitudeForModeration(familyA, branchA, gratitudeId, moderator, true),
+                    "moderator cannot inspect unrequested private gratitude");
                 store.GrantGratitudeConsent(familyA, branchA, gratitudeId, contributor, true, BaseTime.AddMinutes(1));
                 store.GrantGratitudeConsent(familyA, branchA, gratitudeId, recipient, true, BaseTime.AddMinutes(2));
+                Check(store.ReadGratitudeForModeration(familyA, branchA, gratitudeId, moderator, true).Message == gratitudeSecret,
+                    "independent moderator can inspect consented gratitude awaiting review");
                 store.ModerateGratitudeDisplay(familyA, branchA, gratitudeId, moderator, true, true, BaseTime.AddMinutes(3));
 
                 var rejGrat = store.CreateGratitude(familyA, branchA, contributor, recipient, "Private synthetic thanks.", BaseTime.AddSeconds(5));
@@ -774,6 +794,10 @@ internal static class CollaborationWorkflowAssertions
                     familyA, branchA, contributor, FeedbackTopic.Usability, FeedbackSeverity.High,
                     feedbackSecret, BaseTime, durablePolicy);
                 feedbackId = fb.Id;
+                Check(store.ReadFeedbackForModeration(familyA, branchA, feedbackId, moderator, true).PrivateDetails == feedbackSecret,
+                    "independent moderator can inspect feedback before triage");
+                Expect<UnauthorizedAccessException>(() => store.ReadFeedbackForModeration(familyA, branchA, feedbackId, contributor, true),
+                    "submitter cannot use moderator feedback read");
                 store.TriageFeedback(familyA, branchA, feedbackId, moderator, true, FeedbackWorkflowStatus.Triaged, BaseTime.AddMinutes(1));
 
                 // Audit read requires moderator permission
@@ -782,8 +806,12 @@ internal static class CollaborationWorkflowAssertions
                 Check(store.CountAuditEntries(familyB, branchA, moderator, true) == 0, "audit isolated per family");
             }
 
-            // Verify sensitive text NEVER appears in plaintext anywhere in SQLite tables
-            AssertNoPlaintextInDatabase(dbPath, [storySecret, storyCitation, gratitudeSecret, feedbackSecret, "avery@example.invalid"]);
+            // Verify sensitive text, standalone event date, AND unkeyed SHA-256 hash NEVER appear in SQLite file
+            AssertNoPlaintextInDatabase(dbPath, [
+                storySecret, storyCitation, "1991-10-12",
+                gratitudeSecret, feedbackSecret, "avery@example.invalid",
+                FeedbackPiiSanitizer.ComputeContentHash(feedbackSecret)
+            ]);
 
             // Wrong key on reopen fails closed
             Expect<InvalidDataException>(() => new SqliteCollaborationStore(dbPath, wrongKey),
@@ -795,9 +823,10 @@ internal static class CollaborationWorkflowAssertions
                 var (loadedStory, loadedStoryPayload) = reopened.ReadContribution(
                     familyA, branchA, storyId, viewer, false, true, true);
                 Check(loadedStory.Status == CollaborationContributionStatus.Approved &&
+                    loadedStory.OccurredOn == new DateOnly(1991, 10, 12) &&
                     loadedStoryPayload.PrivateDetails == storySecret &&
                     loadedStoryPayload.SourceCitation == storyCitation,
-                    "approved story survives restart");
+                    "approved story and encrypted occurred-on date survive restart");
 
                 var visible = reopened.ListVisibleContributions(familyA, branchA, viewer, false, true, true);
                 Check(visible.Count == 2, "only approved & consented contributions listed (rejected excluded)");
@@ -840,15 +869,14 @@ internal static class CollaborationWorkflowAssertions
                 var (escalatedFb, payload) = reopened.PreparePublicFeedbackEscalation(
                     familyA, branchA, feedbackId, moderator, true, true,
                     $"Zoom clipping reported by Avery North ({contributor:D}) in Oakridge, email avery@example.invalid",
-                    ["Oakridge", "Avery North"], BaseTime.AddMinutes(6),
-                    independentPublicationReviewApproved: true);
+                    ["Oakridge", "Avery North"], BaseTime.AddMinutes(6));
                 Check(escalatedFb.Status == FeedbackWorkflowStatus.Escalated &&
-                    !payload.FellBackToCannedTemplate &&
+                    payload.StrictlyCanned &&
                     !payload.Body.Contains("Oakridge", StringComparison.OrdinalIgnoreCase) &&
                     !payload.Body.Contains("Avery", StringComparison.OrdinalIgnoreCase) &&
                     !payload.Body.Contains("avery@example.invalid", StringComparison.OrdinalIgnoreCase) &&
                     !payload.Body.Contains(contributor.ToString("D"), StringComparison.OrdinalIgnoreCase),
-                    "persisted escalation strips all PII and IDs");
+                    "persisted escalation emits strictly canned payload with zero PII or IDs");
 
                 // Durable rate limits survive restart!
                 Expect<FeedbackRateLimitException>(() => reopened.SubmitFeedback(
@@ -887,6 +915,23 @@ internal static class CollaborationWorkflowAssertions
                 // Default policy submission works after window expires
                 reopened.SubmitFeedback(familyA, branchA, contributor, FeedbackTopic.Correctness, FeedbackSeverity.Low,
                     "Fresh submission with default policy.", BaseTime.AddHours(2));
+
+                // Cross-family rate-event retention isolation: a shorter-window call by Family B
+                // must NOT delete Family A's 2-minute-old event under Family A's 1-hour policy.
+                var shortPolicy = new FeedbackAbusePolicy(
+                    MaxSubmissionsPerPrincipalPerWindow: 5,
+                    MaxSubmissionsPerFamilyPerWindow: 20,
+                    Window: TimeSpan.FromMinutes(1),
+                    Cooldown: TimeSpan.Zero,
+                    DuplicateWindow: TimeSpan.Zero,
+                    MaxTrackedPrincipals: 64,
+                    MaxTrackedFamilies: 64);
+                reopened.SubmitFeedback(familyB, branchB, viewer, FeedbackTopic.Other, FeedbackSeverity.Low,
+                    "Family B short-window submission.", BaseTime.AddHours(2).AddMinutes(2), shortPolicy);
+                Expect<FeedbackRateLimitException>(() => reopened.SubmitFeedback(
+                    familyA, branchA, contributor, FeedbackTopic.Correctness, FeedbackSeverity.Low,
+                    "Fresh submission with default policy.", BaseTime.AddHours(2).AddMinutes(3)),
+                    "shorter policy call from another family must not purge active duplicate/rate history");
             }
 
             // Phase 3: Tamper & corrupt-row fail-closed tests
@@ -1019,11 +1064,6 @@ internal static class CollaborationWorkflowAssertions
             Expect<InvalidDataException>(() => s.ReadContribution(familyA, branchA, storyId, viewer, false, true, true), "corrupt flag fails closed");
 
         File.Copy(dbPath, metaCopy, overwrite: true);
-        RunRawSql(metaCopy, "UPDATE collab_contributions SET occurred_on='1991/99/99' WHERE id=$id;", ("$id", storyId.ToString("D")));
-        using (var s = new SqliteCollaborationStore(metaCopy, key))
-            Expect<InvalidDataException>(() => s.ReadContribution(familyA, branchA, storyId, viewer, false, true, true), "corrupt date fails closed");
-
-        File.Copy(dbPath, metaCopy, overwrite: true);
         RunRawSql(metaCopy, "UPDATE collab_contributions SET created_utc='not-a-timestamp' WHERE id=$id;", ("$id", storyId.ToString("D")));
         using (var s = new SqliteCollaborationStore(metaCopy, key))
             Expect<InvalidDataException>(() => s.ReadContribution(familyA, branchA, storyId, viewer, false, true, true), "corrupt timestamp fails closed");
@@ -1095,7 +1135,6 @@ internal static class CollaborationWorkflowAssertions
             "Story",
             "PersonAndRecipient",
             "Approved",
-            "1991-10-12",
             "1", "1", "0", "1",
             moderator.ToString("D"),
             BaseTime.ToUniversalTime().ToString("O", System.Globalization.CultureInfo.InvariantCulture),

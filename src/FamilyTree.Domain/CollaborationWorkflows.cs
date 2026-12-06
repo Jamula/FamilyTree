@@ -566,6 +566,23 @@ public sealed class GratitudeWorkflowEntry
             ? _message
             : throw new UnauthorizedAccessException("Gratitude message denied.");
 
+    public string RevealForModeration(
+        Guid moderatorId,
+        Guid moderatorFamilyId,
+        Guid moderatorBranchId,
+        bool canModerate) =>
+        moderatorId != Guid.Empty &&
+        moderatorId != SenderPrincipalId &&
+        moderatorId != RecipientPrincipalId &&
+        moderatorFamilyId == FamilyId &&
+        moderatorBranchId == BranchId &&
+        canModerate &&
+        ModerationStatus == GratitudeModerationStatus.PendingModeration &&
+        SenderConsentGranted &&
+        RecipientConsentGranted
+            ? _message
+            : throw new UnauthorizedAccessException("Gratitude moderation read denied.");
+
     private static void ValidateCoreFields(
         Guid familyId,
         Guid branchId,
@@ -623,6 +640,7 @@ public sealed class FeedbackRateLimitException : InvalidOperationException
 public sealed class FeedbackRateLimiter
 {
     private readonly FeedbackAbusePolicy _policy;
+    private readonly Lock _sync = new();
     private readonly Dictionary<Guid, List<(DateTimeOffset At, string ContentHash)>> _principalHistory = [];
     private readonly Dictionary<Guid, List<DateTimeOffset>> _familyHistory = [];
 
@@ -637,46 +655,49 @@ public sealed class FeedbackRateLimiter
         if (familyId == Guid.Empty || submitterId == Guid.Empty || string.IsNullOrWhiteSpace(contentHash))
             throw new ArgumentException("Rate limit key is invalid.");
 
-        var windowCutoff = nowUtc - _policy.EffectiveWindow;
-        var dupCutoff = nowUtc - _policy.EffectiveDuplicateWindow;
-        PruneExpired(windowCutoff, dupCutoff);
-
-        if (!_familyHistory.TryGetValue(familyId, out var familyEvents))
+        lock (_sync)
         {
-            if (_familyHistory.Count >= _policy.MaxTrackedFamilies)
-                throw new FeedbackRateLimitException("Feedback capacity temporarily reached.");
-            familyEvents = [];
+            var windowCutoff = nowUtc - _policy.EffectiveWindow;
+            var dupCutoff = nowUtc - _policy.EffectiveDuplicateWindow;
+            PruneExpired(windowCutoff, dupCutoff);
+
+            if (!_familyHistory.TryGetValue(familyId, out var familyEvents))
+            {
+                if (_familyHistory.Count >= _policy.MaxTrackedFamilies)
+                    throw new FeedbackRateLimitException("Feedback capacity temporarily reached.");
+                familyEvents = [];
+            }
+
+            if (!_principalHistory.TryGetValue(submitterId, out var principalEvents))
+            {
+                if (_principalHistory.Count >= _policy.MaxTrackedPrincipals)
+                    throw new FeedbackRateLimitException("Feedback capacity temporarily reached.");
+                principalEvents = [];
+            }
+
+            if (principalEvents.Count > 0)
+            {
+                var latest = principalEvents[^1].At;
+                if (nowUtc - latest < _policy.EffectiveCooldown)
+                    throw new FeedbackRateLimitException("Feedback cooldown active.");
+            }
+
+            if (principalEvents.Count(e => e.At > windowCutoff) >= _policy.MaxSubmissionsPerPrincipalPerWindow)
+                throw new FeedbackRateLimitException("Per-member feedback rate limit exceeded.");
+
+            if (familyEvents.Count(t => t > windowCutoff) >= _policy.MaxSubmissionsPerFamilyPerWindow)
+                throw new FeedbackRateLimitException("Per-family feedback rate limit exceeded.");
+
+            if (_policy.EffectiveDuplicateWindow > TimeSpan.Zero &&
+                principalEvents.Any(e => e.At > dupCutoff &&
+                    string.Equals(e.ContentHash, contentHash, StringComparison.Ordinal)))
+                throw new FeedbackRateLimitException("Duplicate feedback submission blocked.");
+
+            principalEvents.Add((nowUtc, contentHash));
+            familyEvents.Add(nowUtc);
+            _principalHistory[submitterId] = principalEvents;
+            _familyHistory[familyId] = familyEvents;
         }
-
-        if (!_principalHistory.TryGetValue(submitterId, out var principalEvents))
-        {
-            if (_principalHistory.Count >= _policy.MaxTrackedPrincipals)
-                throw new FeedbackRateLimitException("Feedback capacity temporarily reached.");
-            principalEvents = [];
-        }
-
-        if (principalEvents.Count > 0)
-        {
-            var latest = principalEvents[^1].At;
-            if (nowUtc - latest < _policy.EffectiveCooldown)
-                throw new FeedbackRateLimitException("Feedback cooldown active.");
-        }
-
-        if (principalEvents.Count(e => e.At > windowCutoff) >= _policy.MaxSubmissionsPerPrincipalPerWindow)
-            throw new FeedbackRateLimitException("Per-member feedback rate limit exceeded.");
-
-        if (familyEvents.Count(t => t > windowCutoff) >= _policy.MaxSubmissionsPerFamilyPerWindow)
-            throw new FeedbackRateLimitException("Per-family feedback rate limit exceeded.");
-
-        if (_policy.EffectiveDuplicateWindow > TimeSpan.Zero &&
-            principalEvents.Any(e => e.At > dupCutoff &&
-                string.Equals(e.ContentHash, contentHash, StringComparison.Ordinal)))
-            throw new FeedbackRateLimitException("Duplicate feedback submission blocked.");
-
-        principalEvents.Add((nowUtc, contentHash));
-        familyEvents.Add(nowUtc);
-        _principalHistory[submitterId] = principalEvents;
-        _familyHistory[familyId] = familyEvents;
     }
 
     private void PruneExpired(DateTimeOffset windowCutoff, DateTimeOffset dupCutoff)
@@ -698,6 +719,8 @@ public sealed class FeedbackRateLimiter
     }
 }
 
+public sealed record SanitizedFeedbackText(string RedactedText, int RedactionsApplied, bool PassedLeakCheck);
+
 public sealed record PublicFeedbackEscalationPayload(
     string Title,
     string Body,
@@ -705,12 +728,12 @@ public sealed record PublicFeedbackEscalationPayload(
     FeedbackTopic Topic,
     FeedbackSeverity Severity,
     int RedactionsApplied,
-    bool FellBackToCannedTemplate);
+    bool StrictlyCanned);
 
 /// <summary>
-/// Deterministic PII, member-ID, and family-name scrubber for public GitHub
-/// feedback escalation drafts. Fails closed to a fixed canned template if any
-/// sensitive pattern or forbidden term survives redaction.
+/// Deterministic PII, member-ID, and family-name scrubber for feedback review
+/// and strictly canned public GitHub escalation drafts. Arbitrary free text is
+/// never appended to public GitHub issue bodies.
 /// </summary>
 public static class FeedbackPiiSanitizer
 {
@@ -764,66 +787,39 @@ public static class FeedbackPiiSanitizer
         RegexOptions.Compiled, RegexTimeout);
 
     private static readonly Regex DatePattern = new(
-        @"\b(?:\d{4}[-/]\d{1,2}[-/]\d{1,2}|\d{1,2}[-/]\d{1,2}[-/]\d{2,4}|(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\s+\d{1,2},?\s+\d{4})\b",
+        @"\b(?:\d{4}[-/]\d{1,2}[-/]\d{1,2}|\d{1,2}[-/]\d{1,2}[-/]\d{2,4}|(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\s+\d{1,2},?\s+\d{4}|\d{1,2}\s+(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?),?\s+\d{4})\b",
         RegexOptions.Compiled | RegexOptions.IgnoreCase, RegexTimeout);
 
     private static readonly Regex HandlePattern = new(
         @"(?<!\w)@[A-Za-z0-9_.\-]{2,}",
         RegexOptions.Compiled, RegexTimeout);
 
-    private static readonly Regex PlaceholderPattern = new(
-        @"\[REDACTED_[A-Z]+\]",
-        RegexOptions.Compiled, RegexTimeout);
-
     private static readonly Regex WhitespacePattern = new(
         @"\s+",
         RegexOptions.Compiled, RegexTimeout);
 
+    public static string NormalizeForToken(string text) =>
+        WhitespacePattern.Replace(StripFormatAndNormalize(text).Trim(), " ").ToLowerInvariant();
+
     public static string ComputeContentHash(string text)
     {
-        var normalized = WhitespacePattern.Replace(StripFormatAndNormalize(text).Trim(), " ")
-            .ToLowerInvariant();
-        var bytes = SHA256.HashData(Encoding.UTF8.GetBytes(normalized));
+        var bytes = SHA256.HashData(Encoding.UTF8.GetBytes(NormalizeForToken(text)));
         return Convert.ToHexStringLower(bytes);
     }
 
-    public static PublicFeedbackEscalationPayload BuildPublicEscalationPayload(
-        FeedbackTopic topic,
-        FeedbackSeverity severity,
-        string? moderatorSummary,
+    public static SanitizedFeedbackText StripSensitiveData(
+        string? input,
         IReadOnlyCollection<string>? forbiddenTerms = null,
-        IReadOnlyCollection<Guid>? forbiddenIds = null,
-        bool independentPublicationReviewApproved = false)
+        IReadOnlyCollection<Guid>? forbiddenIds = null)
     {
-        if (!Enum.IsDefined(topic) || !Enum.IsDefined(severity))
-            throw new ArgumentException("Feedback classification is invalid.");
+        if (string.IsNullOrWhiteSpace(input))
+            return new SanitizedFeedbackText(string.Empty, 0, true);
+        if (input.Length > 1000 || CollaborationTextGuard.HasForbiddenControlCharacters(input))
+            throw new ArgumentException("Feedback text is invalid.");
 
-        var canned = PrivateFeedback.CreateCannedDraft(topic);
-        var labels = new[]
-        {
-            canned.Label,
-            $"topic:{topic.ToString().ToLowerInvariant()}",
-            $"severity:{severity.ToString().ToLowerInvariant()}"
-        };
-        var title = $"[Feedback][{severity}] {topic} follow-up";
-
-        if (string.IsNullOrWhiteSpace(moderatorSummary))
-            return new PublicFeedbackEscalationPayload(
-                title, canned.Body, labels, topic, severity, 0, true);
-
-        if (moderatorSummary.Length > 1000 ||
-            CollaborationTextGuard.HasForbiddenControlCharacters(moderatorSummary))
-            throw new ArgumentException("Moderator summary is invalid.");
-
-        // Public drafts remain strictly canned unless an independent publication
-        // review approved including a scrubbed summary AND supplied family/member terms.
         var normalizedTerms = PrepareForbiddenTerms(forbiddenTerms);
-        if (!independentPublicationReviewApproved || normalizedTerms.Count == 0)
-            return new PublicFeedbackEscalationPayload(
-                title, canned.Body, labels, topic, severity, 0, true);
-
         var normalizedIds = PrepareForbiddenIds(forbiddenIds);
-        var text = StripFormatAndNormalize(moderatorSummary).Trim();
+        var text = StripFormatAndNormalize(input).Trim();
         var redactions = 0;
 
         foreach (var idToken in normalizedIds)
@@ -845,16 +841,39 @@ public static class FeedbackPiiSanitizer
             text = ReplaceTermFlexible(text, term, ref redactions);
 
         var cleaned = WhitespacePattern.Replace(text, " ").Trim();
-        var nonPlaceholder = PlaceholderPattern.Replace(cleaned, string.Empty);
-        var hasSubstantiveText = nonPlaceholder.Any(char.IsLetterOrDigit);
+        var passed = !ContainsSensitiveLeak(cleaned, normalizedTerms, normalizedIds);
+        return new SanitizedFeedbackText(passed ? cleaned : string.Empty, redactions, passed);
+    }
 
-        if (!hasSubstantiveText || ContainsSensitiveLeak(cleaned, normalizedTerms, normalizedIds))
-            return new PublicFeedbackEscalationPayload(
-                title, canned.Body, labels, topic, severity, redactions, true);
+    /// <summary>
+    /// Builds a fail-closed public GitHub escalation draft. Always runs
+    /// deterministic PII scrubbing on any internal summary note for audit
+    /// telemetry, and emits strictly canned category/severity text so arbitrary
+    /// free text can never leak private names, dates, addresses, or IDs.
+    /// </summary>
+    public static PublicFeedbackEscalationPayload BuildPublicEscalationPayload(
+        FeedbackTopic topic,
+        FeedbackSeverity severity,
+        string? internalSummaryNote = null,
+        IReadOnlyCollection<string>? forbiddenTerms = null,
+        IReadOnlyCollection<Guid>? forbiddenIds = null)
+    {
+        if (!Enum.IsDefined(topic) || !Enum.IsDefined(severity))
+            throw new ArgumentException("Feedback classification is invalid.");
 
-        var body = $"{canned.Body}\n\nSanitized summary: {cleaned}";
+        var scrubbed = StripSensitiveData(internalSummaryNote, forbiddenTerms, forbiddenIds);
+        var canned = PrivateFeedback.CreateCannedDraft(topic);
+        var labels = new[]
+        {
+            canned.Label,
+            $"topic:{topic.ToString().ToLowerInvariant()}",
+            $"severity:{severity.ToString().ToLowerInvariant()}"
+        };
+        var title = $"[Feedback][{severity}] {topic} follow-up";
+        var body = $"{canned.Body} Severity classification: {severity.ToString().ToLowerInvariant()}.";
+
         return new PublicFeedbackEscalationPayload(
-            title, body, labels, topic, severity, redactions, false);
+            title, body, labels, topic, severity, scrubbed.RedactionsApplied, StrictlyCanned: true);
     }
 
     public static bool ContainsSensitiveLeak(
@@ -885,11 +904,15 @@ public static class FeedbackPiiSanitizer
             FamilyPhrasePattern.IsMatch(normalized))
             return true;
 
+        var collapsedCandidate = CollapseAlphanumerics(normalized);
         foreach (var id in normalizedIds)
+        {
             if (normalized.Contains(id, StringComparison.OrdinalIgnoreCase))
                 return true;
+            if (id.Length == 32 && collapsedCandidate.Contains(id, StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
 
-        var collapsedCandidate = CollapseAlphanumerics(normalized);
         foreach (var term in normalizedTerms)
         {
             if (normalized.Contains(term, StringComparison.OrdinalIgnoreCase))
@@ -1147,10 +1170,9 @@ public sealed class CollaborationFeedbackEntry
         Guid moderatorBranchId,
         bool canModerate,
         bool submitterConsented,
-        string? moderatorSummary,
+        string? internalSummaryNote,
         IReadOnlyCollection<string>? forbiddenTerms,
-        DateTimeOffset escalatedUtc,
-        bool independentPublicationReviewApproved = false)
+        DateTimeOffset escalatedUtc)
     {
         if (moderatorId == Guid.Empty ||
             moderatorId == SubmitterPrincipalId ||
@@ -1163,8 +1185,7 @@ public sealed class CollaborationFeedbackEntry
 
         var allForbiddenIds = new[] { Id, FamilyId, BranchId, SubmitterPrincipalId, moderatorId };
         var payload = FeedbackPiiSanitizer.BuildPublicEscalationPayload(
-            Topic, Severity, moderatorSummary, forbiddenTerms, allForbiddenIds,
-            independentPublicationReviewApproved);
+            Topic, Severity, internalSummaryNote, forbiddenTerms, allForbiddenIds);
 
         var updated = new CollaborationFeedbackEntry(
             Id, FamilyId, BranchId, SubmitterPrincipalId, Topic, Severity,
@@ -1176,6 +1197,19 @@ public sealed class CollaborationFeedbackEntry
         verifiedPrincipal == SubmitterPrincipalId && viewerFamilyId == FamilyId && viewerBranchId == BranchId
             ? _privateDetails
             : throw new UnauthorizedAccessException("Feedback details denied.");
+
+    public string RevealForModeration(
+        Guid moderatorId,
+        Guid moderatorFamilyId,
+        Guid moderatorBranchId,
+        bool canModerate) =>
+        moderatorId != Guid.Empty &&
+        moderatorId != SubmitterPrincipalId &&
+        moderatorFamilyId == FamilyId &&
+        moderatorBranchId == BranchId &&
+        canModerate
+            ? _privateDetails
+            : throw new UnauthorizedAccessException("Feedback moderation read denied.");
 
     private static void ValidateCoreFields(
         Guid familyId,
