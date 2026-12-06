@@ -186,7 +186,8 @@ public static class InstrumentedModerationWorkflow
         ArgumentNullException.ThrowIfNull(store);
         return Execute(
             () => store.Review(proposalId, moderatorId, moderatorFamilyId, authorizedModerator, approve),
-            entry => entry.Approved ? ModerationOutcome.Approved : ModerationOutcome.Rejected);
+            entry => entry.Approved ? ModerationOutcome.Approved : ModerationOutcome.Rejected,
+            auditEventsOnSuccess: 1);
     }
 
     public static ReviewedGenealogyStore.AuditEntry Undo(
@@ -199,7 +200,8 @@ public static class InstrumentedModerationWorkflow
         ArgumentNullException.ThrowIfNull(store);
         return Execute(
             () => store.Undo(approvedRevision, moderatorId, moderatorFamilyId, authorizedModerator),
-            _ => ModerationOutcome.Reverted);
+            _ => ModerationOutcome.Reverted,
+            auditEventsOnSuccess: 1);
     }
 
     public static GenealogyChangeProposal ReviewProposal(
@@ -214,10 +216,14 @@ public static class InstrumentedModerationWorkflow
             () => proposal.Review(moderatorPrincipalId, moderatorFamilyId, canModerate, approve),
             reviewed => reviewed.State == ChangeReviewState.Approved
                 ? ModerationOutcome.Approved
-                : ModerationOutcome.Rejected);
+                : ModerationOutcome.Rejected,
+            auditEventsOnSuccess: 0);
     }
 
-    private static T Execute<T>(Func<T> action, Func<T, ModerationOutcome> classifySuccess)
+    private static T Execute<T>(
+        Func<T> action,
+        Func<T, ModerationOutcome> classifySuccess,
+        long auditEventsOnSuccess)
     {
         var timer = Stopwatch.StartNew();
         using var activity = FamilyTelemetry.StartWorkflow(FamilyWorkload.Moderation);
@@ -227,7 +233,7 @@ public static class InstrumentedModerationWorkflow
             var moderationOutcome = classifySuccess(result);
             activity?.SetTag("familytree.moderation_outcome", FamilyTelemetry.ToLabel(moderationOutcome));
             FamilyTelemetry.CompleteWorkflowSpan(activity, FamilyOutcome.Allowed);
-            FamilyTelemetry.RecordModeration(moderationOutcome, timer.Elapsed, auditEvents: 1);
+            FamilyTelemetry.RecordModeration(moderationOutcome, timer.Elapsed, auditEventsOnSuccess);
             return result;
         }
         catch (UnauthorizedAccessException)

@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Diagnostics.CodeAnalysis;
 using System.Diagnostics.Metrics;
 using System.Net;
 using System.Net.Sockets;
@@ -123,7 +124,7 @@ internal static class TelemetryWorkflowEvidenceAssertions
             viewerId, hiddenPerson.Id, [visiblePerson, hiddenPerson], [visibleLink],
             new TreeOptions(), scopedAuth).GetAwaiter().GetResult();
         Check(deniedProjection is null, "unauthorized graph center denied");
-        Check(scopedAuth.CanSeeRelationshipAsync(viewerId, visibleLink).GetAwaiter().GetResult() == false,
+        Check(!scopedAuth.CanSeeRelationshipAsync(viewerId, visibleLink).GetAwaiter().GetResult(),
             "relationship denial recorded");
         var allowAllAuth = new InstrumentedFamilyAuthorization(new AllowAllAuthorization());
         Check(allowAllAuth.CanSeeRelationshipAsync(viewerId, visibleLink).GetAwaiter().GetResult(),
@@ -386,7 +387,8 @@ internal static class TelemetryWorkflowEvidenceAssertions
               moderationDecisions.Any(x => x == "familytree.moderation_outcome:denied") &&
               moderationDecisions.Any(x => x == "familytree.moderation_outcome:failed"),
             "all bounded moderation outcomes exercised");
-        Check(moderationAuditTotal == 5, "aggregate moderation audit count tracks only completed audit events");
+        Check(moderationAuditTotal == store.Audit.Count && moderationAuditTotal == 3,
+            "aggregate moderation audit count matches actual created audit entries only");
         Check(aiTokenTotal == 42 + 4 + 2, "AI token counter records numeric token totals only");
 
         // Assert zero leakage across ALL captured metrics and spans
@@ -454,7 +456,7 @@ internal static class TelemetryWorkflowEvidenceAssertions
         using (var poisoned = FamilyTelemetry.StartWorkflow(FamilyWorkload.GedcomImport))
         {
             Check(poisoned is not null, "workflow span started under real TracerProvider");
-            poisoned!.SetTag("url.full", "https://family.example/api/v1/people/secret-url-id-999");
+            poisoned.SetTag("url.full", "https://family.example/api/v1/people/secret-url-id-999");
             poisoned.SetTag("file.name", "secret-file-name.ged");
             poisoned.SetTag("ai.prompt", "secret-ai-prompt-marker");
             poisoned.SetTag("branch.id", "secret-branch");
@@ -472,7 +474,7 @@ internal static class TelemetryWorkflowEvidenceAssertions
         using (var eventTainted = FamilyTelemetry.StartWorkflow(FamilyWorkload.Authorization))
         {
             Check(eventTainted is not null, "event-tainted span started");
-            eventTainted!.AddEvent(new ActivityEvent("exception",
+            eventTainted.AddEvent(new ActivityEvent("exception",
                 tags: new ActivityTagsCollection { ["exception.message"] = "secret-logger-exception-marker" }));
         }
 
@@ -480,7 +482,7 @@ internal static class TelemetryWorkflowEvidenceAssertions
         using (var baggageTainted = FamilyTelemetry.StartWorkflow(FamilyWorkload.Moderation))
         {
             Check(baggageTainted is not null, "baggage-tainted span started");
-            baggageTainted!.SetBaggage("private.user", "secret-baggage-marker");
+            baggageTainted.SetBaggage("private.user", "secret-baggage-marker");
         }
 
         Check(observed.Count == 3, "all three spans reached post-scrubber processor");
@@ -661,7 +663,7 @@ internal static class TelemetryWorkflowEvidenceAssertions
                 $"identifier leaked in {surface}");
     }
 
-    private static void Check(bool condition, string message)
+    private static void Check([DoesNotReturnIf(false)] bool condition, string message)
     {
         if (!condition) throw new InvalidOperationException(message);
     }
