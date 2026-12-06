@@ -89,7 +89,13 @@ internal static class SqliteScopedPersonMutationAssertions
                 Execute(db, "UPDATE scoped_person_proposals SET state='Pending',reviewer=NULL,state_envelope=$seal WHERE id=$id;",
                     ("$seal", pendingSeal), ("$id", proposal.ToString("D")));
             using (var reopened = new SqliteFamilyStore(path, key))
+            {
                 Expect<InvalidDataException>(() => reopened.ReviewScopedPerson(family, branch, reviewer, proposal, true));
+                var replayPage = reopened.ListScopedPendingPeoplePage(family, branch, reviewer);
+                Check(replayPage.Entries.All(x => x.ProposalId != proposal) &&
+                    replayPage.QuarantineIds.All(x => x != proposal),
+                    "undo replay hidden from inbox and quarantine");
+            }
             using (var db = Connect(path))
             using (var cmd = db.CreateCommand())
             {

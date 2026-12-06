@@ -44,6 +44,11 @@ internal static class SqliteScopedRelationshipAssertions
             using (var cmd = db.CreateCommand())
             {
                 cmd.CommandText = """
+                    CREATE TABLE IF NOT EXISTS scoped_relationship_grants (
+                      family_id TEXT NOT NULL, branch_id TEXT NOT NULL, principal_id TEXT NOT NULL,
+                      permission TEXT NOT NULL CHECK(permission IN ('Propose','Review','Undo')),
+                      PRIMARY KEY(family_id,branch_id,principal_id,permission),
+                      FOREIGN KEY(family_id,principal_id) REFERENCES memberships(family_id,principal_id));
                     INSERT INTO scoped_relationship_grants VALUES($family,$branch,$principal,'Propose');
                     """;
                 cmd.Parameters.AddWithValue("$family", family.ToString("D"));

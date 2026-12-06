@@ -57,6 +57,7 @@ public sealed partial class SqliteFamilyStore
         RequireIds(family, branch, administrator, recipient, relationship);
         using var con = Open();
         using var tx = con.BeginTransaction(deferred: false);
+        EnsureScopedRelationshipSchema(con, tx);
         RequireMember(con, tx, family, administrator, true);
         RequireMember(con, tx, family, recipient, false);
         var publication = ReadVisiblePublication(con, tx, family, branch, administrator, relationship, false);
@@ -92,6 +93,7 @@ public sealed partial class SqliteFamilyStore
         RequireIds(family, branch, administrator, recipient, relationship);
         using var con = Open();
         using var tx = con.BeginTransaction(deferred: false);
+        EnsureScopedRelationshipSchema(con, tx);
         RequireMember(con, tx, family, administrator, true);
         RequireMember(con, tx, family, recipient, false);
         if (Exec(con, tx, """
@@ -116,7 +118,8 @@ public sealed partial class SqliteFamilyStore
         RequireIds(family, branch, viewer, relationship);
         using var con = Open();
         using var tx = con.BeginTransaction(deferred: true);
-        if (!IsActiveVisibilityMember(con, tx, family, viewer)) return null;
+        if (!IsActiveVisibilityMember(con, tx, family, viewer) ||
+            !HasRelationshipVisibilitySchema(con, tx)) return null;
         return ReadVisiblePublication(con, tx, family, branch, viewer, relationship, true);
     }
 
@@ -132,7 +135,8 @@ public sealed partial class SqliteFamilyStore
         using var con = Open();
         using var tx = con.BeginTransaction(deferred: true);
         var result = new List<RelationshipProvenance>();
-        if (!IsActiveVisibilityMember(con, tx, family, viewer)) return new(result, null);
+        if (!IsActiveVisibilityMember(con, tx, family, viewer) ||
+            !HasRelationshipVisibilitySchema(con, tx)) return new(result, null);
         var after = afterRelationshipId?.ToString("D") ?? "";
         while (true)
         {
@@ -241,6 +245,13 @@ public sealed partial class SqliteFamilyStore
         Scalar<long>(con, tx, """
             SELECT COUNT(*) FROM memberships WHERE family_id=$f AND principal_id=$p AND state='Active';
             """, ("$f", family.ToString("D")), ("$p", principal.ToString("D"))) == 1;
+
+    private static bool HasRelationshipVisibilitySchema(SqliteConnection con, SqliteTransaction tx) =>
+        Scalar<long>(con, tx, """
+            SELECT COUNT(*) FROM sqlite_master WHERE type='table'
+            AND name IN ('scoped_relationship_visibility','scoped_relationship_publications',
+                         'scoped_relationship_proposals','scoped_relationship_events');
+            """) == 4;
 
     private static byte[] VisibilityContext(Guid branch, Guid principal) =>
         [..Encoding.UTF8.GetBytes("familytree.relationship-visibility.v1"), ..branch.ToByteArray(), ..principal.ToByteArray()];

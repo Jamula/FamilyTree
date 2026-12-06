@@ -29,6 +29,9 @@ internal static class SqliteRelationshipVisibilityAssertions
             foreach (var person in new[] { first, second })
                 foreach (var member in new[] { admin, author, reviewer, viewer })
                     GrantEndpoint(visibility, family, branch, admin, member, person.Id);
+            Check(store.GetVisibleScopedRelationship(family, branch, viewer, Guid.NewGuid()) is null &&
+                store.ListVisibleScopedRelationships(family, branch, viewer).Entries.Count == 0,
+                "uninitialized scoped visibility reads return empty");
             store.GrantScopedRelationshipPermission(family, branch, admin, author, Permission.Propose);
             store.GrantScopedRelationshipPermission(family, branch, admin, reviewer, Permission.Review);
             store.GrantScopedRelationshipPermission(family, branch, admin, reviewer, Permission.Undo);

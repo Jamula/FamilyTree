@@ -23,6 +23,24 @@ public sealed partial class SqliteFamilyStore
         string? Label, AssociationCategory Category, string Citation, DateOnly? Start, DateOnly? End,
         string FromFingerprint, string ToFingerprint);
 
+    private static void VerifyInstalledScopedRelationshipSchema(SqliteConnection con, SqliteTransaction tx)
+    {
+        if (Scalar<long>(con, tx, """
+            SELECT COUNT(*) FROM sqlite_master WHERE type='table'
+              AND name IN (
+                'scoped_relationship_grants',
+                'scoped_relationship_families',
+                'scoped_relationship_grant_audit',
+                'scoped_relationship_proposals',
+                'scoped_relationship_publications',
+                'scoped_relationship_events',
+                'scoped_relationship_visibility',
+                'scoped_relationship_visibility_audit');
+            """) == 0)
+            return;
+        EnsureScopedRelationshipSchema(con, tx);
+    }
+
     private static void EnsureScopedRelationshipSchema(SqliteConnection con, SqliteTransaction tx)
     {
         Exec(con, tx, """
@@ -92,6 +110,7 @@ public sealed partial class SqliteFamilyStore
         reader.Close();
         if (!hasIdentity)
             Exec(con, tx, "ALTER TABLE scoped_relationship_proposals ADD COLUMN identity_envelope BLOB;");
+        EnsureRelationshipVisibilitySchema(con, tx);
     }
 
     public void GrantScopedRelationshipPermission(Guid familyId, Guid branchId, Guid administratorId,
@@ -362,6 +381,7 @@ public sealed partial class SqliteFamilyStore
         RequireIds(familyId, branchId, reviewerId, proposalId);
         using var con = Open();
         using var tx = con.BeginTransaction(deferred: false);
+        EnsureScopedRelationshipSchema(con, tx);
         RequireVisibleScopedLink(con, tx, familyId, branchId, reviewerId, proposalId,
             ScopedRelationshipPermission.Review);
         var (id, seal, context, payloadHash, _) =
@@ -434,6 +454,7 @@ public sealed partial class SqliteFamilyStore
         if (afterProposalId == Guid.Empty) throw new ArgumentException("Invalid cursor.");
         using var con = Open();
         using var tx = con.BeginTransaction(deferred: false);
+        EnsureScopedRelationshipSchema(con, tx);
         RequireMember(con, tx, familyId, reviewerId, false);
         if (Scalar<long>(con, tx, """
             SELECT COUNT(*) FROM scoped_relationship_grants WHERE family_id=$f AND branch_id=$b

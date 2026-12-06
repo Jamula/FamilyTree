@@ -31,8 +31,11 @@ public sealed partial class SqliteFamilyStore
         using var tx = con.BeginTransaction(deferred: false);
         RequireMember(con, tx, familyId, authorId, administrator: false);
         DenyLegacyRelationshipsForScopedFamily(con, tx, familyId);
-        EnsureScopedPersonSchema(con, tx);
         if (Scalar<long>(con, tx, """
+            SELECT COUNT(*) FROM sqlite_master
+            WHERE type='table' AND name='scoped_person_proposals';
+            """) != 0 &&
+            Scalar<long>(con, tx, """
             SELECT COUNT(*) FROM scoped_person_proposals WHERE family_id=$f
             AND person_id IN ($from,$to);
             """, ("$f", familyId.ToString("D")),
@@ -423,9 +426,13 @@ public sealed partial class SqliteFamilyStore
     private static void DenyLegacyRelationshipsForScopedFamily(
         SqliteConnection con, SqliteTransaction tx, Guid familyId)
     {
-        if (Scalar<long>(con, tx,
-            "SELECT COUNT(*) FROM scoped_relationship_families WHERE family_id=$f;",
-            ("$f", familyId.ToString("D"))) != 0)
+        if (Scalar<long>(con, tx, """
+            SELECT COUNT(*) FROM sqlite_master
+            WHERE type='table' AND name='scoped_relationship_families';
+            """) != 0 &&
+            Scalar<long>(con, tx,
+                "SELECT COUNT(*) FROM scoped_relationship_families WHERE family_id=$f;",
+                ("$f", familyId.ToString("D"))) != 0)
             throw new UnauthorizedAccessException("Access denied.");
     }
 

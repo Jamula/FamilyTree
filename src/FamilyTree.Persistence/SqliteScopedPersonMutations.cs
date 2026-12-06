@@ -405,6 +405,10 @@ public sealed partial class SqliteFamilyStore
             ("$p", proposal.Person.Id.ToString("D"))) != 0)
             throw new InvalidOperationException("Person has pending relationships.");
         if (Scalar<long>(con, tx, """
+            SELECT COUNT(*) FROM sqlite_master
+            WHERE type='table' AND name='scoped_relationship_proposals';
+            """) != 0 &&
+            Scalar<long>(con, tx, """
             SELECT COUNT(*) FROM scoped_relationship_proposals
             WHERE family_id=$f AND state IN ('Pending','Approved') AND (from_id=$p OR to_id=$p);
             """, ("$f", familyId.ToString("D")),
@@ -446,7 +450,7 @@ public sealed partial class SqliteFamilyStore
         var result = ReadScopedProposal(family, branch, reader);
         var payload = reader.GetFieldValue<byte[]>(4);
         var seal = reader.GetFieldValue<byte[]>(7);
-        var content = Decrypt(family, result.Person.Id, reader.GetFieldValue<byte[]>(7),
+        var content = Decrypt(family, result.Person.Id, seal,
             ScopedStateContext(result.ProposalId, branch, result.SubmittedBy, result.Person.IsLiving));
         reader.Close();
         VerifyPersonHistory(con, tx, family, branch, result, payload, seal, state);
