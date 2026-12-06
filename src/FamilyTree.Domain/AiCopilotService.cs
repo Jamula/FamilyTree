@@ -1,3 +1,4 @@
+using System.Collections.ObjectModel;
 using System.Text;
 
 namespace FamilyTree.Domain;
@@ -208,7 +209,7 @@ public sealed class AiCopilotService
             return new(AiCopilotOutcomeStatus.DeniedByPolicy,
                 Array.Empty<StagedAiModerationProposal>(), gate.DenialReason);
 
-        // 2. Strict input bounds and enum validation.
+        // 2. Strict input bounds, tree options, and enum validation.
         if (request.ViewerPrincipalId == Guid.Empty ||
             request.FamilyId == Guid.Empty ||
             request.BranchId == Guid.Empty ||
@@ -219,112 +220,141 @@ public sealed class AiCopilotService
             return new(AiCopilotOutcomeStatus.RejectedInvalidInput,
                 Array.Empty<StagedAiModerationProposal>());
 
+        TreeOptions options;
+        try
+        {
+            options = (request.TreeOptions ?? new TreeOptions()).Validate();
+        }
+        catch (ArgumentOutOfRangeException)
+        {
+            return new(AiCopilotOutcomeStatus.RejectedInvalidInput,
+                Array.Empty<StagedAiModerationProposal>());
+        }
+
         // 3. Reject direct prompt-injection attempts before touching graph data.
         var trimmedPrompt = request.UserPrompt.Trim();
         if (AiPromptSecurity.ContainsPromptInjection(trimmedPrompt))
             return new(AiCopilotOutcomeStatus.RejectedPromptInjection,
                 Array.Empty<StagedAiModerationProposal>());
 
-        // 4. Permission-filtered provenance retrieval strictly BEFORE prompt construction.
-        var options = (request.TreeOptions ?? new TreeOptions()).Validate();
-        var branchGrantsArray = trustedBranchGrants.ToArray();
-        var snapshot = await AiCopilotRetrieval.RetrieveAsync(
-            request.ViewerPrincipalId,
-            request.FamilyId,
-            request.BranchId,
-            request.SubjectPersonId,
-            profiles,
-            relationships,
-            provenances,
-            options,
-            branchGrantsArray,
-            trustedFieldPolicy,
-            cancellationToken);
-
-        if (snapshot is null)
-            return new(AiCopilotOutcomeStatus.DeniedByAuthorization,
-                Array.Empty<StagedAiModerationProposal>());
-
-        // 5. Build structured prompt and enforce total prompt size budget.
-        var structuredPrompt = new AiStructuredPrompt(
-            AiPromptSecurity.ImmutableSystemBoundary,
-            trimmedPrompt,
-            snapshot.SubjectPersonId,
-            request.RequestedKind,
-            snapshot.Records,
-            snapshot.Links);
-
-        if (EstimatePromptSize(structuredPrompt) > MaxTotalPromptCharacters)
-            return new(AiCopilotOutcomeStatus.RejectedInvalidInput,
-                Array.Empty<StagedAiModerationProposal>());
-
-        // 6. Execute provider under bounded timeout + caller cancellation.
-        // WaitAsync enforces the deadline at the service boundary even if a
-        // provider or hosted transport ignores the supplied cancellation token.
-        AiModelResponse? response;
-        using var timeoutCts = new CancellationTokenSource(_policy.EffectiveTimeout());
-        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(
-            cancellationToken, timeoutCts.Token);
         try
         {
-            response = await _provider
-                .GenerateSuggestionsAsync(structuredPrompt, linkedCts.Token)
-                .WaitAsync(linkedCts.Token);
+            cancellationToken.ThrowIfCancellationRequested();
+
+            // 4. Permission-filtered provenance retrieval strictly BEFORE prompt construction.
+            var branchGrantsArray = trustedBranchGrants.ToArray();
+            var snapshot = await AiCopilotRetrieval.RetrieveAsync(
+                request.ViewerPrincipalId,
+                request.FamilyId,
+                request.BranchId,
+                request.SubjectPersonId,
+                profiles,
+                relationships,
+                provenances,
+                options,
+                branchGrantsArray,
+                trustedFieldPolicy,
+                cancellationToken);
+
+            if (snapshot is null)
+                return new(AiCopilotOutcomeStatus.DeniedByAuthorization,
+                    Array.Empty<StagedAiModerationProposal>());
+
+            // 5. Build structured prompt with defensive read-only copies and enforce total size budget.
+            var promptRecords = Array.AsReadOnly(snapshot.Records
+                .Select(r => r with
+                {
+                    AuthorizedFields = new ReadOnlyDictionary<ProfileField, string>(
+                        new Dictionary<ProfileField, string>(r.AuthorizedFields))
+                })
+                .ToArray());
+            var promptLinks = Array.AsReadOnly(snapshot.Links.ToArray());
+            var structuredPrompt = new AiStructuredPrompt(
+                AiPromptSecurity.ImmutableSystemBoundary,
+                trimmedPrompt,
+                snapshot.SubjectPersonId,
+                request.RequestedKind,
+                promptRecords,
+                promptLinks);
+
+            if (EstimatePromptSize(structuredPrompt) > MaxTotalPromptCharacters)
+                return new(AiCopilotOutcomeStatus.RejectedInvalidInput,
+                    Array.Empty<StagedAiModerationProposal>());
+
+            // 6. Execute provider under bounded timeout + caller cancellation.
+            // WaitAsync enforces the deadline at the service boundary even if a
+            // provider or hosted transport ignores the supplied cancellation token.
+            AiModelResponse? response;
+            using var timeoutCts = new CancellationTokenSource(_policy.EffectiveTimeout());
+            using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(
+                cancellationToken, timeoutCts.Token);
+            try
+            {
+                response = await _provider
+                    .GenerateSuggestionsAsync(structuredPrompt, linkedCts.Token)
+                    .WaitAsync(linkedCts.Token);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (OperationCanceledException)
+            {
+                return new(AiCopilotOutcomeStatus.TimedOut,
+                    Array.Empty<StagedAiModerationProposal>());
+            }
+            catch (Exception exception) when (exception is not
+                (OutOfMemoryException or AccessViolationException))
+            {
+                // Never leak raw provider exception details or credentials to callers.
+                return new(AiCopilotOutcomeStatus.ProviderFailed,
+                    Array.Empty<StagedAiModerationProposal>());
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+
+            if (response is null ||
+                response.Locality != _provider.Capabilities.Locality ||
+                response.Suggestions is null ||
+                response.Suggestions.Count == 0 ||
+                response.Suggestions.Count > MaxSuggestionsPerResponse)
+                return new(AiCopilotOutcomeStatus.RejectedProviderOutput,
+                    Array.Empty<StagedAiModerationProposal>());
+
+            // 7. Re-verify every candidate output & citation through AiProposalGate.
+            // Fail closed on the entire response if any candidate is hostile or invalid.
+            var branchAuth = new BranchScopedAuthorization(
+                request.ViewerPrincipalId, request.FamilyId, request.BranchId, branchGrantsArray);
+            var staged = new List<StagedAiModerationProposal>(response.Suggestions.Count);
+            foreach (var candidate in response.Suggestions)
+            {
+                if (candidate is null || candidate.Kind != request.RequestedKind)
+                    return new(AiCopilotOutcomeStatus.RejectedProviderOutput,
+                        Array.Empty<StagedAiModerationProposal>());
+
+                var proposal = await AiProposalGate.TryStageCopilotProposalAsync(
+                    candidate,
+                    snapshot,
+                    _provider.Capabilities.ProviderId,
+                    _provider.Capabilities.Locality,
+                    branchAuth,
+                    aiEnabled: true,
+                    cancellationToken);
+
+                if (proposal is null)
+                    return new(AiCopilotOutcomeStatus.RejectedProviderOutput,
+                        Array.Empty<StagedAiModerationProposal>());
+
+                staged.Add(proposal);
+            }
+
+            return new(AiCopilotOutcomeStatus.Staged, Array.AsReadOnly(staged.ToArray()));
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             return new(AiCopilotOutcomeStatus.Cancelled,
                 Array.Empty<StagedAiModerationProposal>());
         }
-        catch (OperationCanceledException)
-        {
-            return new(AiCopilotOutcomeStatus.TimedOut,
-                Array.Empty<StagedAiModerationProposal>());
-        }
-        catch (Exception exception) when (exception is not
-            (OutOfMemoryException or AccessViolationException))
-        {
-            // Never leak raw provider exception details or credentials to callers.
-            return new(AiCopilotOutcomeStatus.ProviderFailed,
-                Array.Empty<StagedAiModerationProposal>());
-        }
-
-        if (response is null ||
-            response.Locality != _provider.Capabilities.Locality ||
-            response.Suggestions is null ||
-            response.Suggestions.Count == 0 ||
-            response.Suggestions.Count > MaxSuggestionsPerResponse)
-            return new(AiCopilotOutcomeStatus.RejectedProviderOutput,
-                Array.Empty<StagedAiModerationProposal>());
-
-        // 7. Re-verify every candidate output & citation through AiProposalGate.
-        // Fail closed on the entire response if any candidate is hostile or invalid.
-        var branchAuth = new BranchScopedAuthorization(
-            request.ViewerPrincipalId, request.FamilyId, request.BranchId, branchGrantsArray);
-        var staged = new List<StagedAiModerationProposal>(response.Suggestions.Count);
-        foreach (var candidate in response.Suggestions)
-        {
-            if (candidate is null || candidate.Kind != request.RequestedKind)
-                return new(AiCopilotOutcomeStatus.RejectedProviderOutput,
-                    Array.Empty<StagedAiModerationProposal>());
-
-            var proposal = await AiProposalGate.TryStageCopilotProposalAsync(
-                candidate,
-                snapshot,
-                _provider.Capabilities.ProviderId,
-                _provider.Capabilities.Locality,
-                branchAuth,
-                aiEnabled: true,
-                cancellationToken);
-
-            if (proposal is null)
-                return new(AiCopilotOutcomeStatus.RejectedProviderOutput,
-                    Array.Empty<StagedAiModerationProposal>());
-
-            staged.Add(proposal);
-        }
-
-        return new(AiCopilotOutcomeStatus.Staged, staged);
     }
 
     private static int EstimatePromptSize(AiStructuredPrompt prompt)

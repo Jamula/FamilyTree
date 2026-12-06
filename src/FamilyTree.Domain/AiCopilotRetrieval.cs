@@ -1,3 +1,5 @@
+using System.Collections.ObjectModel;
+
 namespace FamilyTree.Domain;
 
 public enum AiCitationTargetKind { Person, Relationship }
@@ -214,9 +216,9 @@ public static class AiCopilotRetrieval
             familyId,
             branchId,
             subjectPersonId,
-            records,
-            links,
-            citations);
+            Array.AsReadOnly(records.ToArray()),
+            Array.AsReadOnly(links.ToArray()),
+            new ReadOnlyDictionary<string, AiProvenanceCitation>(citations));
     }
 
     private static IReadOnlyDictionary<ProfileField, string> ProjectAllowedFields(
@@ -225,23 +227,18 @@ public static class AiCopilotRetrieval
         IReadOnlyDictionary<ProfileField, string>? sensitiveFields,
         FieldPrivacyPolicy fieldPolicy)
     {
-        var projected = new Dictionary<ProfileField, string>();
         if (sensitiveFields is null)
-            return projected;
+            return ReadOnlyDictionary<ProfileField, string>.Empty;
 
-        foreach (var field in AllowedAiProfileFields.Where(f =>
-            fieldPolicy.CanRead(viewerPrincipalId, personId, f)))
-        {
-            if (sensitiveFields.TryGetValue(field, out var rawValue) &&
-                !string.IsNullOrWhiteSpace(rawValue))
-            {
-                var sanitized = AiPromptSecurity.SanitizeUntrustedData(rawValue, MaxFieldValueLength);
-                if (!string.IsNullOrWhiteSpace(sanitized))
-                    projected[field] = sanitized;
-            }
-        }
+        var projected = AllowedAiProfileFields
+            .Where(f => fieldPolicy.CanRead(viewerPrincipalId, personId, f))
+            .Select(f => (Field: f, Raw: sensitiveFields.GetValueOrDefault(f)))
+            .Where(x => !string.IsNullOrWhiteSpace(x.Raw))
+            .Select(x => (x.Field, Value: AiPromptSecurity.SanitizeUntrustedData(x.Raw!, MaxFieldValueLength)))
+            .Where(x => !string.IsNullOrWhiteSpace(x.Value))
+            .ToDictionary(x => x.Field, x => x.Value);
 
-        return projected;
+        return new ReadOnlyDictionary<ProfileField, string>(projected);
     }
 
     private static AssociationCategory InferCategory(RelationKind kind) =>

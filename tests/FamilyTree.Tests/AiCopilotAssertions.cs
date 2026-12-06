@@ -82,6 +82,15 @@ internal static class AiCopilotAssertions
         Check(!blankIdDecision.Allowed && blankIdDecision.DenialReason == AiPolicyDenialReason.ProviderDisabled,
             "blank provider ID must be denied");
 
+        var undefinedLocalityProvider = new SpyProvider(
+            (AiProviderLocality)99, requiresNetwork: false, hasCost: false, AiProviderRetentionPolicy.LocalInProcess);
+        var undefinedLocalityRes = await new AiCopilotService(undefinedLocalityProvider, f.LocalPolicy).SuggestAsync(
+            f.BiographyRequest, f.Profiles, f.Relationships, f.Provenances, f.BranchGrants, f.FieldPolicy);
+        Check(undefinedLocalityRes.Status == AiCopilotOutcomeStatus.DeniedByPolicy &&
+              undefinedLocalityRes.PolicyDenialReason == AiPolicyDenialReason.ProviderDisabled &&
+              undefinedLocalityProvider.CallCount == 0,
+              "undefined provider locality must fail closed before retrieval or inference");
+
         var nullCapsDecision = AiProviderPolicyGate.Evaluate(new NullCapabilitiesProvider(), f.LocalPolicy);
         Check(!nullCapsDecision.Allowed && nullCapsDecision.DenialReason == AiPolicyDenialReason.ProviderDisabled,
             "null capabilities must fail closed");
@@ -413,6 +422,27 @@ internal static class AiCopilotAssertions
               !string.IsNullOrWhiteSpace(personRes.Proposals[0].SuggestedPersonName),
               "local person suggestion staged as Pending");
 
+        // Long 200-character display name must still stage a bounded Person suggestion (<= 200 chars).
+        var longNamePerson = new Person(Guid.NewGuid(), new string('A', 200));
+        var longNameGrant = new[]
+        {
+            new BranchVisibilityGrant(f.ViewerId, f.FamilyA, f.BranchA, MembershipState.Active,
+                new HashSet<Guid> { longNamePerson.Id }, new HashSet<Guid>())
+        };
+        var longNameFieldPolicy = new FieldPrivacyPolicy(f.FamilyA, new[]
+        {
+            new FamilyFieldGrant(f.ViewerId, f.FamilyA, longNamePerson.Id, MembershipState.Active,
+                new HashSet<ProfileField> { ProfileField.DisplayName })
+        });
+        var longNameRes = await localService.SuggestAsync(
+            personReq with { SubjectPersonId = longNamePerson.Id },
+            new[] { new AiPersonProfileRecord(longNamePerson, f.FamilyA, IsMinor: false) },
+            Array.Empty<Relationship>(), null, longNameGrant, longNameFieldPolicy);
+        Check(longNameRes.Status == AiCopilotOutcomeStatus.Staged &&
+              longNameRes.Proposals.Count == 1 &&
+              longNameRes.Proposals[0].SuggestedPersonName!.Length <= AiProposalGate.MaxSuggestedNameLength,
+              "200-char subject name produces valid bounded SuggestedPersonName");
+
         var relReq = f.BiographyRequest with
         {
             RequestedKind = AiSuggestionKind.Relationship,
@@ -468,6 +498,12 @@ internal static class AiCopilotAssertions
               reviewed.ReviewedByPrincipalId == f.ModeratorId &&
               bioProposal.ReviewState == ChangeReviewState.Pending,
               "independent human moderator review transitions immutable ticket copy");
+        Check(bioProposal.Citations is not List<AiProvenanceCitation> &&
+              reviewed.Citations is not List<AiProvenanceCitation>,
+              "proposal citations must be defensive read-only copies");
+        ExpectThrows<NotSupportedException>(() =>
+            ((IList<AiProvenanceCitation>)reviewed.Citations).Add(reviewed.Citations[0]),
+            "approved proposal citations must reject mutation");
         ExpectThrows<InvalidOperationException>(() =>
             reviewed.Review(f.ModeratorId, f.FamilyA, canModerate: true, approve: false),
             "reviewed proposal cannot be reviewed twice");
@@ -595,6 +631,32 @@ internal static class AiCopilotAssertions
                 $"hostile model output must be rejected: {label}");
         }
 
+        // Adversarial provider attempting to mutate prompt collections to inject a branch-visible minor
+        // must be blocked by defensive read-only copies and fail closed.
+        var mutatingProvider = new DelegateLocalProvider(prompt =>
+        {
+            Check(prompt.AuthorizedContext is not List<AiContextRecord> &&
+                  prompt.AuthorizedLinks is not List<AiContextLink>,
+                  "prompt collections passed to provider must be read-only");
+            ExpectThrows<NotSupportedException>(() =>
+                ((IList<AiContextRecord>)prompt.AuthorizedContext).Add(
+                    new AiContextRecord(f.MinorChild.Id, "Minor", 1,
+                        AiCopilotRetrieval.FormatPersonCitationId(f.MinorChild.Id),
+                        new Dictionary<ProfileField, string>())),
+                "provider must not be able to append a minor to AuthorizedContext");
+            return Task.FromResult(new AiModelResponse("local-mutate", AiProviderLocality.Local,
+                new[]
+                {
+                    new AiModelCandidateSuggestion(AiSuggestionKind.Relationship, "Minor link attempt",
+                        f.Alice.Id, null, f.MinorChild.Id, RelationKind.Parent, null, new[] { aliceCite })
+                }));
+        });
+        var mutateRes = await new AiCopilotService(mutatingProvider, f.LocalPolicy).SuggestAsync(
+            f.BiographyRequest with { RequestedKind = AiSuggestionKind.Relationship },
+            f.Profiles, f.Relationships, f.Provenances, f.BranchGrants, f.FieldPolicy);
+        Check(mutateRes.Status == AiCopilotOutcomeStatus.RejectedProviderOutput && mutateRes.Proposals.Count == 0,
+            "provider cannot inject a minor into validation snapshot");
+
         // Duplicate citation IDs in a valid suggestion are safely deduplicated.
         var dupCiteProvider = new DelegateLocalProvider(_ => Task.FromResult(
             new AiModelResponse("local-dup", AiProviderLocality.Local,
@@ -629,7 +691,9 @@ internal static class AiCopilotAssertions
             f.BiographyRequest with { SubjectPersonId = Guid.Empty },
             f.BiographyRequest with { RequestedKind = (AiSuggestionKind)42 },
             f.BiographyRequest with { UserPrompt = "   " },
-            f.BiographyRequest with { UserPrompt = new string('q', AiCopilotService.MaxUserPromptLength + 1) }
+            f.BiographyRequest with { UserPrompt = new string('q', AiCopilotService.MaxUserPromptLength + 1) },
+            f.BiographyRequest with { TreeOptions = new TreeOptions(GenerationsAbove: 9) },
+            f.BiographyRequest with { TreeOptions = new TreeOptions(GenerationsBelow: -1) }
         };
         foreach (var res in invalidRequests.Select(badReq => spySvc.SuggestAsync(
             badReq, f.Profiles, f.Relationships, f.Provenances, f.BranchGrants, f.FieldPolicy)
@@ -685,6 +749,46 @@ internal static class AiCopilotAssertions
             .GetAwaiter().GetResult();
         Check(timeoutRes.Status == AiCopilotOutcomeStatus.TimedOut && timeoutRes.Proposals.Count == 0,
             "unresponsive provider ignoring cancellation token must still fail closed as TimedOut");
+
+        // Pre-cancelled caller token returns Cancelled before retrieval or provider invocation.
+        using var preCancelledCts = new CancellationTokenSource();
+        preCancelledCts.Cancel();
+        var preCancelRes = spySvc.SuggestAsync(
+            f.BiographyRequest, f.Profiles, f.Relationships, f.Provenances, f.BranchGrants, f.FieldPolicy,
+            preCancelledCts.Token).GetAwaiter().GetResult();
+        Check(preCancelRes.Status == AiCopilotOutcomeStatus.Cancelled && spy.CallCount == 0,
+            "pre-cancelled request returns Cancelled with zero provider calls");
+
+        // Caller cancellation mid-retrieval returns Cancelled cleanly without throwing.
+        using var retrievalCancelCts = new CancellationTokenSource();
+        IEnumerable<AiPersonProfileRecord> CancellingProfiles()
+        {
+            foreach (var p in f.Profiles)
+            {
+                retrievalCancelCts.Cancel();
+                yield return p;
+            }
+        }
+        var retrievalCancelRes = spySvc.SuggestAsync(
+            f.BiographyRequest, CancellingProfiles(), f.Relationships, f.Provenances, f.BranchGrants, f.FieldPolicy,
+            retrievalCancelCts.Token).GetAwaiter().GetResult();
+        Check(retrievalCancelRes.Status == AiCopilotOutcomeStatus.Cancelled && spy.CallCount == 0,
+            "caller cancellation during retrieval returns Cancelled");
+
+        // Caller cancellation triggered just before provider returns a completed valid response
+        // must still return Cancelled and not stage proposals.
+        using var postProviderCancelCts = new CancellationTokenSource();
+        var syncCancelProvider = new DelegateLocalProvider((_, _) =>
+        {
+            postProviderCancelCts.Cancel();
+            return Task.FromResult(f.BuildValidBiographyResponse("local-delegate", AiProviderLocality.Local));
+        });
+        var postProviderCancelRes = new AiCopilotService(syncCancelProvider, f.LocalPolicy).SuggestAsync(
+            f.BiographyRequest, f.Profiles, f.Relationships, f.Provenances, f.BranchGrants, f.FieldPolicy,
+            postProviderCancelCts.Token).GetAwaiter().GetResult();
+        Check(postProviderCancelRes.Status == AiCopilotOutcomeStatus.Cancelled &&
+              postProviderCancelRes.Proposals.Count == 0,
+              "cancellation right after provider completion must return Cancelled without staging");
 
         // Caller cancellation handling: even if provider ignores CancellationToken,
         // service boundary returns Cancelled immediately.

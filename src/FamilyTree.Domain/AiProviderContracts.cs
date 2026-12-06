@@ -253,15 +253,7 @@ public sealed class LocalDeterministicAiCopilotProvider : IAiCopilotModelProvide
         AiModelCandidateSuggestion suggestion = prompt.RequestedKind switch
         {
             AiSuggestionKind.Biography => BuildBiographyDraft(subject, subjectLinks, citedIds),
-            AiSuggestionKind.Person => new AiModelCandidateSuggestion(
-                AiSuggestionKind.Person,
-                $"Draft relative candidate connected to {subject.DisplayName} for moderator verification.",
-                subject.PersonId,
-                $"Suggested Relative of {subject.DisplayName}",
-                null,
-                null,
-                null,
-                citedIds),
+            AiSuggestionKind.Person => BuildPersonDraft(subject, citedIds),
             AiSuggestionKind.Relationship => BuildRelationshipDraft(subject, prompt.AuthorizedContext, citedIds),
             _ => throw new ArgumentOutOfRangeException(nameof(prompt), "Unsupported suggestion kind.")
         };
@@ -270,6 +262,26 @@ public sealed class LocalDeterministicAiCopilotProvider : IAiCopilotModelProvide
             Capabilities.ProviderId,
             AiProviderLocality.Local,
             new[] { suggestion }));
+    }
+
+    private static AiModelCandidateSuggestion BuildPersonDraft(
+        AiContextRecord subject,
+        IReadOnlyList<string> citedIds)
+    {
+        const string prefix = "Suggested Relative of ";
+        var maxSubjectLength = AiProposalGate.MaxSuggestedNameLength - prefix.Length;
+        var boundedSubject = subject.DisplayName.Length <= maxSubjectLength
+            ? subject.DisplayName
+            : subject.DisplayName[..maxSubjectLength].TrimEnd();
+        return new AiModelCandidateSuggestion(
+            AiSuggestionKind.Person,
+            $"Draft relative candidate connected to {subject.DisplayName} for moderator verification.",
+            subject.PersonId,
+            prefix + boundedSubject,
+            null,
+            null,
+            null,
+            citedIds);
     }
 
     private static AiModelCandidateSuggestion BuildBiographyDraft(
@@ -393,6 +405,7 @@ public static class AiProviderPolicyGate
 
         var caps = provider.Capabilities;
         if (caps is null ||
+            !Enum.IsDefined(caps.Locality) ||
             caps.Locality == AiProviderLocality.Disabled ||
             string.IsNullOrWhiteSpace(caps.ProviderId))
             return new(false, AiPolicyDenialReason.ProviderDisabled);

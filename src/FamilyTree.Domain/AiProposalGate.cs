@@ -61,7 +61,7 @@ public sealed class StagedAiModerationProposal
         RelatedPersonId = relatedPersonId;
         SuggestedRelationKind = suggestedRelationKind;
         SuggestedRelationLabel = suggestedRelationLabel;
-        Citations = citations;
+        Citations = Array.AsReadOnly(citations.ToArray());
         ProviderId = providerId;
         ProviderLocality = providerLocality;
         ModerationTicket = moderationTicket;
