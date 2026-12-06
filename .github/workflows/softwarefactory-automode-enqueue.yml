@@ -1,0 +1,14 @@
+name: SoftwareFactory automode shadow gatekeeper
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+  pull-requests: read
+  checks: read
+jobs:
+  automode-shadow:
+    uses: Jamula/SoftwareFactory/.github/workflows/reusable-automode-enqueue.yml@e4f970140a047d2231da93d0417f4841b87ea589
+    with:
+      factory_ref: e4f970140a047d2231da93d0417f4841b87ea589
+      policy_path: .github/softwarefactory-policy.json
+      enabled: false
