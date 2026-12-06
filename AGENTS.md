@@ -5,7 +5,7 @@
 - **Track every distinct feature, bug, security, documentation or integration workstream as a GitHub issue before implementation.** Link the issue from every PR, and post evidence of implementation, CI, tests and outstanding dependencies back to the issue.
 - Reuse an existing issue for related changes. Do **not** create dozens of redundant tracking issues for tiny substeps that belong to one scoped issue.
 - Mark issues complete only after all promised acceptance criteria pass; otherwise mark remaining criteria and blockers explicitly. Do not confuse a merged foundation PR with a usable product feature.
-- Keep separate M0, M1, M2 and M3 scopes visible in issue titles and PR descriptions. Work can run in parallel using independent branches, with privacy and CI as merge gates.
+- Keep separate M01, M02, M03 and M04 scopes (legacy M0–M3; optional `MNN.NN` sub-milestones; see [docs/roadmap.md](docs/roadmap.md)) visible in native GitHub milestone assignments, issue titles and PR descriptions. Assign every issue to exactly one canonical native milestone. Work can run in parallel using independent branches, with privacy and CI as merge gates.
 
 ## Binding product policies
 - Keep FamilyTree product version **0.1.0 until the owner accepts the private-family MVP**. The .NET SDK version is independent.
@@ -19,6 +19,6 @@
 
 ## Measured quality gates
 - Coverage is collected from the executable `FamilyTree.Tests` process with the free local `dotnet-coverage` Cobertura collector.
-- CI must fail closed on missing, malformed, partial, or unmeasured coverage. M1 targets are at least 95% measured source lines and 90% measured source branches overall and for every executable component.
+- CI must fail closed on missing, malformed, partial, or unmeasured coverage. M02 (legacy M1) targets are at least 95% measured source lines and 90% measured source branches overall and for every executable component.
 - Component reports exclude tests and generated files. Never fabricate counts, use blanket exclusions, or treat branchless components as covered without an explicit justification.
 - Keep synthetic exception-path tests compact and outcome-asserting; record baseline/final measurements, scenario count, and runtime in the linked issue.
