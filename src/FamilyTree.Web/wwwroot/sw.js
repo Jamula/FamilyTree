@@ -13,6 +13,7 @@ const SHELL_CACHE_NAME = 'familytree-public-shell-v0.1.0';
 const PUBLIC_SHELL_ASSETS = Object.freeze([
   '/manifest.webmanifest',
   '/icons/familytree.svg',
+  '/icons/apple-touch-icon.png',
 ]);
 
 const BLOCKED_PATH_PREFIXES = Object.freeze([
@@ -35,6 +36,7 @@ const SIGN_OUT_PATHS = Object.freeze([
 const ALLOWED_SHELL_CONTENT_TYPES = Object.freeze([
   'application/manifest+json',
   'image/svg+xml',
+  'image/png',
 ]);
 
 const PURGE_MESSAGE_TYPES = Object.freeze([

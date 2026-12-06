@@ -109,6 +109,24 @@ internal static class PwaManifestAssertions
                 "SVG icon contains expected brand artwork");
         }
 
+        using (var appleTouchIconResponse = await publicClient.GetAsync("/icons/apple-touch-icon.png"))
+        {
+            Check(appleTouchIconResponse.StatusCode == HttpStatusCode.OK, "iOS PNG touch icon served with HTTP 200");
+            Check(!appleTouchIconResponse.Headers.Contains("Set-Cookie"),
+                "iOS PNG touch icon static shell response is strictly cookie-free");
+            Check(string.Equals(appleTouchIconResponse.Content.Headers.ContentType?.MediaType,
+                "image/png", StringComparison.OrdinalIgnoreCase),
+                "iOS PNG touch icon served with image/png media type");
+            var bytes = await appleTouchIconResponse.Content.ReadAsByteArrayAsync();
+            Check(bytes.Length >= 24
+                && bytes[0] == 0x89 && bytes[1] == 0x50 && bytes[2] == 0x4E && bytes[3] == 0x47
+                && bytes[4] == 0x0D && bytes[5] == 0x0A && bytes[6] == 0x1A && bytes[7] == 0x0A,
+                "iOS touch icon is a valid PNG file");
+            var width = System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(bytes.AsSpan(16, 4));
+            var height = System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(bytes.AsSpan(20, 4));
+            Check(width == 180 && height == 180, "iOS touch icon is 180x180 pixels");
+        }
+
         using (var swResponse = await publicClient.GetAsync("/sw.js"))
         {
             Check(swResponse.StatusCode == HttpStatusCode.OK, "sw.js served with HTTP 200");
@@ -142,8 +160,8 @@ internal static class PwaManifestAssertions
                 "landing page includes Apple mobile web app metadata");
             Check(html.Contains("rel=\"manifest\" href=\"/manifest.webmanifest\"", StringComparison.Ordinal),
                 "landing page links /manifest.webmanifest");
-            Check(html.Contains("rel=\"apple-touch-icon\" href=\"/icons/familytree.svg\"", StringComparison.Ordinal),
-                "landing page links touch icon");
+            Check(html.Contains("rel=\"apple-touch-icon\" sizes=\"180x180\" href=\"/icons/apple-touch-icon.png\"", StringComparison.Ordinal),
+                "landing page links 180x180 PNG iOS touch icon");
             Check(html.Contains("href=\"#main-content\"", StringComparison.Ordinal)
                 && html.Contains("<main id=\"main-content\">", StringComparison.Ordinal)
                 && html.Contains("min-height: 44px;", StringComparison.Ordinal)

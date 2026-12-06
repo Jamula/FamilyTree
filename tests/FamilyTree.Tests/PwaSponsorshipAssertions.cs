@@ -26,8 +26,9 @@ internal static class PwaSponsorshipAssertions
 
         // Strict public shell allowlist only.
         Check(sw.Contains("'/manifest.webmanifest'", StringComparison.Ordinal)
-            && sw.Contains("'/icons/familytree.svg'", StringComparison.Ordinal),
-            "service worker allowlists only public manifest and SVG icon assets");
+            && sw.Contains("'/icons/familytree.svg'", StringComparison.Ordinal)
+            && sw.Contains("'/icons/apple-touch-icon.png'", StringComparison.Ordinal),
+            "service worker allowlists only public manifest and icon shell assets");
 
         // Explicit zero-private-cache route blocks.
         foreach (var blocked in new[] { "'/api'", "'/auth'", "'/private'", "'/demo/workbench'", "'/signout'", "'/logout'" })
@@ -99,8 +100,10 @@ internal static class PwaSponsorshipAssertions
         Check(File.Exists(appPath), "App.razor exists");
         var markup = File.ReadAllText(appPath);
 
-        Check(markup.Contains("rel=\"manifest\" href=\"/manifest.webmanifest\"", StringComparison.Ordinal),
-            "App.razor links /manifest.webmanifest");
+        Check(markup.Contains("rel=\"manifest\" href=\"/manifest.webmanifest\"", StringComparison.Ordinal)
+            && markup.Contains("rel=\"icon\" type=\"image/svg+xml\" href=\"/icons/familytree.svg\"", StringComparison.Ordinal)
+            && markup.Contains("rel=\"apple-touch-icon\" sizes=\"180x180\" href=\"/icons/apple-touch-icon.png\"", StringComparison.Ordinal),
+            "App.razor links /manifest.webmanifest, SVG favicon, and 180x180 PNG apple-touch-icon");
         Check(markup.Contains("name=\"theme-color\" content=\"#1f5d43\"", StringComparison.Ordinal),
             "App.razor sets theme-color meta tag");
         Check(markup.Contains("name=\"apple-mobile-web-app-capable\" content=\"yes\"", StringComparison.Ordinal)
