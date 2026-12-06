@@ -60,7 +60,9 @@ startup by design.
    Certificates & secrets -> Certificates, or via the optional dry-run-default
    `FamilyTree.DevCert graph-register` helper (add `--apply` with an
    interactive, unpersisted short-lived delegated Graph token holding
-   `Application.ReadWrite.OwnedBy`).
+   `Application.ReadWrite.All` and `Organization.Read.All`; if tenant policy
+   or admin consent restricts delegated Graph updates, use the manual `.cer`
+   upload fallback).
 3. Set `FAMILYTREE_OIDC_MICROSOFT_TENANT_ID`, `FAMILYTREE_OIDC_MICROSOFT_CLIENT_ID`,
    and `FAMILYTREE_OIDC_MICROSOFT_CERT_THUMBPRINT` in your private local shell
    (never committed) and start the API on `https://localhost:5182`.

@@ -45,7 +45,7 @@ internal sealed record ExistingKeyCredential(
 internal static class GraphKeyRegistration
 {
     internal const string GraphBaseUrl = "https://graph.microsoft.com/v1.0";
-    internal const string RequiredDelegatedScope = "Application.ReadWrite.OwnedBy";
+    internal const string RequiredDelegatedScopes = "Application.ReadWrite.All Organization.Read.All";
     internal static readonly TimeSpan ExpiryWarningWindow = TimeSpan.FromDays(30);
 
     internal static bool TryParseArgs(string[] args, out GraphCommandOptions? options)
@@ -260,7 +260,7 @@ internal static class GraphKeyRegistration
                 {
                     stdout.WriteLine("DRY RUN: No Microsoft Graph changes were applied.");
                     stdout.WriteLine($"Planned request: PATCH {patchUri}");
-                    stdout.WriteLine($"Required least-privilege delegated scope: {RequiredDelegatedScope}");
+                    stdout.WriteLine($"Required delegated Graph scopes (requires owner/admin consent): {RequiredDelegatedScopes}");
                     stdout.WriteLine($"Preserved existing key credentials: {existingKeys.Count}; adding thumbprint: {newThumbprint}");
                     stdout.WriteLine("Re-run with --apply to execute, or use the manual portal upload fallback below.");
                     WriteManualFallbackInstructions(stdout, options);
@@ -378,7 +378,7 @@ internal static class GraphKeyRegistration
         stdout.WriteLine("DRY RUN (offline): No Microsoft Graph calls or changes were made.");
         stdout.WriteLine($"Target tenant: {options.TenantId:D}");
         stdout.WriteLine($"Target application appId: {options.AppId:D}, objectId: {options.ObjectId:D}");
-        stdout.WriteLine($"Required least-privilege delegated scope: {RequiredDelegatedScope}");
+        stdout.WriteLine($"Required delegated Graph scopes (requires owner/admin consent): {RequiredDelegatedScopes}");
         stdout.WriteLine($"Planned verification: GET {GraphBaseUrl}/organization?$select=id");
         stdout.WriteLine($"Planned lookup: GET {GraphBaseUrl}/applications/{options.ObjectId:D}?$select=id,appId,displayName,keyCredentials");
         if (options.Operation == GraphOperation.Register)
@@ -445,11 +445,8 @@ internal static class GraphKeyRegistration
             if (item.ValueKind != JsonValueKind.Object) return false;
             var customKeyId = GetOptionalString(item, "customKeyIdentifier");
             string? thumbprintHex = null;
-            if (!string.IsNullOrEmpty(customKeyId))
-            {
-                if (!TryDecodeSha1Thumbprint(customKeyId, out thumbprintHex))
-                    return false;
-            }
+            if (!string.IsNullOrEmpty(customKeyId) && !TryDecodeSha1Thumbprint(customKeyId, out thumbprintHex))
+                return false;
             var startRaw = GetOptionalString(item, "startDateTime");
             var endRaw = GetOptionalString(item, "endDateTime");
             DateTimeOffset? parsedStart = DateTimeOffset.TryParse(startRaw, out var s) ? s.ToUniversalTime() : null;
@@ -501,14 +498,14 @@ internal static class GraphKeyRegistration
         DateTimeOffset now,
         TextWriter stdout)
     {
-        foreach (var key in keys)
+        foreach (var key in keys.Where(k => k.ParsedEnd is not null))
         {
-            if (key.ParsedEnd is null) continue;
+            var end = key.ParsedEnd!.Value;
             var label = key.ThumbprintHex ?? key.KeyId ?? "unknown-key";
-            if (key.ParsedEnd.Value <= now)
-                stdout.WriteLine($"Warning: existing application key {label} expired at {key.ParsedEnd.Value:O}.");
-            else if (key.ParsedEnd.Value <= now.Add(ExpiryWarningWindow))
-                stdout.WriteLine($"Warning: existing application key {label} expires within 30 days ({key.ParsedEnd.Value:O}).");
+            if (end <= now)
+                stdout.WriteLine($"Warning: existing application key {label} expired at {end:O}.");
+            else if (end <= now.Add(ExpiryWarningWindow))
+                stdout.WriteLine($"Warning: existing application key {label} expires within 30 days ({end:O}).");
         }
     }
 

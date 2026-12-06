@@ -133,10 +133,10 @@ internal static class GraphKeyRegistrationTests
                     handler, _ => null, now);
                 check(code == 0 && calls == 0 &&
                       outText.Contains("DRY RUN (offline)", StringComparison.Ordinal) &&
-                      outText.Contains(GraphKeyRegistration.RequiredDelegatedScope, StringComparison.Ordinal) &&
+                      outText.Contains(GraphKeyRegistration.RequiredDelegatedScopes, StringComparison.Ordinal) &&
                       outText.Contains("Manual fallback", StringComparison.Ordinal) &&
                       !ContainsSecret(outText, errText),
-                    "offline dry-run makes zero HTTP calls and prints least-privilege plan + fallback");
+                    "offline dry-run makes zero HTTP calls and prints delegated scope plan + fallback");
             }
 
             // Offline dry-run for graph-retire

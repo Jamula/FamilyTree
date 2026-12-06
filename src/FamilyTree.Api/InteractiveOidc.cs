@@ -86,59 +86,63 @@ public static class MicrosoftClientAssertion
             throw new SecurityException("Microsoft token endpoint does not match the configured tenant.");
 
         var now = (timeProvider ?? TimeProvider.System).GetUtcNow();
-        var certificates = certificateStore.LoadCurrentUserMyCertificates();
-        try
+        using var ownedCertificates = new DisposableCertificateCollection(
+            certificateStore.LoadCurrentUserMyCertificates());
+        var matches = ownedCertificates.Certificates.Cast<X509Certificate2>()
+            .Where(c => string.Equals(c.Thumbprint, provider.CertificateThumbprint,
+                StringComparison.OrdinalIgnoreCase))
+            .ToArray();
+        if (matches.Length == 0)
+            throw new InvalidOperationException("Configured Microsoft client certificate was not found.");
+        if (matches.Length > 1)
+            throw new InvalidOperationException("Ambiguous Microsoft client certificate match.");
+
+        var cert = matches[0];
+        if (now < cert.NotBefore.ToUniversalTime() || now >= cert.NotAfter.ToUniversalTime())
+            throw new InvalidOperationException("Configured Microsoft client certificate is expired or not yet valid.");
+        if (!cert.HasPrivateKey)
+            throw new InvalidOperationException("Configured Microsoft client certificate has no private key.");
+
+        using var rsa = cert.GetRSAPrivateKey()
+            ?? throw new InvalidOperationException("Configured Microsoft client certificate requires an RSA private key.");
+        if (rsa.KeySize < 2048)
+            throw new InvalidOperationException("Configured Microsoft client certificate RSA key size is too small.");
+
+        var x5tS256 = Base64UrlEncoder.Encode(cert.GetCertHash(HashAlgorithmName.SHA256));
+        var signingKey = new X509SecurityKey(cert)
         {
-            var matches = certificates.Cast<X509Certificate2>()
-                .Where(c => string.Equals(c.Thumbprint, provider.CertificateThumbprint,
-                    StringComparison.OrdinalIgnoreCase))
-                .ToArray();
-            if (matches.Length == 0)
-                throw new InvalidOperationException("Configured Microsoft client certificate was not found.");
-            if (matches.Length > 1)
-                throw new InvalidOperationException("Ambiguous Microsoft client certificate match.");
-
-            var cert = matches[0];
-            if (now < cert.NotBefore.ToUniversalTime() || now >= cert.NotAfter.ToUniversalTime())
-                throw new InvalidOperationException("Configured Microsoft client certificate is expired or not yet valid.");
-            if (!cert.HasPrivateKey)
-                throw new InvalidOperationException("Configured Microsoft client certificate has no private key.");
-
-            using var rsa = cert.GetRSAPrivateKey()
-                ?? throw new InvalidOperationException("Configured Microsoft client certificate requires an RSA private key.");
-            if (rsa.KeySize < 2048)
-                throw new InvalidOperationException("Configured Microsoft client certificate RSA key size is too small.");
-
-            var x5tS256 = Base64UrlEncoder.Encode(cert.GetCertHash(HashAlgorithmName.SHA256));
-            var signingKey = new X509SecurityKey(cert)
-            {
-                CryptoProviderFactory = new CryptoProviderFactory { CacheSignatureProviders = false }
-            };
-            var descriptor = new SecurityTokenDescriptor
-            {
-                Issuer = provider.ClientId,
-                Audience = tokenEndpoint,
-                TokenType = "JWT",
-                NotBefore = now.UtcDateTime,
-                IssuedAt = now.UtcDateTime,
-                Expires = now.AddMinutes(5).UtcDateTime,
-                Claims = new Dictionary<string, object>
-                {
-                    ["sub"] = provider.ClientId,
-                    ["jti"] = Guid.NewGuid().ToString("D")
-                },
-                AdditionalHeaderClaims = new Dictionary<string, object>
-                {
-                    ["x5t#S256"] = x5tS256
-                },
-                SigningCredentials = new SigningCredentials(signingKey, algorithm)
-            };
-            var handler = new JsonWebTokenHandler { SetDefaultTimesOnTokenCreation = false };
-            return handler.CreateToken(descriptor);
-        }
-        finally
+            CryptoProviderFactory = new CryptoProviderFactory { CacheSignatureProviders = false }
+        };
+        var descriptor = new SecurityTokenDescriptor
         {
-            foreach (var cert in certificates)
+            Issuer = provider.ClientId,
+            Audience = tokenEndpoint,
+            TokenType = "JWT",
+            NotBefore = now.UtcDateTime,
+            IssuedAt = now.UtcDateTime,
+            Expires = now.AddMinutes(5).UtcDateTime,
+            Claims = new Dictionary<string, object>
+            {
+                ["sub"] = provider.ClientId,
+                ["jti"] = Guid.NewGuid().ToString("D")
+            },
+            AdditionalHeaderClaims = new Dictionary<string, object>
+            {
+                ["x5t#S256"] = x5tS256
+            },
+            SigningCredentials = new SigningCredentials(signingKey, algorithm)
+        };
+        var handler = new JsonWebTokenHandler { SetDefaultTimesOnTokenCreation = false };
+        return handler.CreateToken(descriptor);
+    }
+
+    private sealed class DisposableCertificateCollection(X509Certificate2Collection certificates) : IDisposable
+    {
+        public X509Certificate2Collection Certificates { get; } = certificates;
+
+        public void Dispose()
+        {
+            foreach (var cert in Certificates)
                 cert.Dispose();
         }
     }
@@ -275,7 +279,10 @@ public static class InteractiveOidc
         options.SaveTokens = false;
         options.ProtocolValidator.RequireNonce = true;
         options.ProtocolValidator.RequireState = true;
-        options.ProtocolValidator.RequireStateValidation = true;
+        // Preserve ASP.NET Core OpenIdConnectHandler's state validation flow:
+        // the handler unprotects state and verifies the correlation cookie itself
+        // without populating OpenIdConnectProtocolValidationContext.State.
+        options.ProtocolValidator.RequireStateValidation = false;
         options.CorrelationCookie.HttpOnly = true;
         options.CorrelationCookie.SecurePolicy = CookieSecurePolicy.Always;
         options.NonceCookie.HttpOnly = true;

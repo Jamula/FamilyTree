@@ -71,8 +71,9 @@ keys in Windows `CurrentUser\My` (Microsoft Software Key Storage Provider,
   ```
 - **Optional owner-authorized Microsoft Graph registration & retirement**
   (dry-run by default; `--apply` prompts interactively without echo for a
-  short-lived delegated token with least-privilege `Application.ReadWrite.OwnedBy`
-  and **never persists** the token):
+  short-lived delegated token holding `Application.ReadWrite.All` and
+  `Organization.Read.All`—which requires owner/admin consent—and **never
+  persists** the token):
   ```powershell
   # Preview (dry-run by default; zero writes)
   dotnet run --project src/FamilyTree.DevCert/FamilyTree.DevCert.csproj -c Release -- graph-register --tenant-id <tenant-guid> --app-id <app-guid> --object-id <object-guid> --cer "$env:LOCALAPPDATA\FamilyTreeDev\ms-oidc-signing.cer"

@@ -281,7 +281,7 @@ internal static class MicrosoftCertificateOidcAssertions
               !options.SaveTokens &&
               options.ProtocolValidator.RequireNonce &&
               options.ProtocolValidator.RequireState &&
-              options.ProtocolValidator.RequireStateValidation &&
+              !options.ProtocolValidator.RequireStateValidation &&
               options.CorrelationCookie.HttpOnly &&
               options.CorrelationCookie.SecurePolicy == CookieSecurePolicy.Always &&
               options.NonceCookie.HttpOnly &&
@@ -295,6 +295,51 @@ internal static class MicrosoftCertificateOidcAssertions
               options.TokenValidationParameters.RequireExpirationTime &&
               options.SignInScheme == CookieAuthenticationDefaults.AuthenticationScheme,
             "certificate-backed Microsoft OpenIdConnectOptions enforces PKCE, HTTPS, nonce/state/correlation, exact issuer/audience, and null ClientSecret");
+
+        // Verify ASP.NET Core OpenIdConnectHandler's protocol-validation contract:
+        // the handler unprotects state and verifies the correlation cookie before calling
+        // ValidateAuthenticationResponse with ProtocolValidationContext.State unset, while
+        // ValidateTokenResponse still enforces nonce matching on ID tokens.
+        options.ProtocolValidator.ValidateAuthenticationResponse(new OpenIdConnectProtocolValidationContext
+        {
+            ProtocolMessage = new OpenIdConnectMessage { Code = "synthetic-code", State = "unprotected-state" }
+        });
+        var nowUtc = DateTime.UtcNow;
+        var baseClaims = new[]
+        {
+            new Claim("sub", "synthetic-sub"),
+            new Claim("iat", EpochTime.GetIntDate(nowUtc).ToString())
+        };
+        var tokenMessage = new OpenIdConnectMessage
+        {
+            IdToken = "synthetic-id-token",
+            AccessToken = "synthetic-access-token"
+        };
+        var nonce = options.ProtocolValidator.GenerateNonce();
+        var validIdToken = new JwtSecurityToken(
+            issuer: orgAuthority,
+            audience: "synthetic-ms-client",
+            claims: [.. baseClaims, new Claim("nonce", nonce)],
+            expires: nowUtc.AddMinutes(5));
+        options.ProtocolValidator.ValidateTokenResponse(new OpenIdConnectProtocolValidationContext
+        {
+            ProtocolMessage = tokenMessage,
+            ValidatedIdToken = validIdToken,
+            Nonce = nonce
+        });
+        var missingNonceIdToken = new JwtSecurityToken(
+            issuer: orgAuthority,
+            audience: "synthetic-ms-client",
+            claims: baseClaims,
+            expires: nowUtc.AddMinutes(5));
+        Expect<OpenIdConnectProtocolInvalidNonceException>(() =>
+            options.ProtocolValidator.ValidateTokenResponse(new OpenIdConnectProtocolValidationContext
+            {
+                ProtocolMessage = tokenMessage,
+                ValidatedIdToken = missingNonceIdToken,
+                Nonce = nonce
+            }),
+            "missing nonce on ID token must fail protocol validation");
 
         // Hostile provider combinations fail closed at ConfigureProviderOptions
         var google = new InteractiveOidc.Provider("google", "GoogleOidc",
