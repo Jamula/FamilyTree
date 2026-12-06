@@ -366,7 +366,7 @@ public static class SqliteRecovery
         using (var command = connection.CreateCommand())
         {
             command.CommandText = objectType == "table"
-                ? "SELECT name, sql FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%';"
+                ? "SELECT name, sql FROM sqlite_master WHERE type='table' AND name NOT GLOB 'sqlite_*';"
                 : $"SELECT name, sql FROM sqlite_master WHERE type='{objectType}' AND sql IS NOT NULL;";
             using var reader = command.ExecuteReader();
             while (reader.Read())

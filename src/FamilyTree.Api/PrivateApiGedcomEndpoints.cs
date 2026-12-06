@@ -11,7 +11,6 @@ namespace FamilyTree.Api;
 internal static class PrivateApiGedcomEndpoints
 {
     private const int MaxGedcomJsonBodyBytes = 384 * 1024;
-    private const int MaxExportRelationships = 20_000;
     private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
     private static readonly JsonSerializerOptions GedcomJsonOptions = new(JsonSerializerDefaults.Web)
     {
@@ -98,12 +97,13 @@ internal static class PrivateApiGedcomEndpoints
         app.MapPost($"{gedcomPath}/import/preview",
             async (Guid familyId, Guid branchId, HttpContext context,
                 VerifiedFamilyMembership membership, SqliteFamilyStore families,
-                SqliteGraphGrantStore grants, SqlitePersonReadService people,
                 IAntiforgery antiforgery) =>
                 await PrivateApiEndpoints.ExecuteRegisteredWriteAsync(
                     context, providers, membership, antiforgery, async principalId =>
                     {
-                        if (!families.IsActiveMember(familyId, principalId))
+                        var candidates = families.LoadAuthorizedGedcomPreviewCandidates(
+                            principalId, familyId, branchId, context.RequestAborted);
+                        if (candidates is null)
                             return Results.StatusCode(StatusCodes.Status404NotFound);
 
                         var request = await TryReadGedcomJsonAsync<GedcomPreviewRequest>(context);
@@ -112,8 +112,6 @@ internal static class PrivateApiGedcomEndpoints
 
                         var timer = Stopwatch.StartNew();
                         using var activity = FamilyTelemetry.StartWorkflow(FamilyWorkload.GedcomImport);
-                        var candidates = await LoadAuthorizedCandidatesAsync(
-                            principalId, familyId, branchId, grants, people, context.RequestAborted);
                         var preview = GedcomInteroperability.PreviewText(
                             request.GedcomText, candidates, context.RequestAborted);
 
@@ -152,7 +150,7 @@ internal static class PrivateApiGedcomEndpoints
 
         app.MapPost($"{gedcomPath}/import/proposals",
             async (Guid familyId, Guid branchId, HttpContext context,
-                VerifiedFamilyMembership membership,
+                VerifiedFamilyMembership membership, SqliteFamilyStore families,
                 VerifiedGedcomActorContext actorContext,
                 SqliteReviewedGedcomImportProvider gedcom,
                 IAntiforgery antiforgery) =>
@@ -170,8 +168,11 @@ internal static class PrivateApiGedcomEndpoints
                         using var scope = actorContext.Enter(principalId);
                         try
                         {
-                            var proposalId = await gedcom.StageWithResolutionsAsync(
-                                familyId, branchId, bytes, resolutions, context.RequestAborted);
+                            var proposalId = families.IsScopedFamilyMode(familyId)
+                                ? families.StageScopedGedcomImport(
+                                    familyId, branchId, principalId, bytes, resolutions, context.RequestAborted)
+                                : await gedcom.StageWithResolutionsAsync(
+                                    familyId, branchId, bytes, resolutions, context.RequestAborted);
                             RecordGedcomTelemetry(activity, FamilyWorkload.GedcomImport,
                                 FamilyOutcome.Allowed, GedcomFailureCategory.None, timer.Elapsed);
                             return Results.Ok(new { proposalId });
@@ -213,7 +214,7 @@ internal static class PrivateApiGedcomEndpoints
 
         app.MapPost($"{gedcomPath}/import/proposals/{{proposalId:guid}}/review",
             async (Guid familyId, Guid branchId, Guid proposalId, HttpContext context,
-                VerifiedFamilyMembership membership,
+                VerifiedFamilyMembership membership, SqliteFamilyStore families,
                 VerifiedGedcomActorContext actorContext,
                 SqliteReviewedGedcomImportProvider gedcom,
                 IAntiforgery antiforgery) =>
@@ -240,11 +241,19 @@ internal static class PrivateApiGedcomEndpoints
                             }
 
                             if (approve)
-                                await gedcom.ApproveAsync(proposalId, request.PayloadBinding,
-                                    context.RequestAborted);
+                            {
+                                if (families.IsScopedFamilyMode(familyId))
+                                    families.ApproveScopedGedcomImport(familyId, branchId, principalId,
+                                        proposalId, request.PayloadBinding, context.RequestAborted);
+                                else
+                                    await gedcom.ApproveAsync(proposalId, request.PayloadBinding,
+                                        context.RequestAborted);
+                            }
                             else
+                            {
                                 await gedcom.RejectAsync(proposalId, request.PayloadBinding,
                                     context.RequestAborted);
+                            }
 
                             var outcome = approve ? ModerationOutcome.Approved : ModerationOutcome.Rejected;
                             RecordModerationTelemetry(activity, outcome, timer.Elapsed, 1);
@@ -264,51 +273,20 @@ internal static class PrivateApiGedcomEndpoints
 
         app.MapGet($"{gedcomPath}/export",
             async (Guid familyId, Guid branchId, HttpContext context,
-                VerifiedFamilyMembership membership, SqliteFamilyStore families,
-                SqliteGraphGrantStore grants, SqlitePersonReadService people) =>
+                VerifiedFamilyMembership membership, SqliteFamilyStore families) =>
                 await PrivateApiEndpoints.ExecuteReadAsync(
                     context, providers, membership, async viewer =>
                     {
                         var timer = Stopwatch.StartNew();
                         using var activity = FamilyTelemetry.StartWorkflow(FamilyWorkload.GedcomExport);
-                        if (!families.IsActiveMember(familyId, viewer))
+                        var exportRequest = families.LoadAuthorizedGedcomExportRequest(
+                            viewer, familyId, branchId, context.RequestAborted);
+                        if (exportRequest is null)
                         {
                             RecordGedcomTelemetry(activity, FamilyWorkload.GedcomExport,
                                 FamilyOutcome.Denied, GedcomFailureCategory.Unauthorized, timer.Elapsed);
                             return Results.StatusCode(StatusCodes.Status404NotFound);
                         }
-
-                        var authorizedPeople = await LoadAuthorizedExportPeopleAsync(
-                            viewer, familyId, branchId, grants, people, context.RequestAborted);
-                        if (authorizedPeople.Count == 0)
-                        {
-                            RecordGedcomTelemetry(activity, FamilyWorkload.GedcomExport,
-                                FamilyOutcome.Denied, GedcomFailureCategory.Unauthorized, timer.Elapsed);
-                            return Results.StatusCode(StatusCodes.Status404NotFound);
-                        }
-
-                        var authorizedPersonIds = authorizedPeople
-                            .Select(p => p.Person.Id)
-                            .ToHashSet();
-                        var authorizedLinks = LoadAuthorizedExportRelationships(
-                            families, familyId, branchId, viewer, authorizedPersonIds,
-                            context.RequestAborted);
-                        var authorizedLinkIds = authorizedLinks
-                            .Select(r => r.Link.Id)
-                            .ToHashSet();
-
-                        var branchGrant = new BranchVisibilityGrant(
-                            viewer, familyId, branchId, MembershipState.Active,
-                            authorizedPersonIds, authorizedLinkIds);
-                        var fieldGrants = authorizedPersonIds
-                            .Select(id => new FamilyFieldGrant(
-                                viewer, familyId, id, MembershipState.Active,
-                                new HashSet<ProfileField> { ProfileField.DisplayName }))
-                            .ToArray();
-                        var exportRequest = new GedcomAuthorizedExportRequest(
-                            viewer, familyId, branchId,
-                            authorizedPeople, authorizedLinks, [],
-                            [branchGrant], new FieldPrivacyPolicy(familyId, fieldGrants));
 
                         try
                         {
@@ -385,83 +363,6 @@ internal static class PrivateApiGedcomEndpoints
         }
         resolutions = parsed;
         return true;
-    }
-
-    private static async Task<IReadOnlyList<GedcomExistingPersonCandidate>> LoadAuthorizedCandidatesAsync(
-        Guid viewer, Guid familyId, Guid branchId,
-        SqliteGraphGrantStore grants, SqlitePersonReadService people,
-        CancellationToken cancellationToken)
-    {
-        var visibleIds = grants.ReadVisiblePersonIds(familyId, branchId, viewer);
-        var candidates = new List<GedcomExistingPersonCandidate>();
-        foreach (var personId in visibleIds)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            var summary = await people.GetAsync(viewer, familyId, branchId, personId, cancellationToken);
-            if (summary is not null)
-                candidates.Add(new GedcomExistingPersonCandidate(
-                    summary.PersonId.ToString("D"), summary.DisplayName));
-        }
-        return candidates;
-    }
-
-    private static async Task<IReadOnlyList<GedcomExportPerson>> LoadAuthorizedExportPeopleAsync(
-        Guid viewer, Guid familyId, Guid branchId,
-        SqliteGraphGrantStore grants, SqlitePersonReadService people,
-        CancellationToken cancellationToken)
-    {
-        var visibleIds = grants.ReadVisiblePersonIds(familyId, branchId, viewer);
-        var result = new List<GedcomExportPerson>();
-        foreach (var personId in visibleIds)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            var summary = await people.GetAsync(viewer, familyId, branchId, personId, cancellationToken);
-            if (summary is not null)
-                result.Add(new GedcomExportPerson(new Person(summary.PersonId, summary.DisplayName)));
-        }
-        return result;
-    }
-
-    private static IReadOnlyList<GedcomExportRelationship> LoadAuthorizedExportRelationships(
-        SqliteFamilyStore families, Guid familyId, Guid branchId, Guid viewer,
-        HashSet<Guid> authorizedPersonIds, CancellationToken cancellationToken)
-    {
-        var scopedLinks = new List<GedcomExportRelationship>();
-        Guid? cursor = null;
-        while (true)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            var page = families.ListVisibleScopedRelationships(familyId, branchId, viewer, cursor);
-            foreach (var provenance in page.Entries)
-            {
-                if (scopedLinks.Count >= MaxExportRelationships)
-                    break;
-                if (authorizedPersonIds.Contains(provenance.Link.FromPersonId) &&
-                    authorizedPersonIds.Contains(provenance.Link.ToPersonId))
-                    scopedLinks.Add(new GedcomExportRelationship(
-                        provenance.Link, GedcomPedigree.Birth, provenance));
-            }
-            if (page.NextCursor is null || scopedLinks.Count >= MaxExportRelationships)
-                break;
-            cursor = page.NextCursor;
-        }
-        if (scopedLinks.Count > 0)
-            return scopedLinks;
-
-        try
-        {
-            var legacyLinks = families.ReadRelationships(familyId, viewer);
-            return legacyLinks
-                .Where(link => authorizedPersonIds.Contains(link.FromPersonId) &&
-                               authorizedPersonIds.Contains(link.ToPersonId))
-                .Take(MaxExportRelationships)
-                .Select(link => new GedcomExportRelationship(link))
-                .ToArray();
-        }
-        catch (UnauthorizedAccessException)
-        {
-            return [];
-        }
     }
 
     private static bool MatchesScope(string canonicalPayload, Guid familyId, Guid branchId)

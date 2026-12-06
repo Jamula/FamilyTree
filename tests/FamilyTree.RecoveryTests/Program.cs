@@ -540,6 +540,20 @@ static void TestExtendedOptionalSchemas(string directory, string restoreDirector
             extraTableDb, Path.Combine(directory, "unexpected-table.backup"), backupKey),
             "backup rejects unexpected arbitrary tables");
 
+        // Regression: LIKE '_' wildcard must not allow user tables named sqliteX...
+        var sqliteLikeTableDb = Path.Combine(directory, "sqlite-like-table.sqlite");
+        File.Copy(extendedDb, sqliteLikeTableDb);
+        using (var con = new SqliteConnection($"Data Source={sqliteLikeTableDb};Pooling=False"))
+        {
+            con.Open();
+            using var cmd = con.CreateCommand();
+            cmd.CommandText = "CREATE TABLE sqliteXunexpected (id TEXT PRIMARY KEY);";
+            cmd.ExecuteNonQuery();
+        }
+        Expect<InvalidDataException>(() => SqliteRecovery.CreateBackup(
+            sqliteLikeTableDb, Path.Combine(directory, "sqlite-like-table.backup"), backupKey),
+            "backup rejects user tables with sqliteX prefix instead of wildcard-skipping");
+
         var extraViewDb = Path.Combine(directory, "unexpected-view.sqlite");
         File.Copy(extendedDb, extraViewDb);
         using (var con = new SqliteConnection($"Data Source={extraViewDb};Pooling=False"))

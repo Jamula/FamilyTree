@@ -37,6 +37,7 @@ internal static class PrivateApiGedcomAndTreeParamsAssertions
         // Keep HTTP/Kestrel integration off module initializers to avoid CLR
         // loader-lock deadlocks; RunAsync() is invoked after startup completes.
         AssertUnitHelpersAndDisabledSingletons();
+        AssertSnapshotReaderAndScopedGedcomEdgeBranches();
     }
 
     internal static async Task RunAsync()
@@ -154,6 +155,139 @@ internal static class PrivateApiGedcomAndTreeParamsAssertions
             "disabled GEDCOM actor context fails closed");
         Expect<InvalidOperationException>(() => sp.GetRequiredService<SqliteReviewedGedcomImportProvider>(),
             "disabled GEDCOM import provider fails closed");
+    }
+
+    private static void AssertSnapshotReaderAndScopedGedcomEdgeBranches()
+    {
+        var dir = Path.Join(Path.GetTempPath(), "familytree-snap-edge-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        var dbPath = Path.Join(dir, "snap.sqlite");
+        var key = RandomNumberGenerator.GetBytes(32);
+        try
+        {
+            using var store = new SqliteFamilyStore(dbPath, key);
+            var fam = Guid.NewGuid();
+            var branch = Guid.NewGuid();
+            var admin = Guid.NewGuid();
+            var member = Guid.NewGuid();
+            store.CreateFictionalFamily(fam, admin);
+            var now = DateTimeOffset.UtcNow;
+            var inv = store.IssueInvitation(fam, admin, member, now.AddDays(1), now);
+            store.AcceptInvitation(fam, member, inv, now);
+            store.ApproveMember(fam, admin, member);
+
+            // Empty-GUID & missing-visibility-table guards
+            Check(store.LoadAuthorizedTreeSnapshot(Guid.Empty, fam, branch, Guid.NewGuid(), new TreeOptions()) is null,
+                "empty viewer tree snapshot null");
+            Check(store.LoadAuthorizedTreeSnapshot(admin, Guid.Empty, branch, Guid.NewGuid(), new TreeOptions()) is null,
+                "empty family tree snapshot null");
+            Check(store.LoadAuthorizedTreeSnapshot(admin, fam, Guid.Empty, Guid.NewGuid(), new TreeOptions()) is null,
+                "empty branch tree snapshot null");
+            Check(store.LoadAuthorizedTreeSnapshot(admin, fam, branch, Guid.Empty, new TreeOptions()) is null,
+                "empty center tree snapshot null");
+            Check(store.LoadAuthorizedTreeSnapshot(admin, fam, branch, Guid.NewGuid(), new TreeOptions()) is null,
+                "tree snapshot before visibility tables null");
+            Check(store.LoadAuthorizedGedcomPreviewCandidates(Guid.Empty, fam, branch) is null &&
+                store.LoadAuthorizedGedcomPreviewCandidates(admin, Guid.Empty, branch) is null &&
+                store.LoadAuthorizedGedcomPreviewCandidates(admin, fam, Guid.Empty) is null,
+                "empty ID preview candidates null");
+            Check(store.LoadAuthorizedGedcomPreviewCandidates(admin, fam, branch)!.Count == 0,
+                "preview candidates before visibility tables empty");
+            Check(store.LoadAuthorizedGedcomExportRequest(Guid.Empty, fam, branch) is null &&
+                store.LoadAuthorizedGedcomExportRequest(admin, Guid.Empty, branch) is null &&
+                store.LoadAuthorizedGedcomExportRequest(admin, fam, Guid.Empty) is null &&
+                store.LoadAuthorizedGedcomExportRequest(admin, fam, branch) is null,
+                "empty ID or missing tables export request null");
+
+            // Scoped GEDCOM staging/approval negative branches
+            var validBytes = Encoding.UTF8.GetBytes("0 HEAD\n1 GEDC\n2 VERS 7.0\n0 @I1@ INDI\n1 NAME Fictional /Alpha/\n0 @I2@ INDI\n1 NAME Fictional /Beta/\n1 ASSO @I1@\n2 ROLE FRIEND\n0 TRLR\n");
+            Expect<InvalidOperationException>(() => store.StageScopedGedcomImport(fam, branch, member, ReadOnlyMemory<byte>.Empty, []),
+                "empty GEDCOM rejected");
+            Expect<InvalidOperationException>(() => store.StageScopedGedcomImport(fam, branch, member, new byte[GedcomInteroperability.MaxBytes + 1], []),
+                "oversized GEDCOM rejected");
+            // No gedcom_branch_authority table yet
+            Expect<UnauthorizedAccessException>(() => store.StageScopedGedcomImport(fam, branch, member, validBytes, []),
+                "staging without authority table rejected");
+
+            var actor = admin;
+            using var gedcomProv = new SqliteReviewedGedcomImportProvider(dbPath, key, () => actor);
+            gedcomProv.GrantBranchAuthority(fam, branch, member, canSubmit: true, canReview: false);
+            gedcomProv.GrantBranchAuthority(fam, branch, admin, canSubmit: false, canReview: true);
+
+            // Invalid GEDCOM rejected on stage
+            Expect<InvalidOperationException>(() => store.StageScopedGedcomImport(fam, branch, member, Encoding.UTF8.GetBytes("0 INVALID"), []),
+                "invalid GEDCOM rejected on scoped stage");
+            // Missing CreatePerson / Propose scoped grants
+            Expect<UnauthorizedAccessException>(() => store.StageScopedGedcomImport(fam, branch, member, validBytes, []),
+                "scoped stage requires CreatePerson");
+            store.GrantScopedPersonPermission(fam, branch, admin, member, SqliteFamilyStore.ScopedPersonPermission.CreatePerson);
+            Expect<UnauthorizedAccessException>(() => store.StageScopedGedcomImport(fam, branch, member, validBytes, []),
+                "scoped stage with links requires Propose");
+            store.GrantScopedRelationshipPermission(fam, branch, admin, member, SqliteFamilyStore.ScopedRelationshipPermission.Propose);
+
+            // Stage valid social GEDCOM in scoped mode
+            var propId = store.StageScopedGedcomImport(fam, branch, member, validBytes, []);
+            actor = admin;
+            var material = gedcomProv.ReadForReviewAsync(propId).GetAwaiter().GetResult();
+
+            Expect<ArgumentException>(() => store.ApproveScopedGedcomImport(fam, branch, admin, propId, " "),
+                "blank binding rejected");
+            Expect<UnauthorizedAccessException>(() => store.ApproveScopedGedcomImport(fam, branch, admin, Guid.NewGuid(), material.PayloadBinding),
+                "unknown proposal rejected");
+            gedcomProv.GrantBranchAuthority(fam, branch, member, canSubmit: true, canReview: true);
+            Expect<UnauthorizedAccessException>(() => store.ApproveScopedGedcomImport(fam, branch, member, propId, material.PayloadBinding),
+                "self-approval rejected");
+            Expect<InvalidDataException>(() => store.ApproveScopedGedcomImport(fam, branch, admin, propId, "wrong-binding"),
+                "mismatched binding rejected");
+
+            // Reviewer missing ReviewPerson / Review scoped permissions
+            Expect<UnauthorizedAccessException>(() => store.ApproveScopedGedcomImport(fam, branch, admin, propId, material.PayloadBinding),
+                "scoped approve requires ReviewPerson");
+            store.GrantScopedPersonPermission(fam, branch, admin, admin, SqliteFamilyStore.ScopedPersonPermission.ReviewPerson);
+            Expect<UnauthorizedAccessException>(() => store.ApproveScopedGedcomImport(fam, branch, admin, propId, material.PayloadBinding),
+                "scoped approve with links requires Review");
+            store.GrantScopedRelationshipPermission(fam, branch, admin, admin, SqliteFamilyStore.ScopedRelationshipPermission.Review);
+
+            // Approve succeeds, then replay fails as non-pending
+            store.ApproveScopedGedcomImport(fam, branch, admin, propId, material.PayloadBinding);
+            Expect<InvalidOperationException>(() => store.ApproveScopedGedcomImport(fam, branch, admin, propId, material.PayloadBinding),
+                "replayed scoped approve rejected");
+
+            // Merge into existing deceased person + stale candidate digest check
+            var grants = new SqliteGraphGrantStore(dbPath);
+            var existingP = store.ProposeScopedPerson(fam, branch, member, "Fictional Merge Target", isLiving: true);
+            var existingPersonId = store.ListScopedPendingPeoplePage(fam, branch, admin).Entries.Single(e => e.ProposalId == existingP).Person.Id;
+            store.ReviewScopedPerson(fam, branch, admin, existingP, approve: true);
+            grants.GrantPerson(fam, branch, admin, member, existingPersonId);
+            grants.GrantDisplayName(fam, branch, admin, member, existingPersonId);
+
+            var mergeGedcom = Encoding.UTF8.GetBytes("0 HEAD\n1 GEDC\n2 VERS 7.0\n0 @I1@ INDI\n1 NAME Fictional Merge /Target/\n1 DEAT Y\n0 TRLR\n");
+            var mergeProp = store.StageScopedGedcomImport(fam, branch, member, mergeGedcom,
+                [new("@I1@", existingPersonId.ToString("D"), GedcomConflictResolutionAction.MergeIntoExisting)]);
+            grants.GrantPerson(fam, branch, admin, admin, existingPersonId);
+            grants.GrantDisplayName(fam, branch, admin, admin, existingPersonId);
+            var mergeMaterial = gedcomProv.ReadForReviewAsync(mergeProp).GetAwaiter().GetResult();
+            // Revoke reviewer visibility on merge target -> approve must fail closed!
+            grants.RevokePerson(fam, branch, admin, admin, existingPersonId);
+            Expect<UnauthorizedAccessException>(() => store.ApproveScopedGedcomImport(fam, branch, admin, mergeProp, mergeMaterial.PayloadBinding),
+                "merge without reviewer visibility denied");
+            grants.GrantPerson(fam, branch, admin, admin, existingPersonId);
+            grants.GrantDisplayName(fam, branch, admin, admin, existingPersonId);
+            store.ApproveScopedGedcomImport(fam, branch, admin, mergeProp, mergeMaterial.PayloadBinding);
+
+            // Stale digest rejection: stage then revoke member's visibility on existingPersonId
+            var staleProp = store.StageScopedGedcomImport(fam, branch, member, mergeGedcom,
+                [new("@I1@", existingPersonId.ToString("D"), GedcomConflictResolutionAction.MergeIntoExisting)]);
+            var staleMat = gedcomProv.ReadForReviewAsync(staleProp).GetAwaiter().GetResult();
+            grants.RevokePerson(fam, branch, admin, member, existingPersonId);
+            Expect<InvalidOperationException>(() => store.ApproveScopedGedcomImport(fam, branch, admin, staleProp, staleMat.PayloadBinding),
+                "stale candidates digest rejected");
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(key);
+            if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true);
+        }
     }
 
     private static async Task AssertDefaultOffGedcomAndVisibilityRoutesAsync()
@@ -444,15 +578,94 @@ internal static class PrivateApiGedcomAndTreeParamsAssertions
                             "scoped GEDCOM export produces valid GEDCOM 7 + sidecar with zero hidden data");
                     }
 
-                    // Scoped-mode family GEDCOM staging fails closed cleanly (per #141 FailClosedIfScopedFamilyMode)
+                    // Scoped-mode family GEDCOM staging, independent approval, default-hidden enforcement, and ADOPTED pedigree round-trip!
+                    Check(await SendWriteStatusAsync(client, origin, HttpMethod.Post, $"{branchPath}/permissions/people",
+                        ownerCsrf, ownerCookie, JsonContent.Create(new { recipientPrincipalId = ownerId, permission = "ReviewPerson" }))
+                        == HttpStatusCode.NoContent, "grant owner ReviewPerson for scoped GEDCOM review");
+                    Check(await SendWriteStatusAsync(client, origin, HttpMethod.Post, $"{branchPath}/permissions/relationships",
+                        ownerCsrf, ownerCookie, JsonContent.Create(new { recipientPrincipalId = ownerId, permission = "Review" }))
+                        == HttpStatusCode.NoContent, "grant owner Review for scoped GEDCOM review");
                     Check(await SendWriteStatusAsync(client, origin, HttpMethod.Post, $"{branchPath}/gedcom/authority",
                         ownerCsrf, ownerCookie, JsonContent.Create(new { recipientPrincipalId = authorId, canSubmit = true, canReview = false }))
-                        == HttpStatusCode.NoContent, "grant GEDCOM authority on scoped family");
-                    await AssertEmptyNotFoundAsync(await SendWriteAsync(client, origin, HttpMethod.Post, $"{branchPath}/gedcom/import/proposals",
-                        authorCsrf, authorCookie, JsonContent.Create(new { gedcomText = "0 HEAD\n1 GEDC\n2 VERS 7.0\n0 @I1@ INDI\n1 NAME Fictional /Scoped/\n0 TRLR\n" })),
-                        "scoped-mode family GEDCOM staging fails closed cleanly without partial writes");
+                        == HttpStatusCode.NoContent, "grant GEDCOM submit authority on scoped family");
+                    Check(await SendWriteStatusAsync(client, origin, HttpMethod.Post, $"{branchPath}/gedcom/authority",
+                        ownerCsrf, ownerCookie, JsonContent.Create(new { recipientPrincipalId = ownerId, canSubmit = false, canReview = true }))
+                        == HttpStatusCode.NoContent, "grant GEDCOM review authority on scoped family");
 
-                    // Clean Family B for GEDCOM preview -> stage -> review -> approve & reject -> export
+                    const string scopedAdoptedGedcom = """
+                        0 HEAD
+                        1 GEDC
+                        2 VERS 7.0
+                        0 @I1@ INDI
+                        1 NAME Fictional Scoped /Parent/
+                        1 FAMS @F1@
+                        0 @I2@ INDI
+                        1 NAME Fictional Scoped /Adoptee/
+                        1 FAMC @F1@
+                        2 PEDI ADOPTED
+                        0 @F1@ FAM
+                        1 HUSB @I1@
+                        1 CHIL @I2@
+                        0 TRLR
+                        """;
+                    Guid scopedGedcomProposalId;
+                    using (var scopedStage = await SendWriteAsync(client, origin, HttpMethod.Post, $"{branchPath}/gedcom/import/proposals",
+                        authorCsrf, authorCookie, JsonContent.Create(new { gedcomText = scopedAdoptedGedcom })))
+                    {
+                        Check(scopedStage.StatusCode == HttpStatusCode.OK, "stage GEDCOM import directly in API-created scoped family");
+                        scopedGedcomProposalId = (await scopedStage.Content.ReadFromJsonAsync<JsonElement>())
+                            .GetProperty("proposalId").GetGuid();
+                    }
+                    string scopedBinding;
+                    Guid scopedParentId, scopedAdopteeId, scopedAdoptedRelId;
+                    using (var scopedRead = await SendGetAsync(client, $"{branchPath}/gedcom/import/proposals/{scopedGedcomProposalId:D}", ownerCookie))
+                    {
+                        var json = await scopedRead.Content.ReadFromJsonAsync<JsonElement>();
+                        scopedBinding = json.GetProperty("payloadBinding").GetString()!;
+                        var planEl = JsonDocument.Parse(json.GetProperty("canonicalPayload").GetString()!).RootElement;
+                        var added = planEl.GetProperty("peopleToAdd").EnumerateArray().ToArray();
+                        scopedParentId = added.Single(x => x.GetProperty("sourcePointer").GetString() == "@I1@").GetProperty("personId").GetGuid();
+                        scopedAdopteeId = added.Single(x => x.GetProperty("sourcePointer").GetString() == "@I2@").GetProperty("personId").GetGuid();
+                        scopedAdoptedRelId = planEl.GetProperty("relationshipsToAdd")[0].GetProperty("relationshipId").GetGuid();
+                    }
+                    Check(await SendWriteStatusAsync(client, origin, HttpMethod.Post, $"{branchPath}/gedcom/import/proposals/{scopedGedcomProposalId:D}/review",
+                        ownerCsrf, ownerCookie, JsonContent.Create(new { approve = true, payloadBinding = scopedBinding }))
+                        == HttpStatusCode.NoContent, "independent admin approves scoped GEDCOM import");
+
+                    // Imported people and relationships stay default-hidden until explicit visibility grants
+                    await AssertEmptyNotFoundAsync(await SendGetAsync(client, $"{branchPath}/tree/{scopedParentId:D}", authorCookie),
+                        "scoped GEDCOM imported person stays hidden before explicit visibility grant");
+                    foreach (var rec in new[] { ownerId, authorId })
+                        foreach (var pid in new[] { scopedParentId, scopedAdopteeId })
+                            Check(await SendWriteStatusAsync(client, origin, HttpMethod.Post, $"{branchPath}/people/{pid:D}/visibility",
+                                ownerCsrf, ownerCookie, JsonContent.Create(new { recipientPrincipalId = rec, displayName = true }))
+                                == HttpStatusCode.NoContent, "grant visibility to scoped GEDCOM imported people");
+                    // Without relationship visibility grant, tree shows 1 node and 0 edges
+                    using (var beforeRelGrantTree = await SendGetAsync(client, $"{branchPath}/tree/{scopedParentId:D}?above=4&below=4", authorCookie))
+                    {
+                        var tree = (await beforeRelGrantTree.Content.ReadFromJsonAsync<AuthorizedTreeProjection>())!;
+                        Check(beforeRelGrantTree.StatusCode == HttpStatusCode.OK && tree.Nodes.Count == 1 && tree.Edges.Count == 0,
+                            "scoped GEDCOM relationship stays hidden until explicit relationship visibility grant");
+                    }
+                    Check(await SendWriteStatusAsync(client, origin, HttpMethod.Post, $"{branchPath}/relationships/{scopedAdoptedRelId:D}/visibility",
+                        ownerCsrf, ownerCookie, JsonContent.Create(new { recipientPrincipalId = authorId }))
+                        == HttpStatusCode.NoContent, "grant visibility to scoped GEDCOM imported relationship");
+                    using (var afterRelGrantTree = await SendGetAsync(client, $"{branchPath}/tree/{scopedParentId:D}?above=4&below=4", authorCookie))
+                    {
+                        var tree = (await afterRelGrantTree.Content.ReadFromJsonAsync<AuthorizedTreeProjection>())!;
+                        Check(afterRelGrantTree.StatusCode == HttpStatusCode.OK && tree.Nodes.Count == 2 && tree.Edges.Count == 1,
+                            "scoped GEDCOM imported relationship appears in tree once explicitly granted");
+                    }
+                    using (var scopedPedigreeExport = await SendGetAsync(client, $"{branchPath}/gedcom/export", authorCookie))
+                    {
+                        var json = await scopedPedigreeExport.Content.ReadFromJsonAsync<JsonElement>();
+                        var text = json.GetProperty("gedcomText").GetString()!;
+                        Check(scopedPedigreeExport.StatusCode == HttpStatusCode.OK &&
+                            text.Contains("2 PEDI ADOPTED", StringComparison.Ordinal),
+                            "scoped GEDCOM export preserves non-birth ADOPTED pedigree");
+                    }
+
+                    // Clean Family B for GEDCOM preview -> stage -> review -> approve & reject -> export + branch isolation & FOSTER pedigree
                     var gedcomFamilyId = Guid.NewGuid();
                     var gedcomBranchId = Guid.Parse("00000000-0000-0000-0000-000000000404");
                     var gedcomBranchPath = $"/api/v1/families/{gedcomFamilyId:D}/branches/{gedcomBranchId:D}";
@@ -517,9 +730,14 @@ internal static class PrivateApiGedcomAndTreeParamsAssertions
                         0 @I2@ INDI
                         1 NAME Fictional Cedar /Partner/
                         1 FAMS @F1@
+                        0 @I3@ INDI
+                        1 NAME Fictional Cedar /FosterChild/
+                        1 FAMC @F1@
+                        2 PEDI FOSTER
                         0 @F1@ FAM
                         1 HUSB @I1@
                         1 WIFE @I2@
+                        1 CHIL @I3@
                         0 TRLR
                         """;
                     using (var validPreview = await SendWriteAsync(client, origin, HttpMethod.Post, $"{gedcomBranchPath}/gedcom/import/preview",
@@ -599,31 +817,33 @@ internal static class PrivateApiGedcomAndTreeParamsAssertions
                             .GetProperty("proposalId").GetGuid();
                     }
                     string binding2;
-                    Guid partnerId;
+                    Guid[] importedIds;
                     using (var read2 = await SendGetAsync(client, $"{gedcomBranchPath}/gedcom/import/proposals/{approveProposalId:D}", ownerCookie))
                     {
                         var json = await read2.Content.ReadFromJsonAsync<JsonElement>();
                         binding2 = json.GetProperty("payloadBinding").GetString()!;
                         var planDoc = JsonDocument.Parse(json.GetProperty("canonicalPayload").GetString()!).RootElement;
-                        partnerId = planDoc.GetProperty("peopleToAdd")[0].GetProperty("personId").GetGuid();
+                        importedIds = planDoc.GetProperty("peopleToAdd").EnumerateArray()
+                            .Select(x => x.GetProperty("personId").GetGuid()).ToArray();
                     }
                     Check(await SendWriteStatusAsync(client, origin, HttpMethod.Post, $"{gedcomBranchPath}/gedcom/import/proposals/{approveProposalId:D}/review",
                         ownerCsrf, ownerCookie, JsonContent.Create(new { approve = true, payloadBinding = binding2 }))
                         == HttpStatusCode.NoContent, "independent moderator approves proposal 2");
 
-                    Check(await SendWriteStatusAsync(client, origin, HttpMethod.Post, $"{gedcomBranchPath}/people/{partnerId:D}/visibility",
-                        ownerCsrf, ownerCookie, JsonContent.Create(new { recipientPrincipalId = authorId, displayName = true }))
-                        == HttpStatusCode.NoContent, "grant visibility to imported partner");
+                    foreach (var pid in importedIds)
+                        Check(await SendWriteStatusAsync(client, origin, HttpMethod.Post, $"{gedcomBranchPath}/people/{pid:D}/visibility",
+                            ownerCsrf, ownerCookie, JsonContent.Create(new { recipientPrincipalId = authorId, displayName = true }))
+                            == HttpStatusCode.NoContent, "grant visibility to imported people on branch 1");
 
-                    // Verify approved GEDCOM relationship flows into authorized tree endpoint too
+                    // Verify approved GEDCOM relationships appear in branch 1 tree and preserve FOSTER pedigree in export
                     using (var gedcomTree = await SendGetAsync(client,
                         $"{gedcomBranchPath}/tree/{existingVisible.Id:D}?above=4&below=4&spouses=true&siblings=true&social=false",
                         authorCookie))
                     {
                         var tree = (await gedcomTree.Content.ReadFromJsonAsync<AuthorizedTreeProjection>())!;
                         Check(gedcomTree.StatusCode == HttpStatusCode.OK &&
-                            tree.Nodes.Count == 2 && tree.Edges.Count == 1,
-                            "approved GEDCOM relationship appears in authorized tree when endpoints are visible");
+                            tree.Nodes.Count == 3 && tree.Edges.Count == 3,
+                            "approved GEDCOM relationships appear in authorized tree on imported branch");
                     }
 
                     using (var gedcomExport = await SendGetAsync(client, $"{gedcomBranchPath}/gedcom/export", authorCookie))
@@ -633,8 +853,29 @@ internal static class PrivateApiGedcomAndTreeParamsAssertions
                         Check(gedcomExport.StatusCode == HttpStatusCode.OK &&
                             text.Contains("Fictional Cedar Existing", StringComparison.Ordinal) &&
                             text.Contains("Fictional Cedar Partner", StringComparison.Ordinal) &&
-                            text.Contains("FAM", StringComparison.Ordinal),
-                            "GEDCOM-imported family exports authorized people and relationships cleanly");
+                            text.Contains("Fictional Cedar FosterChild", StringComparison.Ordinal) &&
+                            text.Contains("2 PEDI FOSTER", StringComparison.Ordinal),
+                            "GEDCOM-imported family exports authorized people, links, and non-birth FOSTER pedigree");
+                    }
+
+                    // Cross-branch isolation regression: granting the same people on Branch B2 must NOT leak Branch B1 GEDCOM links!
+                    var otherBranchPath = $"/api/v1/families/{gedcomFamilyId:D}/branches/{Guid.NewGuid():D}";
+                    foreach (var pid in importedIds.Prepend(existingVisible.Id))
+                        Check(await SendWriteStatusAsync(client, origin, HttpMethod.Post, $"{otherBranchPath}/people/{pid:D}/visibility",
+                            ownerCsrf, ownerCookie, JsonContent.Create(new { recipientPrincipalId = authorId, displayName = true }))
+                            == HttpStatusCode.NoContent, "grant same people on separate branch B2");
+                    using (var otherBranchTree = await SendGetAsync(client, $"{otherBranchPath}/tree/{existingVisible.Id:D}?above=4&below=4", authorCookie))
+                    {
+                        var tree = (await otherBranchTree.Content.ReadFromJsonAsync<AuthorizedTreeProjection>())!;
+                        Check(otherBranchTree.StatusCode == HttpStatusCode.OK && tree.Nodes.Count == 1 && tree.Edges.Count == 0,
+                            "GEDCOM links imported into branch B1 never leak into branch B2 tree");
+                    }
+                    using (var otherBranchExport = await SendGetAsync(client, $"{otherBranchPath}/gedcom/export", authorCookie))
+                    {
+                        var json = await otherBranchExport.Content.ReadFromJsonAsync<JsonElement>();
+                        var text = json.GetProperty("gedcomText").GetString()!;
+                        Check(otherBranchExport.StatusCode == HttpStatusCode.OK && !text.Contains(" FAM", StringComparison.Ordinal),
+                            "GEDCOM links imported into branch B1 never leak into branch B2 export");
                     }
                     await AssertEmptyNotFoundAsync(await SendGetAsync(client, $"{gedcomBranchPath}/gedcom/export", outsiderCookie),
                         "outsider GEDCOM export denied");

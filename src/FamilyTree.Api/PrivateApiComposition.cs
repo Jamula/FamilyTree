@@ -134,9 +134,8 @@ internal static class PrivateApiComposition
             builder.Services.AddSingleton<SqlitePrincipalRegistry>(_ => registry);
             builder.Services.AddSingleton<SqliteTreeReadSource>(_ => readSource);
             builder.Services.AddSingleton<SqlitePersonReadService>();
-            builder.Services.AddSingleton<PrivateTreeReadService>(sp =>
-                new PrivateTreeReadService(new PrivateApiTreeReadSource(
-                    readSource, familyStore, sp.GetRequiredService<SqlitePersonReadService>())));
+            builder.Services.AddSingleton<PrivateTreeReadService>(_ =>
+                new PrivateTreeReadService(readSource));
             builder.Services.AddSingleton(new VerifiedFamilyMembership(
                 registry, familyStore, providers));
             builder.Services.AddSingleton<ProfileClaimService>();
@@ -502,7 +501,7 @@ internal static class PrivateApiEndpoints
 
         app.MapGet($"{FamilyBranchPath}/tree/{{centerId:guid}}",
             async (Guid familyId, Guid branchId, Guid centerId, HttpContext context,
-                VerifiedFamilyMembership membership, PrivateTreeReadService trees) =>
+                VerifiedFamilyMembership membership, SqliteFamilyStore families) =>
             {
                 var viewer = await GetRegisteredViewerAsync(context, providers, membership);
                 if (viewer is null)
@@ -511,6 +510,8 @@ internal static class PrivateApiEndpoints
                     return Results.StatusCode(StatusCodes.Status404NotFound);
                 var timer = Stopwatch.StartNew();
                 using var activity = FamilyTelemetry.StartWorkflow(FamilyWorkload.GraphTraversal);
+                var trees = new PrivateTreeReadService(
+                    new SingleTransactionTreeReadSource(families, options));
                 var tree = await trees.GetAsync(viewer.Value, familyId, branchId, centerId,
                     options, context.RequestAborted);
                 var outcome = tree is null ? FamilyOutcome.Denied : FamilyOutcome.Allowed;
@@ -817,117 +818,13 @@ internal static class PrivateApiEndpoints
     }
 }
 
-internal sealed class PrivateApiTreeReadSource(
-    SqliteTreeReadSource baseSource,
-    SqliteFamilyStore familyStore,
-    SqlitePersonReadService peopleService) : ITrustedTreeReadSource
+internal sealed class SingleTransactionTreeReadSource(
+    SqliteFamilyStore familyStore, TreeOptions options) : ITrustedTreeReadSource
 {
-    private const int MaxPeople = 10_000;
-    private const int MaxRelationships = 20_000;
-
-    public async Task<TrustedTreeReadSnapshot?> LoadAsync(Guid viewer, Guid family,
-        Guid branch, Guid center, CancellationToken cancellationToken)
-    {
-        var centerSnapshot = await baseSource.LoadAsync(
-            viewer, family, branch, center, cancellationToken);
-        if (centerSnapshot is null)
-            return null;
-
-        var allVisibleLinks = new List<Relationship>();
-        Guid? cursor = null;
-        while (true)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            var page = familyStore.ListVisibleScopedRelationships(family, branch, viewer, cursor);
-            foreach (var provenance in page.Entries)
-            {
-                if (allVisibleLinks.Count >= MaxRelationships)
-                    break;
-                allVisibleLinks.Add(provenance.Link);
-            }
-            if (page.NextCursor is null || allVisibleLinks.Count >= MaxRelationships)
-                break;
-            cursor = page.NextCursor;
-        }
-
-        if (allVisibleLinks.Count == 0)
-        {
-            // Non-scoped families (including #141 GEDCOM-imported families) store approved
-            // links in `relationships`; scoped families fail closed with UnauthorizedAccessException.
-            try
-            {
-                var legacyLinks = familyStore.ReadRelationships(family, viewer);
-                foreach (var link in legacyLinks)
-                {
-                    if (allVisibleLinks.Count >= MaxRelationships)
-                        break;
-                    allVisibleLinks.Add(link);
-                }
-            }
-            catch (UnauthorizedAccessException)
-            {
-                return centerSnapshot;
-            }
-        }
-
-        if (allVisibleLinks.Count == 0)
-            return centerSnapshot;
-
-        var adjacency = new Dictionary<Guid, List<Guid>>();
-        foreach (var link in allVisibleLinks)
-        {
-            if (!adjacency.TryGetValue(link.FromPersonId, out var fromList))
-                adjacency[link.FromPersonId] = fromList = [];
-            fromList.Add(link.ToPersonId);
-            if (!adjacency.TryGetValue(link.ToPersonId, out var toList))
-                adjacency[link.ToPersonId] = toList = [];
-            toList.Add(link.FromPersonId);
-        }
-
-        var connectedIds = new HashSet<Guid> { center };
-        var queue = new Queue<Guid>();
-        queue.Enqueue(center);
-        while (queue.Count > 0 && connectedIds.Count < MaxPeople)
-        {
-            var current = queue.Dequeue();
-            if (!adjacency.TryGetValue(current, out var neighbors))
-                continue;
-            foreach (var neighbor in neighbors)
-            {
-                if (connectedIds.Count >= MaxPeople)
-                    break;
-                if (connectedIds.Add(neighbor))
-                    queue.Enqueue(neighbor);
-            }
-        }
-
-        var loadedPeople = new Dictionary<Guid, Person>
-        {
-            [center] = centerSnapshot.People[0]
-        };
-        foreach (var personId in connectedIds.Where(id => id != center))
-        {
-            var summary = await peopleService.GetAsync(
-                viewer, family, branch, personId, cancellationToken);
-            if (summary is not null)
-                loadedPeople[personId] = new Person(summary.PersonId, summary.DisplayName);
-        }
-
-        var connectedLinks = allVisibleLinks
-            .Where(link => loadedPeople.ContainsKey(link.FromPersonId) &&
-                           loadedPeople.ContainsKey(link.ToPersonId))
-            .ToArray();
-        var visiblePeople = loadedPeople.Keys.ToHashSet();
-        var visibleRelationships = connectedLinks.Select(link => link.Id).ToHashSet();
-        var branchGrant = new BranchVisibilityGrant(viewer, family, branch,
-            MembershipState.Active, visiblePeople, visibleRelationships);
-        var fieldGrants = loadedPeople.Keys.Select(personId => new FamilyFieldGrant(
-            viewer, family, personId, MembershipState.Active,
-            new HashSet<ProfileField> { ProfileField.DisplayName }));
-        return new TrustedTreeReadSnapshot(viewer, family, branch, true,
-            loadedPeople.Values.ToArray(), connectedLinks, [branchGrant],
-            new FieldPrivacyPolicy(family, fieldGrants));
-    }
+    public Task<TrustedTreeReadSnapshot?> LoadAsync(Guid viewer, Guid family,
+        Guid branch, Guid center, CancellationToken cancellationToken) =>
+        Task.FromResult(familyStore.LoadAuthorizedTreeSnapshot(
+            viewer, family, branch, center, options, cancellationToken));
 }
 
 internal sealed class VerifiedGedcomActorContext
