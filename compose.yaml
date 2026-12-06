@@ -78,6 +78,10 @@ services:
       - type: bind
         # Set FAMILYTREE_BACKUP_KEY_FILE to an external 32-byte key file before running
         # --profile recovery; unset defaults to /dev/null (0 bytes) which fails closed.
+        # On native Linux with rootful Docker, the recovery container runs as $APP_UID
+        # (1654) with all capabilities dropped; grant narrowly scoped read-only access
+        # to UID 1654 (POSIX ACL or dedicated 0400 ownership, never world-readable)
+        # per docs/self_hosted_local.md.
         source: ${FAMILYTREE_BACKUP_KEY_FILE:-/dev/null}
         target: /run/secrets/backup.key
         read_only: true

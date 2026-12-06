@@ -67,29 +67,36 @@ curl -i http://127.0.0.1:5181/api/v1/people   # expects 501 Not Implemented
 
 ### 1. Provision an external 32-byte backup key (once, outside the repo)
 
-On Linux/macOS (create a private key and grant read-only access strictly to
-the recovery container's non-root `$APP_UID`, which defaults to `1654` in the
-official .NET 11 runtime image — **never** make the key world-readable):
+On Linux/macOS (create a private key once without overwriting an existing key,
+and grant read-only access strictly to the recovery container's non-root
+`$APP_UID`, which defaults to `1654` in the official .NET 11 runtime image —
+**never** make the key world-readable):
 
 ```sh
 umask 077
-mkdir -p "$HOME/.local/share/familytree-keys"
-chmod 700 "$HOME/.local/share/familytree-keys"
-openssl rand 32 > "$HOME/.local/share/familytree-keys/backup.key"
-chmod 600 "$HOME/.local/share/familytree-keys/backup.key"
+key_dir="$HOME/.local/share/familytree-keys"
+key_file="$key_dir/backup.key"
+mkdir -p "$key_dir"
+chmod 700 "$key_dir"
+if [ -e "$key_file" ]; then
+  echo "Key already exists at $key_file; preserve and reuse it." >&2
+  exit 1
+fi
+( set -C; openssl rand 32 > "$key_file" )
+chmod 600 "$key_file"
 
 # On Linux with rootful Docker, the recovery container runs as $APP_UID (1654),
 # which normally differs from your host UID. Grant narrowly scoped POSIX ACL
 # read-only access to UID 1654 while keeping the file private (not world-readable):
-setfacl -m u:1654:x "$HOME/.local/share/familytree-keys"
-setfacl -m u:1654:r "$HOME/.local/share/familytree-keys/backup.key"
+setfacl -m u:1654:x "$key_dir"
+setfacl -m u:1654:r "$key_file"
 
 # If POSIX ACLs are unavailable on the filesystem, assign ownership of the key
 # file directly to UID 1654 with read-only permissions instead:
-#   sudo chown 1654:1654 "$HOME/.local/share/familytree-keys/backup.key"
-#   sudo chmod 400 "$HOME/.local/share/familytree-keys/backup.key"
+#   sudo chown 1654:1654 "$key_file"
+#   sudo chmod 400 "$key_file"
 
-export FAMILYTREE_BACKUP_KEY_FILE="$HOME/.local/share/familytree-keys/backup.key"
+export FAMILYTREE_BACKUP_KEY_FILE="$key_file"
 ```
 
 > If you use a custom `$APP_UID` or rootless Docker user-namespace mapping,
@@ -97,22 +104,51 @@ export FAMILYTREE_BACKUP_KEY_FILE="$HOME/.local/share/familytree-keys/backup.key
 > `docker compose --profile recovery run --rm --entrypoint id recovery` and
 > grant ACL/ownership only to that mapped UID.
 
-On Windows PowerShell (restricts the key directory ACL to the current user —
-see [m1_recovery.md](m1_recovery.md) for the full ACL verification script):
+On Windows PowerShell, use the full ACL-protected provisioning and verification
+recipe from [m1_recovery.md](m1_recovery.md) so the key directory's ACL is
+locked to the current user and `FileMode.CreateNew` refuses to overwrite an
+existing key:
 
 ```powershell
 $keyDir = Join-Path $env:LOCALAPPDATA 'FamilyTree\keys'
 New-Item -ItemType Directory -Force $keyDir | Out-Null
 $keyPath = Join-Path $keyDir 'backup.key'
-if (-not (Test-Path -LiteralPath $keyPath)) {
-    $bytes = [Security.Cryptography.RandomNumberGenerator]::GetBytes(32)
-    [IO.File]::WriteAllBytes($keyPath, $bytes)
-    [Array]::Clear($bytes, 0, $bytes.Length)
+if (Test-Path -LiteralPath $keyPath) { throw 'Key already exists; preserve and reuse it.' }
+$identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+$acl = Get-Acl -LiteralPath $keyDir
+$acl.SetAccessRuleProtection($true, $false)
+foreach ($rule in @($acl.Access)) { $acl.RemoveAccessRuleAll($rule) }
+$acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
+    $identity.User, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow'))
+Set-Acl -LiteralPath $keyDir -AclObject $acl
+$verified = Get-Acl -LiteralPath $keyDir
+$allowed = @($verified.Access | Where-Object { $_.AccessControlType -eq 'Allow' })
+if (-not $verified.AreAccessRulesProtected -or $allowed.Count -ne 1 -or
+    $allowed[0].IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value -ne $identity.User.Value -or
+    ($allowed[0].FileSystemRights -band [Security.AccessControl.FileSystemRights]::FullControl) -ne
+        [Security.AccessControl.FileSystemRights]::FullControl) {
+    throw 'Key directory ACL is not restricted to the current user.'
 }
+$bytes = [Security.Cryptography.RandomNumberGenerator]::GetBytes(32)
+try {
+    $stream = [IO.File]::Open($keyPath, [IO.FileMode]::CreateNew,
+        [IO.FileAccess]::Write, [IO.FileShare]::None)
+    try { $stream.Write($bytes, 0, $bytes.Length); $stream.Flush($true) }
+    finally { $stream.Dispose() }
+}
+finally { [Array]::Clear($bytes, 0, $bytes.Length) }
 $env:FAMILYTREE_BACKUP_KEY_FILE = $keyPath
 ```
 
 ### 2. Create an encrypted backup using the `recovery` Compose profile
+
+> **Prerequisite:** Because `compose.yaml` keeps `FAMILYTREE_PRIVATE_API_ENABLED=false`
+> by default, a fresh `familytree-data` volume does not yet contain
+> `familytree.sqlite`. Populate `familytree-data` with a synthetic SQLite
+> database first (for example from a local synthetic recovery/persistence test
+> run or an opt-in local `Development` private API setup per
+> [private_api_local_setup.md](private_api_local_setup.md)); keep the default
+> Compose `api` service fail-closed.
 
 The `recovery` service runs `FamilyTree.RecoveryTool` (`SqliteRecovery.CreateBackup`),
 which uses the SQLite online backup API (capturing committed WAL state without

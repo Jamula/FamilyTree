@@ -1,3 +1,6 @@
+using System.Security.Cryptography;
+using System.Text;
+
 namespace FamilyTree.Domain;
 
 /// <summary>
@@ -141,6 +144,7 @@ public sealed record AccountTombstone(
 public sealed class AccountDeletionWorkflow
 {
     public const int MaxBackupRetentionDays = 90;
+    public const int TombstoneKeyLength = 32;
 
     public Guid RequestId { get; }
     public Guid PrincipalId { get; }
@@ -239,23 +243,34 @@ public sealed class AccountDeletionWorkflow
             RequestedAtUtc, BackupRetentionDays, tombstone: null);
     }
 
+    /// <summary>
+    /// Derives a deterministic, non-reversible HMAC-SHA256 tombstone digest
+    /// from the tenant and principal identifiers using a server-managed 32-byte
+    /// key so arbitrary user text or PII can never enter a tombstone.
+    /// </summary>
+    public static string ComputePrincipalDigest(
+        Guid tenantId,
+        Guid principalId,
+        ReadOnlySpan<byte> tombstoneKey)
+    {
+        if (tenantId == Guid.Empty || principalId == Guid.Empty)
+            throw new ArgumentException("Tenant and principal identifiers must be non-empty.");
+        ValidateTombstoneKey(tombstoneKey);
+
+        var payload = Encoding.UTF8.GetBytes($"familytree:tombstone:v1:{tenantId:D}:{principalId:D}");
+        Span<byte> digest = stackalloc byte[SHA256.HashSizeInBytes];
+        HMACSHA256.HashData(tombstoneKey, payload, digest);
+        return Convert.ToHexStringLower(digest);
+    }
+
     public AccountDeletionWorkflow FinalizeTombstone(
-        string saltedPrincipalHash,
+        ReadOnlySpan<byte> tombstoneKey,
         DateTimeOffset completedAtUtc)
     {
         if (Stage != DeletionRequestStage.PersonalDataErased)
             throw new InvalidOperationException(
                 "Personal data erasure must complete before writing a tombstone.");
-        var trimmedHash = saltedPrincipalHash?.Trim();
-        if (string.IsNullOrEmpty(trimmedHash) ||
-            trimmedHash.Length < 32 ||
-            trimmedHash.Contains('@', StringComparison.Ordinal) ||
-            trimmedHash.Contains(PrincipalId.ToString("D"), StringComparison.OrdinalIgnoreCase) ||
-            trimmedHash.Contains(PrincipalId.ToString("N"), StringComparison.OrdinalIgnoreCase) ||
-            trimmedHash.Any(c => char.IsWhiteSpace(c) || char.IsControl(c)))
-            throw new ArgumentException(
-                "Tombstone hash must be an opaque non-PII salted digest.",
-                nameof(saltedPrincipalHash));
+        ValidateTombstoneKey(tombstoneKey);
 
         var utcCompleted = completedAtUtc.ToUniversalTime();
         if (utcCompleted < RequestedAtUtc)
@@ -264,10 +279,11 @@ public sealed class AccountDeletionWorkflow
         // Anchor backup expiry to cleanup completion (not request initiation)
         // so snapshots created before erasure finishes cannot outlive the tombstone.
         var backupExpiryUtc = utcCompleted.AddDays(BackupRetentionDays);
+        var digest = ComputePrincipalDigest(TenantId, PrincipalId, tombstoneKey);
         var tombstone = new AccountTombstone(
             Guid.NewGuid(),
             TenantId,
-            trimmedHash,
+            digest,
             utcCompleted,
             backupExpiryUtc);
 
@@ -278,28 +294,50 @@ public sealed class AccountDeletionWorkflow
     }
 
     /// <summary>
-    /// Backup restoration must consult active tombstones so restoring an older
-    /// snapshot never reactivates deleted login sessions or grants.
+    /// Backup restoration must consult active tombstones using the same
+    /// server-managed tombstone key derivation so restoring an older snapshot
+    /// never reactivates deleted login sessions or grants.
     /// </summary>
     public static bool CanRestoreAccessFromBackup(
         IEnumerable<AccountTombstone> activeTombstones,
         Guid tenantId,
-        string candidateSaltedPrincipalHash)
+        Guid candidatePrincipalId,
+        ReadOnlySpan<byte> tombstoneKey)
     {
         ArgumentNullException.ThrowIfNull(activeTombstones);
-        if (tenantId == Guid.Empty || string.IsNullOrWhiteSpace(candidateSaltedPrincipalHash))
+        ValidateTombstoneKey(tombstoneKey);
+        if (tenantId == Guid.Empty || candidatePrincipalId == Guid.Empty)
             return false;
 
-        var normalized = candidateSaltedPrincipalHash.Trim();
-        return !activeTombstones.Any(t =>
-            t is not null &&
-            t.TenantId == tenantId &&
-            string.Equals(t.SaltedPrincipalHash, normalized, StringComparison.Ordinal));
+        var expectedBytes = Encoding.UTF8.GetBytes(
+            ComputePrincipalDigest(tenantId, candidatePrincipalId, tombstoneKey));
+        foreach (var tombstone in activeTombstones)
+        {
+            if (tombstone is null || tombstone.TenantId != tenantId ||
+                string.IsNullOrEmpty(tombstone.SaltedPrincipalHash))
+                continue;
+            var storedBytes = Encoding.UTF8.GetBytes(tombstone.SaltedPrincipalHash);
+            if (CryptographicOperations.FixedTimeEquals(storedBytes, expectedBytes))
+                return false;
+        }
+
+        return true;
     }
 
     public static bool IsBackupRetentionExpired(AccountTombstone tombstone, DateTimeOffset nowUtc)
     {
         ArgumentNullException.ThrowIfNull(tombstone);
         return nowUtc.ToUniversalTime() >= tombstone.BackupExpiryUtc;
+    }
+
+    private static void ValidateTombstoneKey(ReadOnlySpan<byte> tombstoneKey)
+    {
+        if (tombstoneKey.Length != TombstoneKeyLength)
+            throw new ArgumentException(
+                "Tombstone key must be exactly 32 bytes.", nameof(tombstoneKey));
+        Span<byte> zeros = stackalloc byte[TombstoneKeyLength];
+        if (CryptographicOperations.FixedTimeEquals(tombstoneKey, zeros))
+            throw new ArgumentException(
+                "Tombstone key must be non-zero.", nameof(tombstoneKey));
     }
 }

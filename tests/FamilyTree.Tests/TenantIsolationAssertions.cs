@@ -372,11 +372,36 @@ internal static class TenantIsolationAssertions
               workflow.Tombstone is null,
             "self-service deletion initialized without premature backup expiry");
 
+        var tombstoneKey = Enumerable.Range(1, 32).Select(i => (byte)i).ToArray();
+        var otherKey = Enumerable.Range(33, 32).Select(i => (byte)i).ToArray();
+        var zeroKey = new byte[32];
+
+        // Server-keyed HMAC-SHA256 digest validation.
+        ExpectThrows<ArgumentException>(() =>
+            AccountDeletionWorkflow.ComputePrincipalDigest(Guid.Empty, principalId, tombstoneKey));
+        ExpectThrows<ArgumentException>(() =>
+            AccountDeletionWorkflow.ComputePrincipalDigest(tenantId, Guid.Empty, tombstoneKey));
+        ExpectThrows<ArgumentException>(() =>
+            AccountDeletionWorkflow.ComputePrincipalDigest(tenantId, principalId, new byte[31]));
+        ExpectThrows<ArgumentException>(() =>
+            AccountDeletionWorkflow.ComputePrincipalDigest(tenantId, principalId, new byte[33]));
+        ExpectThrows<ArgumentException>(() =>
+            AccountDeletionWorkflow.ComputePrincipalDigest(tenantId, principalId, zeroKey));
+
+        var derivedDigest = AccountDeletionWorkflow.ComputePrincipalDigest(tenantId, principalId, tombstoneKey);
+        var otherTenantDigest = AccountDeletionWorkflow.ComputePrincipalDigest(otherTenantId, principalId, tombstoneKey);
+        var otherKeyDigest = AccountDeletionWorkflow.ComputePrincipalDigest(tenantId, principalId, otherKey);
+        Check(derivedDigest.Length == 64 &&
+              derivedDigest != otherTenantDigest &&
+              derivedDigest != otherKeyDigest &&
+              !derivedDigest.Contains(principalId.ToString("N"), StringComparison.OrdinalIgnoreCase),
+            "tombstone digest is a 64-hex-char tenant- and key-scoped HMAC-SHA256");
+
         // Cannot skip stages or advance with partial revocation.
         ExpectThrows<InvalidOperationException>(() =>
             workflow.RecordPersonalDataErasure(true, true, true, true));
         ExpectThrows<InvalidOperationException>(() =>
-            workflow.FinalizeTombstone("sha256:0123456789abcdef0123456789abcdef", t0.AddMinutes(1)));
+            workflow.FinalizeTombstone(tombstoneKey, t0.AddMinutes(1)));
         ExpectThrows<InvalidOperationException>(() => workflow.RecordAccessRevocation(false, true, true));
         ExpectThrows<InvalidOperationException>(() => workflow.RecordAccessRevocation(true, false, true));
         ExpectThrows<InvalidOperationException>(() => workflow.RecordAccessRevocation(true, true, false));
@@ -400,54 +425,49 @@ internal static class TenantIsolationAssertions
             "erasure retry is idempotent");
         ExpectThrows<InvalidOperationException>(() => erased.RecordAccessRevocation(true, true, true));
 
-        // Tombstone rejects empty, short, PII-containing, raw-principal-ID, whitespace/control, or backdated inputs.
-        ExpectThrows<ArgumentException>(() => erased.FinalizeTombstone(null!, t0.AddMinutes(5)));
-        ExpectThrows<ArgumentException>(() => erased.FinalizeTombstone(" ", t0.AddMinutes(5)));
-        ExpectThrows<ArgumentException>(() => erased.FinalizeTombstone("   short-padded-hash   ", t0.AddMinutes(5)));
-        ExpectThrows<ArgumentException>(() => erased.FinalizeTombstone("synthetic.person@example.invalid.padding12345", t0.AddMinutes(5)));
-        ExpectThrows<ArgumentException>(() => erased.FinalizeTombstone($"prefix-{principalId:D}-suffix", t0.AddMinutes(5)));
-        ExpectThrows<ArgumentException>(() => erased.FinalizeTombstone($"sha256:{principalId:N}", t0.AddMinutes(5)));
-        ExpectThrows<ArgumentException>(() => erased.FinalizeTombstone("sha256:abcdef0123456789 abcdef0123456789", t0.AddMinutes(5)));
-        ExpectThrows<ArgumentException>(() => erased.FinalizeTombstone("sha256:abcdef0123456789\nabcdef0123456789", t0.AddMinutes(5)));
+        // Tombstone rejects invalid/zero keys and backdated timestamps.
+        ExpectThrows<ArgumentException>(() => erased.FinalizeTombstone(ReadOnlySpan<byte>.Empty, t0.AddMinutes(5)));
+        ExpectThrows<ArgumentException>(() => erased.FinalizeTombstone(zeroKey, t0.AddMinutes(5)));
         ExpectThrows<ArgumentOutOfRangeException>(() =>
-            erased.FinalizeTombstone("sha256:abcdef0123456789abcdef0123456789", t0.AddSeconds(-1)));
+            erased.FinalizeTombstone(tombstoneKey, t0.AddSeconds(-1)));
 
         // Simulate cleanup finishing 2 days after initiation so any backup taken
         // before erasure finishes is still covered until completedAt + 30 days.
         var completedAt = t0.AddDays(2);
-        var opaqueHash = "sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
-        var completed = erased.FinalizeTombstone($" {opaqueHash} ", completedAt);
+        var completed = erased.FinalizeTombstone(tombstoneKey, completedAt);
         Check(completed.Stage == DeletionRequestStage.CompletedTombstoned &&
               completed.Tombstone is not null &&
               completed.Tombstone.TombstoneId != Guid.Empty &&
               completed.Tombstone.TenantId == tenantId &&
-              completed.Tombstone.SaltedPrincipalHash == opaqueHash &&
+              completed.Tombstone.SaltedPrincipalHash == derivedDigest &&
               completed.Tombstone.DeletedAtUtc == completedAt &&
               completed.BackupExpiryUtc == completedAt.AddDays(30) &&
               completed.Tombstone.BackupExpiryUtc == completedAt.AddDays(30),
-            "tombstone finalized with opaque salted hash and expiry anchored at cleanup completion");
+            "tombstone finalized with server-derived HMAC-SHA256 digest and expiry anchored at cleanup completion");
 
         var tombstone = completed.Tombstone!;
         // Completed workflow rejects further mutations.
         ExpectThrows<InvalidOperationException>(() => completed.RecordAccessRevocation(true, true, true));
         ExpectThrows<InvalidOperationException>(() => completed.RecordPersonalDataErasure(true, true, true, true));
-        ExpectThrows<InvalidOperationException>(() => completed.FinalizeTombstone(opaqueHash, completedAt.AddMinutes(1)));
+        ExpectThrows<InvalidOperationException>(() => completed.FinalizeTombstone(tombstoneKey, completedAt.AddMinutes(1)));
 
         // Restoring an older backup must not resurrect deleted access.
-        var tombstones = new AccountTombstone?[] { null, tombstone };
+        var malformedTombstone = new AccountTombstone(Guid.NewGuid(), tenantId, "", completedAt, completedAt.AddDays(30));
+        var tombstones = new AccountTombstone?[] { null, malformedTombstone, tombstone };
         ExpectThrows<ArgumentNullException>(() =>
-            AccountDeletionWorkflow.CanRestoreAccessFromBackup(null!, tenantId, opaqueHash));
-        Check(!AccountDeletionWorkflow.CanRestoreAccessFromBackup(tombstones!, Guid.Empty, opaqueHash),
+            AccountDeletionWorkflow.CanRestoreAccessFromBackup(null!, tenantId, principalId, tombstoneKey));
+        ExpectThrows<ArgumentException>(() =>
+            AccountDeletionWorkflow.CanRestoreAccessFromBackup(tombstones!, tenantId, principalId, zeroKey));
+        Check(!AccountDeletionWorkflow.CanRestoreAccessFromBackup(tombstones!, Guid.Empty, principalId, tombstoneKey),
             "empty tenant rejected on backup restore check");
-        Check(!AccountDeletionWorkflow.CanRestoreAccessFromBackup(tombstones!, tenantId, " "),
-            "blank hash rejected on backup restore check");
-        Check(!AccountDeletionWorkflow.CanRestoreAccessFromBackup(tombstones!, tenantId, opaqueHash),
+        Check(!AccountDeletionWorkflow.CanRestoreAccessFromBackup(tombstones!, tenantId, Guid.Empty, tombstoneKey),
+            "empty principal rejected on backup restore check");
+        Check(!AccountDeletionWorkflow.CanRestoreAccessFromBackup(tombstones!, tenantId, principalId, tombstoneKey),
             "deleted principal cannot be resurrected from backup");
-        Check(AccountDeletionWorkflow.CanRestoreAccessFromBackup(tombstones!, otherTenantId, opaqueHash),
+        Check(AccountDeletionWorkflow.CanRestoreAccessFromBackup(tombstones!, otherTenantId, principalId, tombstoneKey),
             "tombstone is tenant-scoped");
-        Check(AccountDeletionWorkflow.CanRestoreAccessFromBackup(tombstones!, tenantId,
-            "sha256:1111111111111111111111111111111111111111111111111111111111111111"),
-            "non-deleted principal hash remains restorable");
+        Check(AccountDeletionWorkflow.CanRestoreAccessFromBackup(tombstones!, tenantId, otherPrincipalId, tombstoneKey),
+            "non-deleted principal remains restorable");
 
         ExpectThrows<ArgumentNullException>(() =>
             AccountDeletionWorkflow.IsBackupRetentionExpired(null!, t0));
