@@ -126,6 +126,9 @@ public sealed class McpProposalWorkflow
 
         lock (_gate)
         {
+            if (!CanTrackAuditTenantLocked(session.Identity.TenantFamilyId))
+                return Deny<McpManagedProposal>("audit_capacity_reached");
+
             var tenantCount = _proposals.Values.Count(
                 p => string.Equals(p.TenantFamilyId, session.Identity.TenantFamilyId,
                     StringComparison.Ordinal));
@@ -405,6 +408,10 @@ public sealed class McpProposalWorkflow
             AppendAuditLocked(timestampUtc, eventKind, tenantFamilyId, actorUserId,
                 agentId, proposalId, action, outcome, reasonCode);
     }
+
+    private bool CanTrackAuditTenantLocked(string tenantFamilyId) =>
+        _auditByTenant.ContainsKey(tenantFamilyId) ||
+        _auditByTenant.Count < MaxTrackedAuditTenants;
 
     private void AppendAuditLocked(
         DateTimeOffset timestampUtc,

@@ -294,7 +294,7 @@ public sealed class EncryptedPerUserDraftStore
         {
             CryptographicOperations.ZeroMemory(key);
             CryptographicOperations.ZeroMemory(plaintext);
-            TryDeleteSilently(tempPath);
+            _ = TryDeleteTempFile(tempPath);
         }
     }
 
@@ -314,20 +314,23 @@ public sealed class EncryptedPerUserDraftStore
         }
     }
 
-    private static void TryDeleteSilently(string path)
+    private static bool TryDeleteTempFile(string path)
     {
         try
         {
-            if (File.Exists(path))
-                File.Delete(path);
+            if (!File.Exists(path))
+                return false;
+            File.Delete(path);
+            return true;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
+            return false;
         }
     }
 
     private string StoragePath(string fingerprint) =>
-        Path.Combine(_rootDirectory, $"drafts-{fingerprint}.enc");
+        Path.Join(_rootDirectory, $"drafts-{fingerprint}.enc");
 
     private static byte[] BuildAad(string fingerprint) =>
         Encoding.UTF8.GetBytes("familytree.mcp.drafts.v1:" + fingerprint);

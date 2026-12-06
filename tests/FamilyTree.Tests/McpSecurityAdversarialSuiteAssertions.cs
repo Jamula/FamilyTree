@@ -156,6 +156,24 @@ internal static class McpSecurityAdversarialSuiteAssertions
         Check(capWorkflow.GetSanitizedAuditLog("family-cap").Count == 1000,
             "per-tenant sanitized audit buffer remains strictly bounded");
 
+        // 6. Fail-closed audit tenant capacity: 101st tenant cannot stage without audit tracking
+        var tenantCapWorkflow = new McpProposalWorkflow();
+        for (var i = 0; i < 100; i++)
+        {
+            var tenantSession = BindSession($"u-{i}", $"a-{i}", $"tenant-{i}", now);
+            Check(tenantCapWorkflow.StageProposal(tenantSession, new McpProposalRequest(
+                McpProposalAction.CreatePerson, $"Tenant {i} draft"), now).Succeeded,
+                "first 100 distinct tenants track audit logs");
+        }
+        var overflowTenantSession = BindSession("u-100", "a-100", "tenant-100", now);
+        var auditCapDenied = tenantCapWorkflow.StageProposal(overflowTenantSession,
+            new McpProposalRequest(McpProposalAction.CreatePerson, "Unlogged draft"), now);
+        Check(!auditCapDenied.Succeeded &&
+              auditCapDenied.ReasonCode == "audit_capacity_reached" &&
+              auditCapDenied.PublicError == McpToolErrors.Redact() &&
+              tenantCapWorkflow.ListProposals(overflowTenantSession, now).Value!.Count == 0,
+            "auditable staging fails closed when audit tenant capacity is exhausted");
+
         Console.WriteLine("PASS MCP adversarial suite (prompt injection, cross-tenant enumeration, error redaction, exfiltration, revocation)");
     }
 

@@ -9,7 +9,7 @@ internal static class McpEncryptedDraftStoreAssertions
     internal static void Run()
     {
         var now = new DateTimeOffset(2026, 12, 5, 18, 30, 0, TimeSpan.Zero);
-        var tempRoot = Path.Combine(Path.GetTempPath(),
+        var tempRoot = Path.Join(Path.GetTempPath(),
             "familytree-mcp-drafts-" + Guid.NewGuid().ToString("N"));
         try
         {
@@ -49,9 +49,8 @@ internal static class McpEncryptedDraftStoreAssertions
                 "atomic writes leave no temp files and hash user identifiers in filenames");
 
             Check(keys.TryGetKey("user-alice", out var aliceKeyCopy), "alice key exists");
-            foreach (var file in files)
+            foreach (var rawBytes in files.Select(File.ReadAllBytes))
             {
-                var rawBytes = File.ReadAllBytes(file);
                 var rawText = Encoding.UTF8.GetString(rawBytes);
                 Check(!rawText.Contains(sensitiveSummary, StringComparison.Ordinal) &&
                       !rawText.Contains(sensitiveNote, StringComparison.Ordinal) &&
@@ -170,7 +169,7 @@ internal static class McpEncryptedDraftStoreAssertions
             var badKeyStore = new EncryptedPerUserDraftStore(tempRoot, new ShortKeyProvider());
             ExpectRedacted(() => badKeyStore.Stage("user-short", "person", "test", null, now),
                 tempRoot, "short key fails save with redacted error");
-            var probePath = Path.Combine(tempRoot,
+            var probePath = Path.Join(tempRoot,
                 "drafts-" + Convert.ToHexStringLower(SHA256.HashData(
                     Encoding.UTF8.GetBytes("familytree.mcp.user.v1:user-short"))) + ".enc");
             File.WriteAllBytes(probePath, originalBobBytes);
@@ -186,7 +185,7 @@ internal static class McpEncryptedDraftStoreAssertions
                 var fp = Convert.ToHexStringLower(SHA256.HashData(
                     Encoding.UTF8.GetBytes("familytree.mcp.user.v1:" + userId)));
                 observedFileExistedDuringKeyDelete = File.Exists(
-                    Path.Combine(tempRoot, $"drafts-{fp}.enc"));
+                    Path.Join(tempRoot, $"drafts-{fp}.enc"));
             });
             var orderingStore = new EncryptedPerUserDraftStore(tempRoot, orderingKeys);
             orderingStore.Stage("user-erase-order", "person", "Order Test", null, now);

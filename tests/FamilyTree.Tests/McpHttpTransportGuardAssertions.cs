@@ -87,9 +87,8 @@ internal static class McpHttpTransportGuardAssertions
             BuildPolicy(window: TimeSpan.FromMilliseconds(500)),
             BuildPolicy(maxTrackedPrincipals: 0)
         };
-        foreach (var bad in badPolicies)
+        foreach (var g in badPolicies.Select(p => new McpHttpTransportGuard(p)))
         {
-            var g = new McpHttpTransportGuard(bad);
             var d = g.Evaluate(validRequest);
             Check(!g.IsEnabledAndApproved && !d.Allowed && d.StatusCode == 503 &&
                   d.ReasonCode == "policy_invalid" && d.PublicError == McpToolErrors.Redact(),
