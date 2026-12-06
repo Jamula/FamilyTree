@@ -1,95 +1,158 @@
 # PWA, mobile and sponsorship readiness (#17)
 
-This is preparatory work for the M3 expansion issue, not a release or activation
-decision. The web app currently has no static-asset pipeline or browser install
-flow. The manifest and icon in `src/FamilyTree.Web/wwwroot` are an isolated
-starting contract; they are not linked to the landing page or served by the
-current app. The manifest contract assertion does not prove browser
-installability. Keep issue #17 open until the integration and acceptance gates
-below pass.
+This document defines the installable PWA contract, zero-private-cache offline
+shell threat model, mobile and WCAG 2.1 AA accessibility audit evidence,
+native-packaging feasibility analysis, and non-gating optional sponsorship
+boundary for FamilyTree `0.1.0`.
 
-## Offline and privacy boundary
+Product version remains frozen at `0.1.0` and incremental production hosting
+spend remains `$0`. No real family records, personal photos, payment forms,
+paid cloud services, or store accounts are added. Static-file middleware wiring
+in `src/FamilyTree.Web/Program.cs`, live browser service-worker registration,
+native-store publication, and direct-donation activation remain separately
+gated on M02 MVP acceptance (`#90`), M03 hosted-billing alignment (`#16`),
+and explicit owner approval.
 
-- Do not add a service worker, offline data store, or background sync as part
-  of this preparation. No family, person, relationship, media, membership,
-  search, export, or authentication data may enter Cache Storage, IndexedDB,
-  local storage, or a service-worker queue.
-- Until an explicit privacy review and tests approve otherwise, private
-  responses must remain network-only and fail closed when offline. Do not
-  present stale family information as current or available after sign-out,
-  membership revocation, or family switching.
-- If an offline shell is later approved, limit it to versioned, public,
-  non-personal application assets. Bypass all private routes and APIs, and
-  test cache deletion on sign-out, revocation, and app update.
-- Never place private media in `wwwroot`; use protected, authorized storage
-  as required by the existing media boundary.
+## Implemented foundation vs remaining gates
 
-## Mobile and accessibility audit plan
+| Deliverable | Status in repo | Remaining activation gate |
+|---|---|---|
+| Standalone manifest + SVG icon | Implemented in [`manifest.webmanifest`](../src/FamilyTree.Web/wwwroot/manifest.webmanifest) and [`familytree.svg`](../src/FamilyTree.Web/wwwroot/icons/familytree.svg) | Wire static-file middleware in `src/FamilyTree.Web/Program.cs` and run cross-browser install tests |
+| Landing-page manifest & mobile metadata | Linked declaratively in [`App.razor`](../src/FamilyTree.Web/Components/App.razor) (`manifest`, `theme-color`, `apple-mobile-web-app-*`, accessible `viewport`, `apple-touch-icon`) | Verify live HTTPS origin delivery after static-file serving is enabled |
+| Audited zero-private-cache service worker | Implemented in [`sw.js`](../src/FamilyTree.Web/wwwroot/sw.js) with static allowlist and invariant tests | Live browser registration remains off until M02 MVP acceptance and owner approval |
+| Mobile touch (>=44px) & WCAG 2.1 AA landing markup | Verified via automated markup and HTTP assertions in [`PwaSponsorshipAssertions.cs`](../tests/FamilyTree.Tests/PwaSponsorshipAssertions.cs) and [`PwaManifestAssertions.cs`](../tests/FamilyTree.Tests/PwaManifestAssertions.cs) | Manual assistive-technology and multi-viewport browser audit once authenticated tree UI lands |
+| Non-gating optional sponsorship boundary | Enforced in [`SponsorshipBoundary.cs`](../src/FamilyTree.Web/SponsorshipBoundary.cs) and rendered in [`App.razor`](../src/FamilyTree.Web/Components/App.razor) | Direct donation channel remains disabled (`RequiresOwnerApproval = true`) until owner approves hosted provider, fees, and legal/tax review |
 
-The current app is a landing page rather than a complete family-tree UI, so
-this is an audit plan, not a claim that the app passed an accessibility audit.
-Before calling mobile readiness complete, test at 320 CSS pixels and common
-phone/tablet viewports; verify portrait and landscape layouts, 200% zoom,
-visible focus, keyboard-only operation, screen-reader names and status
-announcements, contrast, reduced motion, and no unintended horizontal
-scrolling. Keep controls comfortably touchable (target 44 by 44 CSS pixels
-where practical) and preserve an accessible list or table alternative for
-any pan/zoom tree visualization. Do not rely on color, dragging, or gestures
-alone to perform an action.
+## Zero-private-cache threat model
 
-Browser acceptance tests should cover keyboard, pointer, and touch flows
-alongside the existing synthetic-only privacy cases. In particular, test
-mobile tree navigation, focus retention, family switching, denied access, and
-offline behavior without loading real genealogy data. Target WCAG 2.2 AA.
+FamilyTree handles sensitive genealogical graphs, living-person details,
+private photographs, OIDC session cookies, and anti-CSRF tokens. Shared
+family tablets and mobile browsers create a high risk of offline data residue
+if any private response is persisted on-device.
+
+### Threat matrix and enforced controls (`src/FamilyTree.Web/wwwroot/sw.js`)
+
+| Threat scenario | Attack or failure vector | Control enforced in `sw.js` | Residual risk / manual gate |
+|---|---|---|---|
+| Shared-device data leak after sign-out | Private HTML, `/api/*`, or `/private*` JSON stays in Cache Storage after a user leaves a shared device | Strict static allowlist (`['/manifest.webmanifest', '/icons/familytree.svg']`) only; dynamic HTML (`/`), `/api/*`, `/auth/*`, `/private*`, and `/demo/workbench` are network-only and never cached | Browser HTTP disk cache must also honor `Cache-Control: no-store` from private endpoints (already verified in `smoke-http.sh` and private route tests) |
+| Stale access after membership revocation or family switch | Revoked member or switched family views previously cached records offline | `purgeAllCaches()` clears every cache entry on `FAMILYTREE_PURGE_CACHES`, `FAMILYTREE_SIGN_OUT`, `FAMILYTREE_REVOKE_SESSION`, `FAMILYTREE_SWITCH_FAMILY` same-origin messages and on sign-out fetch paths (`/auth/logout`, `/auth/signout`, `/private/signout`, `/signout`, `/logout`) | Client sign-out handler must post `FAMILYTREE_SIGN_OUT` once live SW registration is enabled |
+| Authenticated response poisoning | Response carrying `Set-Cookie`, `WWW-Authenticate`, `Cache-Control: private` / `no-store` / `no-cache` / `must-revalidate`, `Pragma: no-cache`, or `Vary: Cookie` / `Authorization` / `*` gets cached | `isCacheableResponse()` rejects any non-`200`, non-`basic` (opaque/CORS/redirect), sensitive-header, forbidden cache-directive, or non-allowlisted MIME response before `cache.put()` | Verify reverse proxies do not strip `Cache-Control: no-store` on private endpoints |
+| Credentialed or tokenized URL caching | Requests carrying `Cookie`, `Authorization`, `Proxy-Authorization`, `X-CSRF-TOKEN`, `credentials: 'include'`, or query strings (`?token=...`, `?q=...`) enter Cache Storage | `isCacheableRequest()` rejects non-`GET`, cross-origin, query-bearing, credentialed, or sensitive-header requests; shell fetches force `credentials: 'omit'` | Do not put secrets or personal identifiers in static asset paths |
+| Offline mutation replay after revocation | Queued `POST`/`PUT`/`DELETE` mutations replay when connectivity returns after membership is revoked | Non-`GET` requests bypass the cache entirely; `sw.js` contains zero `BackgroundSync`, `PeriodicSync`, `IndexedDB`, `localStorage`, or `sessionStorage` usage | Maintain prohibition in security reviews for any future offline proposal |
+| Version drift / stale shell | Old cache buckets remain after app upgrades | `activate` event calls `purgeStaleCaches()` deleting every cache other than `familytree-public-shell-v0.1.0` | Bump cache key suffix whenever static shell assets change |
+
+Never place private media, user exports, or family fixtures in `wwwroot`; use
+protected, authorized server storage per the existing media boundary.
+
+## Mobile touch target (>=44px) and WCAG 2.1 AA accessibility audit
+
+Automated markup and rendered-HTML assertions verify the structural controls
+on the landing page (`App.razor`) and existing fictional explorer (`/demo`).
+Manual screen-reader and real-device browser verification remains a required
+exit gate once the full authenticated private family-tree UI is complete.
+
+| Criterion | Standard | Audit requirement | Automated evidence (`App.razor` / `manifest.webmanifest`) | Manual browser gate |
+|---|---|---|---|---|
+| Page language | WCAG 2.1 AA 3.1.1 | Document declares primary language | `<html lang="en">` and manifest `"lang": "en"`, `"dir": "ltr"` verified | Confirm localized strings when i18n is introduced |
+| Viewport & zoom | WCAG 2.1 AA 1.4.4, 1.4.10 | Support 200% zoom and reflow at 320 CSS px without horizontal scroll | `width=device-width, initial-scale=1, viewport-fit=cover`; forbids `user-scalable=no` and `maximum-scale=1`; responsive `max-width: 56rem` + `overflow-wrap: break-word` | Verify 320px portrait, 200% browser zoom, and landscape on iOS Safari & Android Chrome |
+| Orientation | WCAG 2.1 AA 1.3.4 | Do not lock screen orientation | Manifest `"orientation": "any"` verified | Test portrait and landscape rotation on phone and tablet |
+| Color contrast | WCAG 2.1 AA 1.4.3 | >=4.5:1 normal text, >=3:1 large text/UI components | `#111827` on `#ffffff` (17.7:1), `#1f5d43` on `#ffffff` (7.76:1), `#144530` on `#f9fafb` (10.3:1), `#ffffff` on `#1f5d43` (7.76:1) | Re-verify dark mode / high-contrast OS themes when added |
+| Touch target size | WCAG 2.1 AAA 2.5.5 / 2.2 AA 2.5.8 | Interactive controls >=44x44 CSS px on mobile touchscreens | `.action-link` and `.support-link` enforce `min-height: 44px; min-width: 44px;` with `gap: 0.75rem` | Measure rendered bounding boxes on touch devices across all private-tree controls |
+| Landmarks & bypass blocks | WCAG 2.1 AA 1.3.1, 2.4.1 | Semantic landmarks and skip-to-main navigation | Skip link (`#main-content`), `<main id="main-content">`, `<nav aria-label="Primary">`, `<section aria-labelledby="sponsorship-heading">`, `h1` -> `h2`, decorative icon marked `aria-hidden="true"` | Verify landmark navigation in NVDA, VoiceOver, and TalkBack |
+| Keyboard focus visibility | WCAG 2.1 AA 2.1.1, 2.4.7 | Full keyboard operability with high-visibility focus ring | `:focus-visible { outline: 3px solid #185abc; outline-offset: 3px; }`; `/demo` keeps keyboard table alternative to pan/zoom SVG | Keyboard-only traversal of private tree, dialogs, and sign-out |
+| Motion sensitivity | WCAG 2.1 AAA 2.3.3 | Respect OS reduced-motion preference | `@media (prefers-reduced-motion: reduce)` disables animations/transitions | Confirm no forced smooth-scroll or pan animations on future tree views |
 
 ## Installation test gates
 
-The added assertion checks the manifest identity, standalone display, root
-launch URL, and bundled icon. It intentionally does not claim installation
-works. Once the app owners integrate static assets and link the manifest,
-add browser tests on supported mobile and desktop browsers to verify:
+Before enabling live browser installation in production, verify on supported
+mobile (iOS Safari, Android Chrome) and desktop (Edge, Chrome) browsers:
 
-1. The manifest and icon load from the intended origin and the browser offers
-   installation in a secure context.
-2. Installing and launching opens the expected landing experience; uninstall
-   and reinstall do not reveal cached private data.
-3. Offline navigation exposes no private content or queued mutations; online
-   retry and denied requests remain safe.
-4. Keyboard, touch, viewport, and screen-reader checks pass on the installed
-   experience.
+1. `/manifest.webmanifest`, `/icons/familytree.svg`, and `/sw.js` load from the
+   intended HTTPS origin with `application/manifest+json`, `image/svg+xml`, and
+   `text/javascript` content types.
+2. Installing and launching opens `/` in `standalone` display; uninstalling and
+   reinstalling leave zero cached private family data.
+3. Offline navigation fails closed for `/private*`, `/api/*`, and `/auth/*`
+   with zero queued mutations and zero stale personal records; online retry and
+   revoked sessions remain fail-closed.
+4. Keyboard, touch (>=44px), 320px/200%-zoom reflow, and screen-reader checks
+   pass inside the installed standalone window.
 
-## Native packaging feasibility
+## Native-packaging feasibility study ($0 cost analysis)
 
-Prefer evaluating the PWA path before native packaging because this repository
-has a minimal .NET server-rendered web app and no native client. A future
-feasibility spike may compare a standards-based PWA with a .NET MAUI shell or
-other thin wrapper only after the authenticated web UI and privacy boundaries
-exist. Evaluate platform support, accessible controls, secure sign-in,
-deep-link handling, update/revocation behavior, store review, maintenance, and
-incremental cost. This work adds no native project, package, store account, or
-paid service; any implementation decision needs separate owner approval.
+FamilyTree's binding policy requires **$0 incremental hosting and distribution
+cost** unless the owner explicitly approves a budget exception (see
+[`cost_policy.md`](./cost_policy.md)). The table below compares a
+standards-based PWA against three native packaging options.
 
-## Sponsorship and donation boundaries
+| Option | Architecture & .NET 11 fit | Privacy & OIDC security posture | Accessibility & touch | Update & revocation speed | Engineering maintenance | Incremental $0 cost analysis |
+|---|---|---|---|---|---|---|
+| **Standards-based PWA (Recommended baseline)** | Direct fit for server-rendered ASP.NET Core / Razor Components; zero separate client codebase | Full browser-native OIDC/cookie isolation; audited static-only `sw.js` enforces zero-private-cache | Native browser screen readers, zoom, dynamic text, and WCAG HTML semantics | Instant server rollout; immediate session revocation without store review | Lowest (single web codebase) | **$0** — no app-store developer fees, no signing certificates, no paid macOS CI runners |
+| **Android Trusted Web Activity (TWA / Bubblewrap)** | Thin Android wrapper launching Chrome Custom Tab over the HTTPS PWA; requires Digital Asset Links (`/.well-known/assetlinks.json`) | Inherits Chrome cookie jar and HTTPS OIDC flows; no embedded WebView credential risks | Inherits Chrome + Android TalkBack accessibility directly | Web content updates instantly; Android wrapper updates require Play review | Low-medium (Android keystore lifecycle, Play policy compliance, assetlinks upkeep) | **Exceeds $0** — Google Play Console registration costs **$25 one-time**; Android-only (does not cover iOS) |
+| **Capacitor (Hybrid WebView shell)** | Node.js/TypeScript wrapper hosting WKWebView (iOS) and Android WebView around static bundle or remote origin | Higher risk: WebView cookie/OIDC quirks require native system-browser (`ASWebAuthenticationSession` / Custom Tabs) plugins plus custom deep-link callback security review | WebView accessibility quirks across iOS/Android require extra device testing | Store review required for native plugin/shell updates; remote-origin wrappers face Apple App Store guideline 4.2 scrutiny | Medium-high (Node/Xcode/Gradle toolchains, plugin upgrades, dual-store releases) | **Exceeds $0** — Apple Developer Program **$99/year** + Google Play **$25** + macOS signing/build infrastructure |
+| **.NET MAUI (Hybrid/Native shell)** | Native C#/.NET 11 ecosystem alignment (Blazor Hybrid or native UI) | Must implement native secure token storage, system-browser OIDC (`WebAuthenticator`), and explicit local-cache wipe on sign-out/revocation | Native platform accessibility APIs, but requires separate UI/automation parity tests for iOS and Android | Every binary/UI update goes through Apple/Google store review | Highest (separate mobile project, platform SDKs, dual-store maintenance) | **Exceeds $0** — Apple Developer Program **$99/year** + Google Play **$25** + macOS build/signing capacity |
 
-The repository already has GitHub Sponsors metadata in `.github/FUNDING.yml`;
-this preparation does not change it, add direct-donation links, or integrate a
-payment service. The presence of repository funding metadata is not approval
-for in-product payment collection or access changes.
+### Feasibility recommendation
 
-Any future sponsorship or voluntary direct donation must be independent of
-family membership and authorization. Payment must never buy access to
-restricted family information, membership, priority review, or a way around
-human approval. Do not request or include family information in a donation
-form, receipt, public acknowledgment, or supporter list.
+- **Adopt the standards-based PWA as the M04 mobile delivery baseline.** It
+  preserves the `$0` cost boundary, instant revocation, single `.NET 11` web
+  codebase, and strict zero-private-cache security posture.
+- **Defer TWA, Capacitor, and .NET MAUI** until (a) M02 private-family MVP
+  acceptance (`#90`) and real mobile usage prove a concrete native capability
+  gap (such as platform push notifications or store discoverability) and (b)
+  the owner explicitly approves the `$25` Google Play and/or `$99/year` Apple
+  Developer Program fees plus ongoing signing/release maintenance.
+- **This work adds no native project, mobile package, store account, or paid
+  build runner.**
 
-Before offering direct donations, obtain explicit owner approval for the
-provider, fees, jurisdictional/legal and tax review, refund handling, receipt
-responsibility, and a $0 incremental hosting boundary. Prefer a hosted
-provider's payment and receipt handling; the FamilyTree app and repository
-must not collect card or bank credentials or add billing/customer records.
-Disclose who receives the donation, what it supports, whether it is
-recurring, applicable fees/refund terms, and that no restricted-data access or
-tax-deductible status is promised. Platform-issued receipts remain the
-provider/account holder's responsibility; do not generate tax receipts or
-make tax claims without qualified review. No billing or donation service is
-activated by this change.
+## Sponsorship disclosures, receipts, and hosted billing boundaries
+
+Optional sponsorship supports open-source sustainability while remaining
+architecturally isolated from family privacy and authorization.
+
+### Architectural non-gating enforcement (`src/FamilyTree.Web/SponsorshipBoundary.cs`)
+
+- `SponsorshipNonGatingAuthorization` wraps server-side `IFamilyAuthorization`
+  and delegates `CanSeePersonAsync` and `CanSeeRelationshipAsync` strictly to
+  the underlying membership/branch grants, ignoring `SponsorshipStatus`.
+- `SponsorshipBoundary.AssertNonGatingPersonAccessAsync` and
+  `AssertNonGatingRelationshipAccessAsync` assert runtime equivalence between
+  baseline server-side authorization and sponsor-wrapped authorization, failing
+  closed (`InvalidOperationException`) on any divergence.
+- `SponsorshipBoundary.CanReadFieldIgnoringSponsorship` and
+  `SponsorshipBoundary.EvaluateQuotaIgnoringSponsorship` guarantee that
+  sponsorship tiers (`None`, `Supporter`, `Sustainer`, `Patron`) never unlock
+  restricted `ProfileField` values (such as `BirthDate`, `Contact`,
+  `Photograph`, or `MinorDetails`) and never expand quotas or bypass human
+  review.
+
+### Channel policy, disclosures, and hosted billing rules
+
+1. **GitHub Sponsors (configured in [`.github/FUNDING.yml`](../.github/FUNDING.yml)):**
+   External link (`https://github.com/sponsors/cyrusjamula`) with
+   `rel="noopener noreferrer"`. Validated by `SponsorshipChannel.Create` to
+   require HTTPS on `github.com/sponsors/*`, no embedded credentials, and no
+   family/identity/credential query or fragment parameters.
+2. **Direct donations (disabled by default):**
+   `SponsorshipBoundary.DefaultPolicy` keeps `DirectDonation` disabled
+   (`Enabled = false`, `RequiresOwnerApproval = true`, `HostedUrl = null`).
+   `SponsorshipChannel.Create` fails closed if code attempts to enable a
+   channel while `RequiresOwnerApproval` is `true` or without an HTTPS hosted
+   provider URL. Before activating any direct-donation provider, the owner must
+   explicitly approve the hosted provider, transaction fees, jurisdictional
+   legal/tax posture, refund handling, receipt responsibility, and `$0`
+   incremental hosting compliance.
+3. **Hosted billing and receipt boundary:**
+   - FamilyTree renders **zero** payment forms (`HasPaymentCollectionForm == false`),
+     collects **zero** card or bank credentials (`CollectsPaymentCredentials == false`),
+     and stores **zero** billing or customer PII.
+   - All payment processing, recurring billing management, refunds, and
+     platform receipts are issued solely by the external hosted provider
+     (for example, GitHub).
+   - FamilyTree makes **no** tax-deductibility claims
+     (`ClaimsTaxDeductibility == false`) and never generates tax receipts.
+   - Disclosures rendered in [`App.razor`](../src/FamilyTree.Web/Components/App.razor)
+     state the recipient, voluntary purpose, non-gating privacy guarantee,
+     hosted receipt/refund ownership, and warning never to include real family
+     names or credentials in sponsorship notes or public acknowledgments.
+
