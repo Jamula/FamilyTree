@@ -169,7 +169,7 @@ the statutory 1-month window (or shorter internal SLA):
 | Pending invitations | Bounded invite expiry (max 14 days recommended) | **0 seconds** on revocation or account deletion | Transactional delete |
 | Export artifacts (temporary archives) | Immediate stream or <= 24 hours temporary staging | **0 seconds** on account deletion | Immediate purge; never logged |
 | Encrypted backups (`familytree-backups`) | Rolling bounded window (e.g., 7–30 days; max 90 days enforced by `AccountDeletionWorkflow.MaxBackupRetentionDays`) | Aged out automatically at `BackupExpiryUtc`; tombstones block access resurrection during the window | Automated expiry purge + `IsBackupRetentionExpired` check |
-| Deleted-account tombstones (`AccountTombstone`) | N/A | Retained **only** until `BackupExpiryUtc` (max 90 days), containing only an opaque salted hash (zero PII) | Purged once all pre-deletion backups expire |
+| Deleted-account tombstones (`AccountTombstone`) | N/A | Retained **only** until `BackupExpiryUtc` (`completedAtUtc + BackupRetentionDays`, max 90 days), containing only an opaque salted hash (zero PII) so snapshots created before cleanup finishes cannot resurrect deleted access | Purged once all pre-erasure backups expire |
 | Privacy-filtered operational telemetry & security audit logs | Bounded 30–90 days (no PII, no genealogy content) | Retained up to 90 days strictly for security/abuse investigation unless legal hold applies | Automated TTL deletion |
 
 ## Data Processing Agreement (DPA) & subprocessor checklist

@@ -367,9 +367,10 @@ internal static class TenantIsolationAssertions
               workflow.PrincipalId == principalId &&
               workflow.TenantId == tenantId &&
               workflow.RequestedAtUtc == t0 &&
-              workflow.BackupExpiryUtc == t0.AddDays(30) &&
+              workflow.BackupRetentionDays == 30 &&
+              workflow.BackupExpiryUtc is null &&
               workflow.Tombstone is null,
-            "self-service deletion initialized");
+            "self-service deletion initialized without premature backup expiry");
 
         // Cannot skip stages or advance with partial revocation.
         ExpectThrows<InvalidOperationException>(() =>
@@ -411,22 +412,26 @@ internal static class TenantIsolationAssertions
         ExpectThrows<ArgumentOutOfRangeException>(() =>
             erased.FinalizeTombstone("sha256:abcdef0123456789abcdef0123456789", t0.AddSeconds(-1)));
 
+        // Simulate cleanup finishing 2 days after initiation so any backup taken
+        // before erasure finishes is still covered until completedAt + 30 days.
+        var completedAt = t0.AddDays(2);
         var opaqueHash = "sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
-        var completed = erased.FinalizeTombstone($" {opaqueHash} ", t0.AddMinutes(5));
+        var completed = erased.FinalizeTombstone($" {opaqueHash} ", completedAt);
         Check(completed.Stage == DeletionRequestStage.CompletedTombstoned &&
               completed.Tombstone is not null &&
               completed.Tombstone.TombstoneId != Guid.Empty &&
               completed.Tombstone.TenantId == tenantId &&
               completed.Tombstone.SaltedPrincipalHash == opaqueHash &&
-              completed.Tombstone.DeletedAtUtc == t0.AddMinutes(5) &&
-              completed.Tombstone.BackupExpiryUtc == t0.AddDays(30),
-            "tombstone finalized with opaque salted hash and expiry");
+              completed.Tombstone.DeletedAtUtc == completedAt &&
+              completed.BackupExpiryUtc == completedAt.AddDays(30) &&
+              completed.Tombstone.BackupExpiryUtc == completedAt.AddDays(30),
+            "tombstone finalized with opaque salted hash and expiry anchored at cleanup completion");
 
         var tombstone = completed.Tombstone!;
         // Completed workflow rejects further mutations.
         ExpectThrows<InvalidOperationException>(() => completed.RecordAccessRevocation(true, true, true));
         ExpectThrows<InvalidOperationException>(() => completed.RecordPersonalDataErasure(true, true, true, true));
-        ExpectThrows<InvalidOperationException>(() => completed.FinalizeTombstone(opaqueHash, t0.AddMinutes(6)));
+        ExpectThrows<InvalidOperationException>(() => completed.FinalizeTombstone(opaqueHash, completedAt.AddMinutes(1)));
 
         // Restoring an older backup must not resurrect deleted access.
         var tombstones = new AccountTombstone?[] { null, tombstone };
@@ -446,10 +451,12 @@ internal static class TenantIsolationAssertions
 
         ExpectThrows<ArgumentNullException>(() =>
             AccountDeletionWorkflow.IsBackupRetentionExpired(null!, t0));
-        Check(!AccountDeletionWorkflow.IsBackupRetentionExpired(tombstone, t0.AddDays(29)),
-            "backup retention not yet expired before deadline");
-        Check(AccountDeletionWorkflow.IsBackupRetentionExpired(tombstone, t0.AddDays(30)),
-            "backup retention expired at deadline");
+        // Day 31 after initiation is still before day 32 (completedAt + 30 days),
+        // preventing premature purge while a day-1 pre-erasure backup survives.
+        Check(!AccountDeletionWorkflow.IsBackupRetentionExpired(tombstone, t0.AddDays(31)),
+            "backup retention not yet expired while pre-erasure backups survive");
+        Check(AccountDeletionWorkflow.IsBackupRetentionExpired(tombstone, completedAt.AddDays(30)),
+            "backup retention expired at completion-anchored deadline");
     }
 
     private static void CheckExceeded(QuotaDecision decision, string expectedDimension) =>

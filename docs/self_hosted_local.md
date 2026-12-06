@@ -67,7 +67,9 @@ curl -i http://127.0.0.1:5181/api/v1/people   # expects 501 Not Implemented
 
 ### 1. Provision an external 32-byte backup key (once, outside the repo)
 
-On Linux/macOS:
+On Linux/macOS (create a private key and grant read-only access strictly to
+the recovery container's non-root `$APP_UID`, which defaults to `1654` in the
+official .NET 11 runtime image — **never** make the key world-readable):
 
 ```sh
 umask 077
@@ -75,8 +77,25 @@ mkdir -p "$HOME/.local/share/familytree-keys"
 chmod 700 "$HOME/.local/share/familytree-keys"
 openssl rand 32 > "$HOME/.local/share/familytree-keys/backup.key"
 chmod 600 "$HOME/.local/share/familytree-keys/backup.key"
+
+# On Linux with rootful Docker, the recovery container runs as $APP_UID (1654),
+# which normally differs from your host UID. Grant narrowly scoped POSIX ACL
+# read-only access to UID 1654 while keeping the file private (not world-readable):
+setfacl -m u:1654:x "$HOME/.local/share/familytree-keys"
+setfacl -m u:1654:r "$HOME/.local/share/familytree-keys/backup.key"
+
+# If POSIX ACLs are unavailable on the filesystem, assign ownership of the key
+# file directly to UID 1654 with read-only permissions instead:
+#   sudo chown 1654:1654 "$HOME/.local/share/familytree-keys/backup.key"
+#   sudo chmod 400 "$HOME/.local/share/familytree-keys/backup.key"
+
 export FAMILYTREE_BACKUP_KEY_FILE="$HOME/.local/share/familytree-keys/backup.key"
 ```
+
+> If you use a custom `$APP_UID` or rootless Docker user-namespace mapping,
+> verify the container's runtime UID first with
+> `docker compose --profile recovery run --rm --entrypoint id recovery` and
+> grant ACL/ownership only to that mapped UID.
 
 On Windows PowerShell (restricts the key directory ACL to the current user —
 see [m1_recovery.md](m1_recovery.md) for the full ACL verification script):

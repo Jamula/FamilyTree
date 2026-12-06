@@ -147,7 +147,8 @@ public sealed class AccountDeletionWorkflow
     public Guid TenantId { get; }
     public DeletionRequestStage Stage { get; }
     public DateTimeOffset RequestedAtUtc { get; }
-    public DateTimeOffset BackupExpiryUtc { get; }
+    public int BackupRetentionDays { get; }
+    public DateTimeOffset? BackupExpiryUtc => Tombstone?.BackupExpiryUtc;
     public AccountTombstone? Tombstone { get; }
 
     private AccountDeletionWorkflow(
@@ -156,7 +157,7 @@ public sealed class AccountDeletionWorkflow
         Guid tenantId,
         DeletionRequestStage stage,
         DateTimeOffset requestedAtUtc,
-        DateTimeOffset backupExpiryUtc,
+        int backupRetentionDays,
         AccountTombstone? tombstone)
     {
         RequestId = requestId;
@@ -164,7 +165,7 @@ public sealed class AccountDeletionWorkflow
         TenantId = tenantId;
         Stage = stage;
         RequestedAtUtc = requestedAtUtc;
-        BackupExpiryUtc = backupExpiryUtc;
+        BackupRetentionDays = backupRetentionDays;
         Tombstone = tombstone;
     }
 
@@ -195,7 +196,7 @@ public sealed class AccountDeletionWorkflow
             tenantId,
             DeletionRequestStage.Requested,
             utcNow,
-            utcNow.AddDays(backupRetentionDays),
+            backupRetentionDays,
             tombstone: null);
     }
 
@@ -214,7 +215,7 @@ public sealed class AccountDeletionWorkflow
         return new AccountDeletionWorkflow(
             RequestId, PrincipalId, TenantId,
             DeletionRequestStage.SessionsAndGrantsRevoked,
-            RequestedAtUtc, BackupExpiryUtc, tombstone: null);
+            RequestedAtUtc, BackupRetentionDays, tombstone: null);
     }
 
     public AccountDeletionWorkflow RecordPersonalDataErasure(
@@ -235,7 +236,7 @@ public sealed class AccountDeletionWorkflow
         return new AccountDeletionWorkflow(
             RequestId, PrincipalId, TenantId,
             DeletionRequestStage.PersonalDataErased,
-            RequestedAtUtc, BackupExpiryUtc, tombstone: null);
+            RequestedAtUtc, BackupRetentionDays, tombstone: null);
     }
 
     public AccountDeletionWorkflow FinalizeTombstone(
@@ -260,17 +261,20 @@ public sealed class AccountDeletionWorkflow
         if (utcCompleted < RequestedAtUtc)
             throw new ArgumentOutOfRangeException(nameof(completedAtUtc));
 
+        // Anchor backup expiry to cleanup completion (not request initiation)
+        // so snapshots created before erasure finishes cannot outlive the tombstone.
+        var backupExpiryUtc = utcCompleted.AddDays(BackupRetentionDays);
         var tombstone = new AccountTombstone(
             Guid.NewGuid(),
             TenantId,
             trimmedHash,
             utcCompleted,
-            BackupExpiryUtc);
+            backupExpiryUtc);
 
         return new AccountDeletionWorkflow(
             RequestId, PrincipalId, TenantId,
             DeletionRequestStage.CompletedTombstoned,
-            RequestedAtUtc, BackupExpiryUtc, tombstone);
+            RequestedAtUtc, BackupRetentionDays, tombstone);
     }
 
     /// <summary>
