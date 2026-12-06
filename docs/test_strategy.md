@@ -5,7 +5,7 @@
 CI instruments the real .NET 11 test process using Cobertura. The **overall**
 coverage is the instrumenter's root percentage and may include test code.
 The separately calculated **per-component** source-line and branch coverage
-excludes test and generated files. The M1 architectural target requires at
+excludes test and generated files. The M02 (legacy M1) architectural target requires at
 least **95% measured line and 90% measured branch coverage for each** of:
 `FamilyTree.Domain`, `FamilyTree.Persistence`, `FamilyTree.Api`, `FamilyTree.Web`,
 `FamilyTree.Mcp`, `FamilyTree.ServiceDefaults`, and
@@ -14,7 +14,11 @@ gate rather than counting as covered. A component with no branches requires
 an explicit allowlist justification and measured source lines; it is never
 counted as 100%. CI enforces branch-measurement completeness with a separate
 0% floor for every component and overall, independently of the staged 90%
-branch target. The overall M1 target is also 95% lines and 90% branches.
+branch target. The overall M02 target is also 95% lines and 90% branches.
+
+See [roadmap.md](roadmap.md) for the latest measured `main` source-coverage
+snapshot across all seven executable components. The baseline/final table below
+is preserved from the `#114`/`#115` coverage-reporting rollout.
 
 The following local measurements use the real .NET 11 test process and the
 same `dotnet-coverage` Cobertura collector used by CI. Counts are covered /
@@ -75,7 +79,7 @@ making them blocking.
 - Coverage reporter parser: missing or corrupted XML, duplicate source
   lines, independent branches, missing assemblies and hard-fail thresholds.
 
-## Not yet complete (cannot claim M1 release readiness)
+## Not yet complete (cannot claim M02 release readiness)
 
 Real Google/Microsoft sign-in against registered providers, persistent
 membership-to-principal mapping and revocation, fully authenticated
