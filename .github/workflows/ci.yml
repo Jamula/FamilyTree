@@ -12,6 +12,10 @@ jobs:
   build-test:
     runs-on: ubuntu-latest
     timeout-minutes: 12
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: 'true'
+      DOTNET_NOLOGO: 'true'
+      DOTNET_SKIP_FIRST_TIME_EXPERIENCE: 'true'
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -38,10 +42,18 @@ jobs:
         run: python3 scripts/check-doc-links.py
       - name: Check zero-cost GitHub workflow policy
         run: python3 scripts/verify-zero-cost.py
+      - name: Validate engineering-factory shadow controller tests
+        run: |
+          node --version
+          node --test tests/engineering-factory/*.test.mjs
       - name: Restore
-        run: dotnet restore FamilyTree.slnx
+        run: |
+          dotnet restore FamilyTree.slnx
+          dotnet restore tests/FamilyTree.AcceptanceHarness/FamilyTree.AcceptanceHarness.csproj
       - name: Build
-        run: dotnet build FamilyTree.slnx --no-restore --configuration Release
+        run: |
+          dotnet build FamilyTree.slnx --no-restore --configuration Release
+          dotnet build tests/FamilyTree.AcceptanceHarness/FamilyTree.AcceptanceHarness.csproj --no-restore --configuration Release
       - name: Process-level private API acceptance baseline
         env:
           FAMILYTREE_OTLP_ENABLED: 'true'
@@ -49,7 +61,6 @@ jobs:
           OTEL_EXPORTER_OTLP_ENDPOINT: 'not-a-valid-otlp-endpoint'
           OTEL_EXPORTER_OTLP_PROTOCOL: 'http/protobuf'
         run: |
-          dotnet build tests/FamilyTree.AcceptanceHarness/FamilyTree.AcceptanceHarness.csproj --configuration Release
           hostile_root="$(mktemp -d)"
           project_settings=src/FamilyTree.Api/appsettings.json
           if [ -e "$project_settings" ]; then cp "$project_settings" "$hostile_root/original-appsettings.json"; fi
@@ -61,14 +72,14 @@ jobs:
               "${prefix}familytree_oidc_google_client_id=fictional-client" \
               "${prefix}FAMILYTREE_PRIVATE_API_ENABLED=true" \
               "${prefix}CONTENTROOT=$hostile_root" \
-              dotnet run --project tests/FamilyTree.AcceptanceHarness/FamilyTree.AcceptanceHarness.csproj --configuration Release --no-build
+              dotnet tests/FamilyTree.AcceptanceHarness/bin/Release/net11.0/FamilyTree.AcceptanceHarness.dll
           done
       - name: Restore local tools
         run: dotnet tool restore
       - name: Domain assertions and local coverage
         run: |
-          dotnet dotnet-coverage collect "dotnet run --project tests/FamilyTree.Tests/FamilyTree.Tests.csproj --no-build --no-restore --configuration Release" --output coverage-main.cobertura.xml --output-format cobertura
-          dotnet dotnet-coverage collect "dotnet run --project tests/FamilyTree.DevCert.Tests/FamilyTree.DevCert.Tests.csproj --no-build --no-restore --configuration Release" --output coverage-devcert.cobertura.xml --output-format cobertura
+          dotnet dotnet-coverage collect "dotnet tests/FamilyTree.Tests/bin/Release/net11.0/FamilyTree.Tests.dll" --output coverage-main.cobertura.xml --output-format cobertura
+          dotnet dotnet-coverage collect "dotnet tests/FamilyTree.DevCert.Tests/bin/Release/net11.0/FamilyTree.DevCert.Tests.dll" --output coverage-devcert.cobertura.xml --output-format cobertura
           dotnet dotnet-coverage collect "dotnet tests/FamilyTree.DevGoogle.Tests/bin/Release/net11.0/FamilyTree.DevGoogle.Tests.dll" --output coverage-devgoogle.cobertura.xml --output-format cobertura
           dotnet dotnet-coverage merge coverage-main.cobertura.xml coverage-devcert.cobertura.xml coverage-devgoogle.cobertura.xml --output coverage.cobertura.xml --output-format cobertura --remove-input-files
       - name: Check coverage was generated
