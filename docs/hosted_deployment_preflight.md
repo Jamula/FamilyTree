@@ -1,108 +1,229 @@
-# Deployment, portability and privacy preflight (#16)
+# Deployment, economics, portability and GDPR preflight (#16)
 
-**Planning only.** This document records requirements for future self-hosted
-backup and hosted deployment; it does not authorize or implement either.
-Current containers are loopback-only, empty-state development services.
-Private endpoints remain disabled, and only wholly fictional test genealogies
-may be used in this public repository.
+**Pre-launch contract and compliance preflight.** This document defines the
+unit economics, multi-tenant isolation boundaries, fee-free portability policy,
+GDPR legal basis, data-subject rights handling, retention schedule, DPA
+checklist, and pre-launch privacy/security gates for FamilyTree (`0.1.0`).
 
-## Shared-codebase and cost boundary
+> **Release status:** Live hosted alpha deployment, cloud provisioning, paid
+> infrastructure, and real-family data remain **blocked** until M02 MVP
+> acceptance (#90), verified encrypted backup/restore (#109), independent
+> security/privacy review, and explicit owner infrastructure/pricing/legal
+> approval are complete.
 
-Self-hosted and any future hosted offering must use the same reviewed
-application codebase and data/export formats. A hosted deployment, public
-alpha, paid service, cloud resource, production pipeline change, or use of
-real family data is out of scope until the M02 dependencies, security/privacy
-reviews, and explicit owner approval are complete.
+## Shared-codebase and $0-incremental cost boundary
 
-The binding limit is **$0 incremental production hosting and infrastructure
-spend**. Do not treat a free tier, billing alert, or presumed credit as a
-hard spending cap. Any proposed exception needs prior approval of the named
-service and price, worst-case overage, enforceable cap, alternative, and
-rollback plan. No provisioning or pricing commitment is made here.
+Self-hosted and any future hosted offering share one reviewed codebase
+(`Dockerfile`, `compose.yaml`, `FamilyTree.Domain`, `FamilyTree.Persistence`,
+`FamilyTree.Api`, `FamilyTree.Web`) and identical portable data formats
+([gedcom_interoperability.md](gedcom_interoperability.md)).
 
-Portability must not be a paid feature or a reason to retain a departing
-customer's data. If a hosted plan is later approved, full user-authorized
-export and account-deletion requests must remain available without an exit
-fee. A freemium proposal must publish the free and paid feature boundaries,
-quotas, retention, and support expectations before launch. Quotas must be
-measurable and enforced server-side, with a no-overage hard stop rather than
-unbounded usage billing. Candidate dimensions to cost and test include
-accounts, family storage, media storage, request rates, and backup retention;
-no numeric limits or prices are approved yet.
+- **Binding hosting limit:** **$0 incremental recurring and $0 incremental
+  one-time production hosting spend** ([cost_policy.md](cost_policy.md),
+  [cost_control_checklist.md](cost_control_checklist.md)). Shared GitHub
+  engineering tooling is accounted for separately as amortized engineering
+  overhead, not hosting.
+- **No silent overages:** Do not rely on free-tier credits or billing alerts as
+  hard spending caps. Any future paid infrastructure exception requires prior
+  owner approval of the named provider, unit price, worst-case exposure,
+  enforceable hard cap, alternative, and rollback plan.
+
+## Freemium unit economics (zero paywall on portability)
+
+Portability is a non-negotiable user right, **never** a paid feature or exit
+barrier. Every tier — including `FreeTier`, `PastDue`, `SupporterCanceled`,
+`QuotaExceeded`, `Suspended`, and `DeletionPending` states — guarantees
+**$0.00 fee** full authorized export (`PortableExportPolicy.ValidatePortabilityFee`
+fails closed on any non-zero fee or paid-tier requirement).
+
+| Tier | Target monthly hosting spend | Included capabilities | Quota enforcement | Portability & deletion fee | Approval status |
+|---|---|---|---|---|---|
+| **Self-Hosted** (`SelfHosted`) | **$0** (owner-supplied hardware via `compose.yaml`) | Full shared codebase, local encrypted SQLite recovery, GEDCOM 7 export | Hardware-bounded | **$0 (always free)** | Local synthetic engineering build ready; real-data use gated on M02 |
+| **Hosted Free Alpha** (`HostedFreeAlpha`, candidate) | **$0** incremental until owner exception | Full core family tree, privacy controls, server-verified membership, GEDCOM 7 & JSON archive export, self-service deletion | Hard-stop server quotas (no auto-overage billing) | **$0 (always free)** | **Unapproved / blocked** pending M02, hosting cap, and legal review |
+| **Hosted Supporter** (`HostedSupporter`, candidate future) | Covered strictly by explicit owner-approved budget + supporter margin | Optional higher storage, media, and backup-snapshot capacity only; never gates privacy, security, export, or deletion | Hard-stop ceiling per tier (no surprise overages) | **$0 (always free)** | **Unapproved / not priced** |
+
+### Enforceable per-tenant quota dimensions
+
+Server-side hard limits are modeled in `TenantQuotaLimits` and enforced by
+`TenantQuotaEnforcer` (`src/FamilyTree.Domain/TenantIsolationPolicy.cs`).
+Negative deltas and arithmetic overflow wraparound are rejected fail-closed,
+and hitting a ceiling returns `LimitExceeded` with `OveragesBilled = false`
+rather than accruing metered charges.
+
+| Quota dimension | Candidate Free Alpha ceiling | Behavior at ceiling | Notes |
+|---|---|---|---|
+| `MaxMembers` | 25 active principals | Hard stop on new approvals | Does not block leaving or account deletion |
+| `MaxPeopleRecords` | 1,000 person records | Hard stop on new records | Existing reads and exports continue |
+| `MaxStorageBytes` | 100 MiB total | Hard stop on writes | Portability export and erasure remain unblocked |
+| `MaxMediaBytes` | 50 MiB media subset (`<= MaxStorageBytes`) | Hard stop on uploads | Zero media egress exit fees |
+| `MaxRequestsPerMinute` | 120 req/min per tenant | HTTP `429` backpressure | Isolates noisy neighbors per tenant |
+| `MaxBackupSnapshots` | 7 rolling snapshots | Oldest expired on rotation | Independent of deletion tombstone retention |
+
+Numeric limits and any supporter pricing are **candidate engineering values
+only** until explicitly approved by the owner before launch.
 
 ## Local backup and restore plan
 
-There is no supported backup path for the current Compose application because
-it has no persistent application data. The encrypted local snapshot prototype
-can save and reload a bounded synthetic snapshot, but it is not integrated
-with the application and lacks transactional consistency, access-control
-policy, key recovery/rotation, migrations, media handling, and tested disaster
-recovery. Its round-trip and tamper tests do not establish production
-recoverability.
+The local self-hosted stack (`Dockerfile` + `compose.yaml`, documented in
+[self_hosted_local.md](self_hosted_local.md)) wires the `recovery` profile to
+`FamilyTree.RecoveryTool` (`SqliteRecovery`, [m1_recovery.md](m1_recovery.md))
+over dedicated named volumes (`familytree-data`, `familytree-backups`,
+`familytree-restore`) and an external read-only 32-byte key file.
 
-Before calling a self-hosted installation recoverable, a separately reviewed
-implementation and synthetic acceptance suite must establish:
+The isolated `EncryptedLocalSnapshotStore` prototype
+([encrypted_local_snapshot.md](encrypted_local_snapshot.md)) remains a
+development prototype and is not used by the Compose recovery workflow.
 
-1. A versioned, complete export/backup format for authorized genealogy data,
-   relationships, metadata, and any supported media, with documented
-   integrity checks and explicit handling of data the format cannot preserve.
-2. Encryption and file permissions for backup contents; keys stored separately
-   from backup files, with documented secure provisioning, recovery, rotation,
-   and revocation. A lost key must not be represented as recoverable.
-3. Consistent snapshots while writes occur, bounded retention, safe replacement,
-   and cleanup of temporary files. Backups must not be copied to an unapproved
-   remote service.
-4. Restore validation in an isolated empty environment, with schema/version
-   migration, integrity failures, wrong/lost keys, interrupted writes,
-   duplicate or malformed records, media references, and recovery-point
-   documentation exercised using synthetic data.
-5. A user-visible, permission-checked export path that is complete and
-   portable. Exporting must not bypass field/media permissions or leak other
-   tenants' records.
+Before calling any self-hosted installation production-recoverable for real
+family data, all five gates must remain verified:
 
-Until those gates pass, retain no real genealogy data in Compose and do not
-describe the prototype as a backup solution.
+1. **Versioned, complete backup format:** SQLite online backup API snapshots
+   covering committed WAL state, authenticated with AES-256-GCM, plus explicit
+   handling of any future media attachments and schema migrations.
+2. **Separated key custody:** External 32-byte backup key kept outside the data
+   and backup volumes, plus separate custody of database encryption, identity
+   HMAC, and Data Protection certificate keys ([private_api_local_setup.md](private_api_local_setup.md)).
+   A lost key must never be represented as recoverable.
+3. **Consistent, atomic publication:** Online backup during writes, atomic
+   same-directory temp-file rename without clobbering existing backups, bounded
+   retention, and no unapproved remote backup uploads.
+4. **Isolated restore acceptance:** Restore into an empty directory verified
+   with schema checks, `integrity_check`, `foreign_key_check`, symlink/reparse
+   rejection, tamper/wrong-key negative tests, and Windows ACL verification
+   under #109.
+5. **Permission-checked portable export:** Complete, fee-free GEDCOM 7 / archive
+   export honoring field and media privacy grants without leaking hidden people
+   or other tenants.
 
 ## Hosted isolation, export and deletion threat model
 
-No hosted tenant service or account export/deletion handler is implemented.
-The API's reserved private routes remain fail-closed. Before implementation,
-threat-model and test at least the following:
+Domain contracts in `src/FamilyTree.Domain/TenantIsolationPolicy.cs` and
+`src/FamilyTree.Domain/AccountPortabilityContract.cs` (verified by adversarial
+assertions in `tests/FamilyTree.Tests/TenantIsolationAssertions.cs`) define the
+enforceable invariants below. Live hosted HTTP/persistence wiring and cloud
+deployment remain gated on M02 and explicit owner approval.
 
-| Threat | Required design and verification |
+| Threat | Domain contract & required verification |
 |---|---|
-| Cross-tenant ID substitution, enumeration, or guessed identifiers | Bind every request to a server-verified principal and current family/branch grants; scope database reads and writes by tenant. Deny unknown and unauthorized IDs equivalently, including counts, timing where practical, search, errors, caches and logs. |
-| Missing or stale membership in a query, export, or background job | Recheck current membership and grants at the operation boundary; revocation must invalidate effective access. Do not trust client-supplied tenant IDs or cached authorization alone. |
-| Shared database, cache, search index, object storage, or backup crossing tenants | Enforce tenant scope in every storage key and query; test isolation across each subsystem and backup/restore path. Review administrator access, encryption-key separation, audit and incident procedures before choosing shared infrastructure. |
-| Export used to extract another tenant's or hidden field/media data | Require authenticated, explicit user intent and current authorization; apply the same field/media permissions as reads, bound and audit requests without logging exported content, and provide a complete portable format. |
-| Deletion removes only the account but leaves access or data copies | Revoke sessions and grants promptly; define what is erased, retained under a documented legal obligation, anonymized, or aged out of backups. Make deletion status and limits understandable; test retries and backup expiry without restoring deleted access. |
-| Quota or resource exhaustion causes cross-tenant impact or surprise spend | Apply per-tenant limits and fair resource isolation, return clear limit responses, prevent automatic overages, and test that one tenant cannot exhaust shared capacity. |
+| Cross-tenant ID substitution, enumeration, or guessed identifiers | `TenantIsolationPolicy.Authorize` binds requests to server-verified principal + authenticated tenant + active membership and returns the identical opaque `NotFoundOrDenied` outcome for cross-tenant, unknown-tenant, and unauthorized requests. |
+| Client-supplied tenant header/payload spoofing | `TenantIsolationPolicy.Authorize` rejects any non-matching `ClientSuppliedTenantHint` and never derives authorization from request payloads. |
+| Shared database, cache, search index, object storage, or backup crossing tenants | `TenantIsolationPolicy` enforces unique per-tenant `EncryptionKeyScopeId` values and `BuildScopedStorageKey` / `IsOwnedByTenant` reject traversal, control characters, and cross-tenant keys. |
+| Missing or stale membership in a query, export, or background job | Both `TenantIsolationPolicy` and `PortableExportPolicy` recheck server-side `MembershipState` (`Left`, `Invited`, `PendingApproval` fail closed; revocation invalidates access immediately). |
+| Export paywalling or unauthorized data extraction | `PortableExportPolicy` enforces `FeeAmountUsd == 0m` across all tiers/billing states, requires explicit user intent + verified authorization, mandates `RequiresFieldPrivacyFilter = true` and `AuditWithoutExportedContent = true`, and denies cross-tenant or deleted-tenant requests. |
+| Incomplete account deletion or resurrection after backup restore | `AccountDeletionWorkflow` enforces monotonic fail-closed transitions (`Requested` -> `SessionsAndGrantsRevoked` -> `PersonalDataErased` -> `CompletedTombstoned`), derives non-PII key-versioned HMAC-SHA256 tombstones (`KeyId` + `ComputePrincipalDigest` / `FinalizeTombstone`), anchors `BackupExpiryUtc` to cleanup completion, and fails closed in `CanRestoreAccessFromBackup` on corrupt tombstones or unresolvable rotated keys so older backups never resurrect deleted principals. |
+| Quota abuse, negative-delta laundering, or integer overflow causing cross-tenant impact or spend | `TenantQuotaEnforcer` hard-stops all 6 dimensions with `OveragesBilled = false`, rejects negative usage/deltas and overflow wraparound, and isolates per-tenant ceilings. |
 
-These are design and test requirements, not claims that current code passes
-hosted isolation, export, deletion, or availability acceptance.
+## GDPR legal basis matrix
 
-## Privacy and legal release gates
+> **Not legal advice:** This matrix is an engineering compliance preflight to
+> be reviewed and finalized by qualified privacy/legal counsel before any
+> public hosted release.
 
-No public hosted release may proceed until a documented privacy review is
-approved. With qualified privacy/legal review, determine and document:
+| Processing activity | Data categories | Proposed GDPR lawful basis | Data minimization & safeguards |
+|---|---|---|---|
+| Account authentication & session security | OIDC provider/issuer/subject HMAC digest, opaque principal ID, encrypted session cookies | **Contract (Art. 6(1)(b))** and **Legitimate Interest (Art. 6(1)(f))** for security/CSRF defense | No raw OIDC profile scraping; HMAC-keyed identity registry; loopback/HTTPS strict cookies |
+| Private family tree & membership collaboration | User-contributed genealogy records, relationships, branch/field grants, invitations | **Contract (Art. 6(1)(b))** for member's own account; **Explicit Consent (Art. 6(1)(a))** / household-exemption boundaries reviewed with counsel for living third-party relatives | Default-deny visibility; branch & field privacy policies; living-person and minor fields (`ProfileField.MinorDetails`) explicitly gated ([identity_and_membership_design.md](identity_and_membership_design.md)) |
+| Fee-free data portability export & account deletion | Authorized family slice (GEDCOM 7 / JSON archive), deletion request & non-PII tombstone | **Legal Obligation (Art. 6(1)(c))** (GDPR Arts. 17 & 20) and **Contract (Art. 6(1)(b))** | `$0` exit fee; privacy-filtered scope; audit logs record metadata only, never exported payloads |
+| Operational diagnostics & abuse prevention | Privacy-filtered latency, status codes, rate-limit counters (no names, emails, or query payloads) | **Legitimate Interest (Art. 6(1)(f))** (availability and security) | Remote OTLP disabled by default; zero PII in telemetry attributes or error messages |
+| Security & moderation audit trail | Opaque principal IDs, approval/revocation timestamps, decision outcomes | **Legitimate Interest (Art. 6(1)(f))** and **Legal Obligation (Art. 6(1)(c))** where applicable | Immutable append-only audit; opaque identifiers; bounded retention |
+| Optional user support / feedback | User-submitted support text | **Consent (Art. 6(1)(a))** or **Contract (Art. 6(1)(b))** | Opt-in only; instruct users not to paste real family trees into public issue trackers |
 
-- Controller/processor roles and a lawful basis for each purpose, including
-  account administration, family data, diagnostics, support, and any optional
-  analytics; do not assume one basis covers every purpose.
-- Clear notices, consent/objection choices where applicable, age/minor
-  safeguards, data minimization, access/correction/portability/erasure
-  workflows, and a way to exercise rights without publishing family records.
-- Retention periods for active data, account records, audit events, support
-  information, and backup copies; deletion propagation and any legal
-  exceptions; and tested, documented restoration behavior after deletion.
-- A data-processing agreement and subprocessors/security review where
-  processing on behalf of customers applies, plus breach response, access
-  controls, encryption, key management, and data-location decisions.
-- A costed, enforceable $0 hosting plan or explicit owner-approved exception,
-  published quotas and product terms, and evidence that export/deletion and
-  privacy controls are tested before exposure.
+## Data-subject rights handling (DSAR workflow)
 
-This is a release checklist, not legal advice or a determination of lawful
-basis, GDPR compliance, or DPA sufficiency. Until review and all required
-implementation/tests pass, keep hosted release and real-data use blocked and
+Before public hosted release, every data-subject right under GDPR Chapter III
+must have a tested, self-service or verified-support workflow completed within
+the statutory 1-month window (or shorter internal SLA):
+
+1. **Right of Access (Art. 15):** Authenticated members inspect their own
+   opaque principal ID, active family/branch memberships, field grants, and
+   download a fee-free `JsonAccountArchive` / `Gedcom7` bundle of their
+   authorized scope without disclosing hidden fields of other relatives.
+2. **Right to Rectification (Art. 16):** Members submit reviewed edits or
+   corrections through the governed change-proposal workflow; living subjects
+   may request correction of inaccurate facts concerning themselves.
+3. **Right to Erasure (Art. 17):** Self-service `AccountDeletionWorkflow`
+   immediately revokes sessions, grants, and pending invitations, erases
+   account credentials/preferences/drafts/export artifacts, applies the
+   documented shared-genealogy anonymization/preservation rule, and records an
+   opaque salted `AccountTombstone` so restoring an older backup never
+   reactivates deleted access. Living non-member relatives named in a family
+   tree must also have a documented takedown/redaction channel verified by
+   privacy review before hosted launch.
+4. **Right to Restriction & Objection (Arts. 18 & 21):** `MembershipState.Paused`
+   suspends active processing while preserving the member's fee-free export
+   right; non-essential diagnostics remain opt-in/disabled by default.
+5. **Right to Data Portability (Art. 20):** Unconditional `$0`-fee export in
+   standard GEDCOM 7 (`ExportFormat.Gedcom7`) and structured archive formats,
+   never blocked by billing, cancellation, suspension, or quota-exceeded state.
+6. **Minors & Living Individuals:** Living-person details and
+   `ProfileField.MinorDetails` stay hidden by default; public hosted release
+   requires counsel-approved age-of-digital-consent verification (GDPR Art. 8)
+   and guardian-consent controls.
+
+## Data retention schedule
+
+| Data category | Active retention | Post-deletion / post-revocation retention | Purge mechanism |
+|---|---|---|---|
+| Active family genealogy & memberships | While tenant and membership remain active | Principal link & account credentials erased immediately upon `AccountDeletionWorkflow` completion; shared historical stubs handled per documented family-retention notice | Transactional delete + key destruction / cryptographic erasure on full tenant deletion |
+| Auth sessions & antiforgery tokens | Short-lived session lifetime | **0 seconds** (revoked immediately in `SessionsAndGrantsRevoked`) | Session invalidation + key rotation |
+| Pending invitations | Bounded invite expiry (max 14 days recommended) | **0 seconds** on revocation or account deletion | Transactional delete |
+| Export artifacts (temporary archives) | Immediate stream or <= 24 hours temporary staging | **0 seconds** on account deletion | Immediate purge; never logged |
+| Encrypted backups (`familytree-backups`) | Rolling bounded window (e.g., 7–30 days; max 90 days enforced by `AccountDeletionWorkflow.MaxBackupRetentionDays`) | Aged out automatically at `BackupExpiryUtc`; tombstones block access resurrection during the window | Automated expiry purge + `IsBackupRetentionExpired` check |
+| Deleted-account tombstones (`AccountTombstone`) | N/A | Retained **only** until `BackupExpiryUtc` (`completedAtUtc + BackupRetentionDays`, max 90 days), containing only an opaque salted hash (zero PII) so snapshots created before cleanup finishes cannot resurrect deleted access | Purged once all pre-erasure backups expire |
+| Privacy-filtered operational telemetry & security audit logs | Bounded 30–90 days (no PII, no genealogy content) | Retained up to 90 days strictly for security/abuse investigation unless legal hold applies | Automated TTL deletion |
+
+## Data Processing Agreement (DPA) & subprocessor checklist
+
+Required before offering hosted accounts to families or organizations under
+GDPR Art. 28:
+
+- [ ] **Controller / Processor allocation documented:** Clarify where the
+  operator acts as independent controller (account/billing/security) vs.
+  processor (hosted family workspace data) and evaluate GDPR Art. 2(2)(c)
+  household-exemption boundaries with legal counsel.
+- [ ] **Zero unapproved subprocessors:** Maintain a public, versioned
+  subprocessor register (name, purpose, region, transfer mechanism, DPA link)
+  with advance notice before adding or replacing any subprocessor. Currently
+  **none** are approved for hosted production.
+- [ ] **Technical & organizational measures (TOMs):** Document encryption in
+  transit (TLS 1.3), encryption at rest, per-tenant key separation
+  (`EncryptionKeyScopeId`), least-privilege non-root containers, read-only root
+  filesystems, and zero-PII logging.
+- [ ] **Data residency & cross-border transfers:** Document hosting region(s)
+  and, where applicable, adequacy decisions or EU Standard Contractual Clauses
+  (SCCs) + Transfer Impact Assessment (TIA).
+- [ ] **Incident & breach notification:** Establish a tested incident response
+  runbook supporting GDPR Art. 33 (72-hour supervisory authority notification)
+  and Art. 34 (prompt affected-user notification without undue delay).
+- [ ] **Termination, return, and deletion:** Guarantee fee-free full export
+  before termination and verifiable deletion of primary data + scheduled backup
+  expiry after termination.
+- [ ] **Audit & transparency rights:** Define how security summaries,
+  open-source verification, and audit inquiries are handled.
+
+## Pre-launch privacy and security review gates
+
+Hosted alpha or real-family use remains **blocked** until every gate below is
+recorded with verifiable evidence:
+
+- [ ] **M02 Private MVP accepted (#90):** Verified OIDC login, transactional
+  membership/branch/person/field grants, audited mutations, and private web UI.
+- [ ] **Encrypted SQLite backup/restore accepted (#109):** Linux and Windows
+  ACL/symlink/restore verification complete and recorded.
+- [ ] **Measured coverage gate met:** `>=95%` source lines and `>=90%` source
+  branches overall and per executable component (including `FamilyTree.Domain`
+  isolation/quota/portability/deletion contracts).
+- [ ] **Adversarial multi-tenant testing passed:** Cross-tenant ID
+  substitution, storage-key traversal, client hint spoofing, quota overflow,
+  export paywall rejection, and deletion non-resurrection tests pass at domain
+  and (when wired) HTTP/persistence layers.
+- [ ] **Independent security & privacy review completed:** Threat model,
+  privacy notice, GDPR lawful basis matrix, minor/living-person rules, and DPA
+  reviewed and approved.
+- [ ] **Explicit owner cost & launch approval:** Written approval of hosting
+  architecture (`$0`-incremental or explicit hard-capped exception), final
+  quota numbers, and product version bump out of `0.1.0`.
+
+Until all gates pass, keep hosted deployment and real-family data disabled and
 keep issue #16 open.
+

@@ -1,0 +1,99 @@
+# LOCAL SELF-HOSTED ONLY (#16).
+# Loopback-bound (127.0.0.1), $0 incremental hosting, zero paid services.
+# Private API endpoints remain fail-closed by default; synthetic data only until
+# M02 MVP acceptance, security/privacy review, and explicit owner approval.
+
+services:
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: api
+    ports:
+      - "127.0.0.1:5181:8080"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+    volumes:
+      - familytree-data:/var/lib/familytree
+    environment:
+      ASPNETCORE_ENVIRONMENT: Production
+      ASPNETCORE_URLS: http://+:8080
+      FAMILYTREE_PRIVATE_API_ENABLED: "false"
+      FAMILYTREE_OTLP_ENABLED: "false"
+    networks:
+      - familytree-local
+    restart: "no"
+
+  web:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: web
+    ports:
+      - "127.0.0.1:5182:8080"
+    depends_on:
+      api:
+        condition: service_healthy
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+    environment:
+      ASPNETCORE_ENVIRONMENT: Production
+      ASPNETCORE_URLS: http://+:8080
+      FAMILYTREE_OTLP_ENABLED: "false"
+    networks:
+      - familytree-local
+    restart: "no"
+
+  # On-demand encrypted SQLite backup/restore CLI sharing the same codebase.
+  # Invoke via: docker compose --profile recovery run --rm recovery backup|restore ...
+  # Store the 32-byte backup key externally outside both volumes.
+  recovery:
+    profiles:
+      - recovery
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: recovery
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+    volumes:
+      - familytree-data:/var/lib/familytree
+      - familytree-backups:/var/backups/familytree
+      - familytree-restore:/var/lib/familytree-restore
+      - type: bind
+        # Set FAMILYTREE_BACKUP_KEY_FILE to an external 32-byte key file before running
+        # --profile recovery; unset defaults to /dev/null (0 bytes) which fails closed.
+        # On native Linux with rootful Docker, the recovery container runs as $APP_UID
+        # (1654) with all capabilities dropped; grant narrowly scoped read-only access
+        # to UID 1654 (POSIX ACL or dedicated 0400 ownership, never world-readable)
+        # per docs/self_hosted_local.md.
+        source: ${FAMILYTREE_BACKUP_KEY_FILE:-/dev/null}
+        target: /run/secrets/backup.key
+        read_only: true
+    networks:
+      - familytree-local
+    restart: "no"
+
+volumes:
+  familytree-data:
+  familytree-backups:
+  familytree-restore:
+
+networks:
+  familytree-local:
+    driver: bridge
