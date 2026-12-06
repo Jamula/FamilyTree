@@ -231,6 +231,9 @@ public static class FamilyTelemetry
         AiTokens.Add(tokens);
     }
 
+    internal static bool IsAllowedDisplayName(string? displayName) =>
+        displayName is "familytree.http" or "familytree.workflow";
+
     internal static bool IsAllowedTag(string key, object? value) => value is string text && key switch
     {
         "familytree.operation" => text is "health" or "capabilities" or "genealogy" or "other",

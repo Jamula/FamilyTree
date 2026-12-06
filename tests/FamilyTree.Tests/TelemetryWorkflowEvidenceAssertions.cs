@@ -192,6 +192,24 @@ internal static class TelemetryWorkflowEvidenceAssertions
             InstrumentedGedcomWorkflow.ExportAuthorizedPreviewAsync(
                 viewerId, null!, [], allowAllAuth).GetAwaiter().GetResult(),
             "unexpected GEDCOM export exception categorized safely");
+        Expect<ArgumentNullException>(() =>
+            InstrumentedGedcomWorkflow.ExportAuthorizedPreviewAsync(
+                viewerId, [visiblePerson], [], null!).GetAwaiter().GetResult(),
+            "null authorization on GEDCOM export categorized safely");
+        var beforeAuthFaultCount = gedcomValidations.Count;
+        Expect<InvalidOperationException>(() =>
+            InstrumentedGedcomWorkflow.ExportAuthorizedPreviewAsync(
+                viewerId, [visiblePerson], [],
+                new ThrowingAuthorization(new InvalidOperationException("secret-auth-db-error")))
+                .GetAwaiter().GetResult(),
+            "authorization infrastructure InvalidOperationException propagates");
+        Check(gedcomValidations.Skip(beforeAuthFaultCount).Single()
+            .Contains("familytree.failure_category:unexpected", StringComparison.Ordinal),
+            "authorization infrastructure InvalidOperationException must classify as unexpected, not invalid_format");
+        var exportWithLink = InstrumentedGedcomWorkflow.ExportAuthorizedPreviewAsync(
+            viewerId, [visiblePerson, hiddenPerson], [visibleLink], allowAllAuth).GetAwaiter().GetResult();
+        Check(exportWithLink.Contains("1 CHIL", StringComparison.Ordinal),
+            "authorized GEDCOM export exercises relationship authorization tracker");
 
         var sliceExport = InstrumentedGedcomWorkflow.ExportSyntheticSlice(
             new TrustedSyntheticGedcomProjection(validSlice.Proposal!.Graph));
@@ -268,13 +286,9 @@ internal static class TelemetryWorkflowEvidenceAssertions
         var optOutResult = InstrumentedAiWorkflow.TrySuggestAsync(
             fakeProvider, aiInput, explicitOptIn: false, permissionChecked: true).GetAwaiter().GetResult();
         Check(optOutResult is null, "opt-out AI returns null");
-        var aiDefaultCount = InstrumentedAiWorkflow.TrySuggestAsync(
+        var aiNoCounter = InstrumentedAiWorkflow.TrySuggestAsync(
             fakeProvider, aiInput, explicitOptIn: true, permissionChecked: true).GetAwaiter().GetResult();
-        Check(aiDefaultCount is not null, "opted-in synthetic AI succeeds");
-        var aiEmptyContext = InstrumentedAiWorkflow.TrySuggestAsync(
-            fakeProvider, new SyntheticSuggestionInput("", "secret-ai-prompt-marker"),
-            explicitOptIn: true, permissionChecked: true).GetAwaiter().GetResult();
-        Check(aiEmptyContext is not null, "empty context token estimation succeeds");
+        Check(aiNoCounter is not null, "opted-in synthetic AI without tokenizer callback succeeds without fabricating token count");
         var aiCustomCount = InstrumentedAiWorkflow.TrySuggestAsync(
             fakeProvider, aiInput, explicitOptIn: true, permissionChecked: true,
             tokenCounter: (_, _) => 42).GetAwaiter().GetResult();
@@ -283,6 +297,19 @@ internal static class TelemetryWorkflowEvidenceAssertions
             fakeProvider, aiInput, explicitOptIn: true, permissionChecked: true,
             tokenCounter: (_, _) => -7).GetAwaiter().GetResult();
         Check(aiClampedCount is not null, "negative custom token count clamped safely");
+        var beforeCounterThrowWorkflowCount = workflowCounts.Count;
+        var beforeCounterThrowSpanCount = spans.Count;
+        Expect<InvalidOperationException>(() =>
+            InstrumentedAiWorkflow.TrySuggestAsync(
+                fakeProvider, aiInput, explicitOptIn: true, permissionChecked: true,
+                tokenCounter: (_, _) => throw new InvalidOperationException("secret-ai-prompt-marker"))
+                .GetAwaiter().GetResult(),
+            "throwing tokenCounter propagates");
+        Check(workflowCounts.Skip(beforeCounterThrowWorkflowCount).Single() ==
+              "familytree.workload:ai|familytree.outcome:failed",
+            "throwing tokenCounter must record failed workflow outcome");
+        Check(spans.Skip(beforeCounterThrowSpanCount).Single().Status == ActivityStatusCode.Error,
+            "throwing tokenCounter must mark span error");
         Expect<InvalidOperationException>(() =>
             InstrumentedAiWorkflow.TrySuggestAsync(
                 new DisabledGenealogySuggestionProvider(), aiInput, explicitOptIn: true, permissionChecked: true)
@@ -389,7 +416,7 @@ internal static class TelemetryWorkflowEvidenceAssertions
             "all bounded moderation outcomes exercised");
         Check(moderationAuditTotal == store.Audit.Count && moderationAuditTotal == 3,
             "aggregate moderation audit count matches actual created audit entries only");
-        Check(aiTokenTotal == 42 + 4 + 2, "AI token counter records numeric token totals only");
+        Check(aiTokenTotal == 42, "AI token counter records provider/tokenizer-supplied numeric totals only");
 
         // Assert zero leakage across ALL captured metrics and spans
         var forbiddenIds = new[]
@@ -485,9 +512,30 @@ internal static class TelemetryWorkflowEvidenceAssertions
             baggageTainted.SetBaggage("private.user", "secret-baggage-marker");
         }
 
-        Check(observed.Count == 3, "all three spans reached post-scrubber processor");
+        // Adversarial span whose DisplayName is mutated to a private value -> scrubber must sanitize and drop it
+        using (var displayNameTainted = FamilyTelemetry.StartWorkflow(FamilyWorkload.GraphTraversal))
+        {
+            Check(displayNameTainted is not null, "display-name-tainted span started");
+            displayNameTainted.DisplayName = "HiddenRelativeMarker";
+        }
+
+        // Adversarial span carrying an ActivityLink with sensitive link attributes and tracestate -> scrubber must drop it
+        var poisonedLink = new ActivityLink(
+            new ActivityContext(
+                ActivityTraceId.CreateRandom(),
+                ActivitySpanId.CreateRandom(),
+                ActivityTraceFlags.Recorded,
+                traceState: "private=secret-tracestate-marker"),
+            new ActivityTagsCollection { ["person.name"] = "HiddenRelativeMarker" });
+        using (var linkTainted = FamilyTelemetry.ActivitySource.StartActivity(
+            "familytree.workflow", ActivityKind.Internal, parentContext: default, links: [poisonedLink]))
+        {
+            Check(linkTainted is not null, "link-tainted span started");
+        }
+
+        Check(observed.Count == 5, "all five spans reached post-scrubber processor");
         var scrubbed = observed[0];
-        Check(scrubbed.Recorded, "scrubbed span without events/baggage stays recorded");
+        Check(scrubbed.Recorded, "scrubbed span without events/baggage/links stays recorded");
         Check(scrubbed.TraceStateString is null, "scrubber cleared tracestate");
         Check(scrubbed.StatusDescription is null, "scrubber cleared status description");
         var remainingTags = scrubbed.TagObjects.ToDictionary(t => t.Key, t => t.Value?.ToString(), StringComparer.Ordinal);
@@ -509,6 +557,9 @@ internal static class TelemetryWorkflowEvidenceAssertions
 
         Check(!observed[1].Recorded, "scrubber dropped span containing exception event");
         Check(!observed[2].Recorded, "scrubber dropped span containing baggage");
+        Check(!observed[3].Recorded && observed[3].DisplayName == "familytree.scrubbed",
+            "scrubber sanitized and dropped span with non-allowlisted display name");
+        Check(!observed[4].Recorded, "scrubber dropped span containing unsanitized ActivityLink");
     }
 
     private static void VerifyRemoteGuardAndMisconfigurations()

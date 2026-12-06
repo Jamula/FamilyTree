@@ -98,17 +98,18 @@ public static class InstrumentedGedcomWorkflow
     {
         var timer = Stopwatch.StartNew();
         using var activity = FamilyTelemetry.StartWorkflow(FamilyWorkload.GedcomExport);
+        var trackedAuth = authorization is null ? null : new AuthorizerFaultTracker(authorization);
         try
         {
             var exported = await GedcomSevenSubset.ExportAuthorizedPreviewAsync(
-                viewer, people, relations, authorization, cancellationToken);
+                viewer, people, relations, trackedAuth!, cancellationToken);
             Record(activity, FamilyWorkload.GedcomExport, FamilyOutcome.Allowed,
                 GedcomFailureCategory.None, timer.Elapsed);
             return exported;
         }
         catch (Exception ex)
         {
-            var (outcome, category) = ClassifyException(ex);
+            var (outcome, category) = ClassifyException(ex, trackedAuth?.Faulted == true);
             Record(activity, FamilyWorkload.GedcomExport, outcome, category, timer.Elapsed);
             throw;
         }
@@ -129,7 +130,7 @@ public static class InstrumentedGedcomWorkflow
         }
         catch (Exception ex)
         {
-            var (outcome, category) = ClassifyException(ex);
+            var (outcome, category) = ClassifyException(ex, authorizerFaulted: false);
             Record(activity, FamilyWorkload.GedcomExport, outcome, category, timer.Elapsed);
             throw;
         }
@@ -152,12 +153,16 @@ public static class InstrumentedGedcomWorkflow
             ? GedcomFailureCategory.BoundsExceeded
             : GedcomFailureCategory.InvalidFormat;
 
-    private static (FamilyOutcome Outcome, GedcomFailureCategory Category) ClassifyException(Exception ex) => ex switch
+    private static (FamilyOutcome Outcome, GedcomFailureCategory Category) ClassifyException(
+        Exception ex,
+        bool authorizerFaulted = false) => ex switch
     {
         OperationCanceledException => (FamilyOutcome.Failed, GedcomFailureCategory.Cancelled),
         UnauthorizedAccessException => (FamilyOutcome.Denied, GedcomFailureCategory.Unauthorized),
-        InvalidOperationException => (FamilyOutcome.Failed,
-            IsBoundsMessage(ex.Message) ? GedcomFailureCategory.BoundsExceeded : GedcomFailureCategory.InvalidFormat),
+        InvalidOperationException when !authorizerFaulted && IsBoundsMessage(ex.Message) =>
+            (FamilyOutcome.Failed, GedcomFailureCategory.BoundsExceeded),
+        InvalidOperationException when !authorizerFaulted && IsFormatValidationMessage(ex.Message) =>
+            (FamilyOutcome.Failed, GedcomFailureCategory.InvalidFormat),
         _ => (FamilyOutcome.Failed, GedcomFailureCategory.Unexpected)
     };
 
@@ -166,6 +171,28 @@ public static class InstrumentedGedcomWorkflow
         message.Contains("line count", StringComparison.OrdinalIgnoreCase) ||
         message.Contains("absent", StringComparison.OrdinalIgnoreCase) ||
         message.Contains("safe bounds", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsFormatValidationMessage(string message) =>
+        message.Contains("GEDCOM", StringComparison.OrdinalIgnoreCase) ||
+        message.Contains("malformed", StringComparison.OrdinalIgnoreCase) ||
+        message.Contains("display name cannot be safely exported", StringComparison.OrdinalIgnoreCase);
+
+    private sealed class AuthorizerFaultTracker(IFamilyAuthorization inner) : IFamilyAuthorization
+    {
+        public bool Faulted { get; private set; }
+
+        public Task<bool> CanSeePersonAsync(Guid viewerId, Guid personId, CancellationToken cancellationToken = default) =>
+            TrackAsync(() => inner.CanSeePersonAsync(viewerId, personId, cancellationToken));
+
+        public Task<bool> CanSeeRelationshipAsync(Guid viewerId, Relationship relationship, CancellationToken cancellationToken = default) =>
+            TrackAsync(() => inner.CanSeeRelationshipAsync(viewerId, relationship, cancellationToken));
+
+        private async Task<bool> TrackAsync(Func<Task<bool>> call)
+        {
+            try { return await call(); }
+            catch { Faulted = true; throw; }
+        }
+    }
 }
 
 /// <summary>
@@ -282,10 +309,10 @@ public static class InstrumentedAiWorkflow
             }
             else
             {
+                // Record only provider/tokenizer-derived token counts. Compute
+                // tokens before marking Allowed so a throwing callback records Failed.
+                tokens = tokenCounter is null ? 0 : Math.Max(0L, tokenCounter(input, result));
                 outcome = FamilyOutcome.Allowed;
-                tokens = tokenCounter is null
-                    ? EstimateTokens(input, result)
-                    : Math.Max(0L, tokenCounter(input, result));
             }
 
             return result;
@@ -324,12 +351,4 @@ public static class InstrumentedAiWorkflow
             FamilyTelemetry.RecordAiRequest(outcome, timer.Elapsed, tokens: 0);
         }
     }
-
-    private static long EstimateTokens(SyntheticSuggestionInput input, GeneratedSuggestion suggestion) =>
-        CountWords(input.FictionalContext) + CountWords(input.Prompt) + CountWords(suggestion.DraftText);
-
-    private static long CountWords(string? text) =>
-        string.IsNullOrWhiteSpace(text)
-            ? 0
-            : text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).LongLength;
 }

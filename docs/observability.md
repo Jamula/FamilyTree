@@ -35,7 +35,7 @@ All five product workflow domains have bounded, privacy-safe wrappers in `src/Fa
 
 ## Defense-in-depth scrubbing and isolation
 - **Ambient context fail-closed:** `FamilyTelemetry.Start` and `FamilyTelemetry.StartWorkflow` return `null` when ambient `Activity.Current` carries inbound `Baggage` or non-empty `TraceStateString`.
-- **Span scrubber (`FamilyTelemetryScrubberProcessor`):** Registered before the OTLP exporter whenever OTLP is enabled. It strips any non-allowlisted tag key or value, clears `TraceStateString` and `StatusDescription`, and drops spans (clears `ActivityTraceFlags.Recorded`) if any `ActivityEvent` (such as an exception event) or `Baggage` was attached. Disabling the scrubber (`FAMILYTREE_OTLP_SCRUBBER_ENABLED=false`) fails startup closed.
+- **Span scrubber (`FamilyTelemetryScrubberProcessor`):** Registered before the OTLP exporter whenever OTLP is enabled. It strips any non-allowlisted tag key or value, clears `TraceStateString` and `StatusDescription`, sanitizes and drops spans with non-allowlisted `DisplayName`, and drops spans (clears `ActivityTraceFlags.Recorded`) if any `ActivityEvent` (such as an exception event), `ActivityLink`, or `Baggage` was attached. Disabling the scrubber (`FAMILYTREE_OTLP_SCRUBBER_ENABLED=false`) fails startup closed.
 - **No SDK log export:** `AddFamilyTreeObservability` never attaches an OpenTelemetry `ILoggerProvider`. Application logs and exception messages are never exported over OTLP.
 
 ## Forbidden information

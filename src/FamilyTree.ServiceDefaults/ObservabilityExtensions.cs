@@ -12,7 +12,7 @@ namespace FamilyTree.ServiceDefaults;
 /// <summary>
 /// Defense-in-depth span scrubber registered before OTLP export. Strips any
 /// non-allowlisted tag, status description, or tracestate and drops spans that
-/// carry events (such as raw exception details) or ambient baggage.
+/// carry non-allowlisted display names, links, events, or ambient baggage.
 /// </summary>
 public sealed class FamilyTelemetryScrubberProcessor : BaseProcessor<Activity>
 {
@@ -21,7 +21,13 @@ public sealed class FamilyTelemetryScrubberProcessor : BaseProcessor<Activity>
         if (data is null)
             return;
 
-        if (data.Events.Any() || data.Baggage.Any())
+        if (!FamilyTelemetry.IsAllowedDisplayName(data.DisplayName))
+        {
+            data.DisplayName = "familytree.scrubbed";
+            data.ActivityTraceFlags &= ~ActivityTraceFlags.Recorded;
+        }
+
+        if (data.Events.Any() || data.Baggage.Any() || data.Links.Any())
             data.ActivityTraceFlags &= ~ActivityTraceFlags.Recorded;
 
         if (!string.IsNullOrEmpty(data.TraceStateString))
