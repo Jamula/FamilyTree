@@ -225,14 +225,18 @@ public sealed class PrivateTreeApiClient(HttpClient http, PrivateTreeModeOptions
     }
 
     public async Task<bool> EnsureRegisteredAsync(
+        HttpContext context, CancellationToken cancellationToken) =>
+        (await EnsureRegisteredPrincipalAsync(context, cancellationToken)).HasValue;
+
+    public async Task<Guid?> EnsureRegisteredPrincipalAsync(
         HttpContext context, CancellationToken cancellationToken)
     {
         using var response = await SendProtectedWriteAsync(
             context, HttpMethod.Post, "api/v1/me", null, cancellationToken);
         if (response is null || response.StatusCode != HttpStatusCode.OK)
-            return false;
+            return null;
 
-        return await ReadGuidPropertyAsync(response, "principalId", cancellationToken) is not null;
+        return await ReadGuidPropertyAsync(response, "principalId", cancellationToken);
     }
 
     public async Task<PrivateTreeApiResult<AuthorizedTreeProjection>> ReadTreeAsync(

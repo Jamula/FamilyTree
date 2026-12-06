@@ -155,7 +155,10 @@ internal static class WebPrivateEditingAndCoverageAssertions
         public Guid ProposalId { get; } = Guid.NewGuid();
         public Guid RelProposalId { get; } = Guid.NewGuid();
         public Guid ClaimId { get; } = Guid.NewGuid();
+        public Guid OwnClaimId { get; } = Guid.NewGuid();
+        public Guid ViewerPrincipalId { get; } = Guid.Parse("11111111-1111-1111-1111-111111111111");
         public Guid ClaimantPrincipalId { get; } = Guid.NewGuid();
+        public Guid UnreadableRelProposalId { get; } = Guid.NewGuid();
         public Guid NextPeopleCursor { get; } = Guid.NewGuid();
         public Guid NextRelCursor { get; } = Guid.NewGuid();
         public Guid NextApprovedCursor { get; } = Guid.NewGuid();
@@ -262,18 +265,18 @@ internal static class WebPrivateEditingAndCoverageAssertions
                             branchId = BranchId,
                             fromPersonId = CenterId,
                             toPersonId = ChildId,
-                            kind = "Parent",
-                            label = (string?)null,
+                            kind = "Other",
+                            label = "Godparent",
                             category = "Genealogical",
                             citation = "Synthetic Chronicle 1950",
                             startDate = (DateOnly?)new DateOnly(1950, 1, 1),
-                            endDate = (DateOnly?)null
+                            endDate = (DateOnly?)new DateOnly(1999, 12, 31)
                         },
                         contentUnreadable = false
                     },
                     new
                     {
-                        proposalId = Guid.NewGuid(),
+                        proposalId = UnreadableRelProposalId,
                         submittedBy = Guid.NewGuid(),
                         provenance = (object?)null,
                         contentUnreadable = true
@@ -348,6 +351,12 @@ internal static class WebPrivateEditingAndCoverageAssertions
                     {
                         id = ClaimId, familyId = FamilyId, branchId = BranchId,
                         personId = CenterId, principalId = ClaimantPrincipalId,
+                        state = "Pending", reviewedBy = (Guid?)null
+                    },
+                    new
+                    {
+                        id = OwnClaimId, familyId = FamilyId, branchId = BranchId,
+                        personId = ChildId, principalId = ViewerPrincipalId,
                         state = "Pending", reviewedBy = (Guid?)null
                     }
                 ];
@@ -523,17 +532,24 @@ internal static class WebPrivateEditingAndCoverageAssertions
             Check(html.Contains("Moderation inbox updated.", StringComparison.Ordinal) &&
                 html.Contains("Synthetic Pending Relative", StringComparison.Ordinal) &&
                 html.Contains("Synthetic Chronicle 1950", StringComparison.Ordinal) &&
+                html.Contains("[Godparent]", StringComparison.Ordinal) &&
+                html.Contains("(1950-01-01 to 1999-12-31)", StringComparison.Ordinal) &&
+                html.Contains($"<code>{handler.CenterId:D}</code> to <code>{handler.ChildId:D}</code>", StringComparison.Ordinal) &&
                 html.Contains("Unreadable proposal content", StringComparison.Ordinal) &&
+                html.Contains("Requires quarantine", StringComparison.Ordinal) &&
+                !html.Contains($"name='proposalId' value='{handler.UnreadableRelProposalId:D}'", StringComparison.Ordinal) &&
                 html.Contains("Synthetic Approved Ledger", StringComparison.Ordinal) &&
                 html.Contains(handler.ClaimId.ToString("D"), StringComparison.Ordinal) &&
                 html.Contains(handler.BranchId.ToString("D"), StringComparison.Ordinal) &&
-                html.Contains(handler.CenterId.ToString("D"), StringComparison.Ordinal) &&
                 html.Contains(handler.ClaimantPrincipalId.ToString("D"), StringComparison.Ordinal) &&
+                !html.Contains($"name='action' value='withdraw-claim'/><input type='hidden' name='claimId' value='{handler.ClaimId:D}'", StringComparison.Ordinal) &&
+                html.Contains($"name='claimId' value='{handler.OwnClaimId:D}'><button type='submit'>Withdraw</button>", StringComparison.Ordinal) &&
+                !html.Contains($"name='claimId' value='{handler.OwnClaimId:D}'><input type='hidden' name='decision'", StringComparison.Ordinal) &&
                 html.Contains("Next page of person proposals", StringComparison.Ordinal) &&
                 html.Contains("Next page of relationship proposals", StringComparison.Ordinal) &&
                 html.Contains("Next page of approved relationships", StringComparison.Ordinal) &&
                 html.Contains("Next page of profile claims", StringComparison.Ordinal),
-                "moderation inbox renders pending items, claimant/target profile IDs, and next-page pagination controls");
+                "moderation inbox renders provenance, suppresses review on unreadable rows, scopes withdraw to own claim, and renders next-page controls");
         }
         using (var pagedInbox = await PostFormAsync(client, Merge(baseScope, new()
         {
@@ -550,6 +566,20 @@ internal static class WebPrivateEditingAndCoverageAssertions
                 handler.CallsWithQuery.Any(c => c.Contains($"/relationships/approved?after={handler.NextApprovedCursor:D}", StringComparison.Ordinal)) &&
                 handler.CallsWithQuery.Any(c => c.Contains("/profile-claims?cursor=synthetic-claim-cursor-2", StringComparison.Ordinal)),
                 "inbox pagination forwards all cursors to the live API routes");
+        }
+
+        // Empty page with non-null nextCursor still renders pagination controls!
+        handler.IncludeEmptyInbox = true;
+        using (var emptyWithCursor = await PostFormAsync(client, Merge(baseScope, new() { ["action"] = "load-inbox" }),
+            token, antiCookie, SessionCookie))
+        {
+            var html = await emptyWithCursor.Content.ReadAsStringAsync();
+            Check(html.Contains("No pending person proposals.", StringComparison.Ordinal) &&
+                html.Contains("Next page of person proposals", StringComparison.Ordinal) &&
+                html.Contains("Next page of relationship proposals", StringComparison.Ordinal) &&
+                html.Contains("Next page of approved relationships", StringComparison.Ordinal) &&
+                html.Contains("Next page of profile claims", StringComparison.Ordinal),
+                "empty inbox page with non-null cursor still exposes next-page controls");
         }
         handler.IncludeNextCursors = false;
 
