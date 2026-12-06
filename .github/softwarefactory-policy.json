@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "repository": "Jamula/FamilyTree",
+  "defaultBranch": "main",
+  "mergeMethod": "squash",
+  "mode": "disabled",
+  "killSwitch": true,
+  "checks": [
+    {
+      "name": "build-test",
+      "appId": 15368
+    }
+  ],
+  "reviewers": [
+    "cyrusjamula"
+  ],
+  "coverage": {
+    "line": 95,
+    "branch": 90
+  },
+  "owners": [
+    {
+      "prefix": ".github/",
+      "owner": "cyrusjamula"
+    }
+  ],
+  "maxActive": 1,
+  "creditLimit": 100,
+  "riskClasses": [
+    "low",
+    "high"
+  ]
+}
