@@ -1,5 +1,7 @@
 <Solution>
   <Folder Name="/src/">
+    <Project Path="src/FamilyTree.DevCert/FamilyTree.DevCert.csproj" />
+    <Project Path="src/FamilyTree.DevGoogle/FamilyTree.DevGoogle.csproj" />
     <Project Path="src/FamilyTree.Domain/FamilyTree.Domain.csproj" />
     <Project Path="src/FamilyTree.Persistence/FamilyTree.Persistence.csproj" />
     <Project Path="src/FamilyTree.SyntheticDemo/FamilyTree.SyntheticDemo.csproj" />
@@ -10,6 +12,8 @@
     <Project Path="src/FamilyTree.Web/FamilyTree.Web.csproj" />
   </Folder>
   <Folder Name="/tests/">
+    <Project Path="tests/FamilyTree.DevCert.Tests/FamilyTree.DevCert.Tests.csproj" />
+    <Project Path="tests/FamilyTree.DevGoogle.Tests/FamilyTree.DevGoogle.Tests.csproj" />
     <Project Path="tests/FamilyTree.Tests/FamilyTree.Tests.csproj" />
     <Project Path="tests/FamilyTree.RecoveryTests/FamilyTree.RecoveryTests.csproj" />
   </Folder>
