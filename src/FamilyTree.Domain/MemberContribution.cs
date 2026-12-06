@@ -76,6 +76,15 @@ public sealed class MemberContribution
             mediaOwnerConsentVerified, moderatorApproved: true, viewerHasFieldPermission,
             subjectIsMinor, guardianConsentVerified);
 
+    public bool CanPublishStoryOrEvent(bool subjectConsentVerified,
+        bool viewerHasFieldPermission, bool subjectIsMinor,
+        bool guardianConsentVerified) =>
+        Kind != MemberContributionKind.Photo &&
+        Status == MemberContributionStatus.Approved &&
+        GratitudePrivacyGate.CanPublishContribution(subjectConsentVerified,
+            moderatorApproved: true, viewerHasFieldPermission,
+            subjectIsMinor, guardianConsentVerified);
+
     public string RevealToTrustedSubmitter(Guid verifiedPrincipal) =>
         verifiedPrincipal == ContributorPrincipalId
             ? _privateDetails : throw new UnauthorizedAccessException("Contribution details denied.");

@@ -61,7 +61,14 @@ public sealed class PrivateFeedback
             moderatorFamily != FamilyId || !canModerate || !submitterConsented ||
             Disposition != FeedbackDisposition.Triaged)
             throw new UnauthorizedAccessException("Public escalation denied.");
-        var category = Topic.ToString();
+        return CreateCannedDraft(Topic);
+    }
+
+    public static SafePublicIssueDraft CreateCannedDraft(FeedbackTopic topic)
+    {
+        if (!Enum.IsDefined(topic))
+            throw new ArgumentException("Feedback topic is invalid.", nameof(topic));
+        var category = topic.ToString();
         return new SafePublicIssueDraft(
             $"[Feedback] {category} follow-up",
             $"An internal reviewer approved a {category.ToLowerInvariant()} follow-up. " +
