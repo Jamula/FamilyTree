@@ -237,13 +237,19 @@ public sealed class PrivateTreeApiClient(HttpClient http, PrivateTreeModeOptions
 
     public async Task<PrivateTreeApiResult<AuthorizedTreeProjection>> ReadTreeAsync(
         HttpContext context, Guid familyId, Guid branchId, Guid centerId,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        int above = 4, int below = 4,
+        bool spouses = true, bool siblings = true, bool social = false)
     {
         if (!CanConnect(context) || familyId == Guid.Empty || branchId == Guid.Empty ||
-            centerId == Guid.Empty)
+            centerId == Guid.Empty || above is < 0 or > 8 || below is < 0 or > 8)
             return Unavailable<AuthorizedTreeProjection>();
 
-        var path = $"api/v1/families/{familyId:D}/branches/{branchId:D}/tree/{centerId:D}";
+        var path = $"api/v1/families/{familyId:D}/branches/{branchId:D}/tree/{centerId:D}" +
+            $"?above={above}&below={below}" +
+            $"&spouses={(spouses ? "true" : "false")}" +
+            $"&siblings={(siblings ? "true" : "false")}" +
+            $"&social={(social ? "true" : "false")}";
         using var response = await SendGetSafeAsync(path, GetSessionCookie(context), cancellationToken);
         if (response is null)
             return Unavailable<AuthorizedTreeProjection>();
@@ -335,16 +341,19 @@ public sealed class PrivateTreeApiClient(HttpClient http, PrivateTreeModeOptions
     }
 
     public async Task<PrivateTreeApiResult<PrivatePersonProposalPage>> ListPendingPersonProposalsAsync(
-        HttpContext context, Guid familyId, Guid branchId, CancellationToken cancellationToken)
+        HttpContext context, Guid familyId, Guid branchId, CancellationToken cancellationToken,
+        Guid? after = null)
     {
-        if (!CanConnect(context) || familyId == Guid.Empty || branchId == Guid.Empty)
+        if (!CanConnect(context) || familyId == Guid.Empty || branchId == Guid.Empty ||
+            after == Guid.Empty)
             return Unavailable<PrivatePersonProposalPage>();
 
         if (!(await GetCapabilitiesAsync(cancellationToken)).MutationCapabilities
                 .Contains(PrivateTreeMutationCapability.PersonReview))
             return Unavailable<PrivatePersonProposalPage>();
 
-        var path = $"api/v1/families/{familyId:D}/branches/{branchId:D}/people/proposals";
+        var path = $"api/v1/families/{familyId:D}/branches/{branchId:D}/people/proposals" +
+            (after is { } cursor ? $"?after={cursor:D}" : "");
         using var response = await SendGetSafeAsync(path, GetSessionCookie(context), cancellationToken);
         if (response is null)
             return Unavailable<PrivatePersonProposalPage>();
@@ -431,18 +440,20 @@ public sealed class PrivateTreeApiClient(HttpClient http, PrivateTreeModeOptions
     }
 
     public Task<PrivateTreeApiResult<PrivateRelationshipProposalPage>> ListPendingRelationshipProposalsAsync(
-        HttpContext context, Guid familyId, Guid branchId, CancellationToken cancellationToken) =>
+        HttpContext context, Guid familyId, Guid branchId, CancellationToken cancellationToken,
+        Guid? after = null) =>
         ListRelationshipReviewPageAsync(context, familyId, branchId,
             PrivateTreeMutationCapability.RelationshipReview,
             $"api/v1/families/{familyId:D}/branches/{branchId:D}/relationships/proposals",
-            cancellationToken);
+            after, cancellationToken);
 
     public Task<PrivateTreeApiResult<PrivateRelationshipProposalPage>> ListApprovedRelationshipsForUndoAsync(
-        HttpContext context, Guid familyId, Guid branchId, CancellationToken cancellationToken) =>
+        HttpContext context, Guid familyId, Guid branchId, CancellationToken cancellationToken,
+        Guid? after = null) =>
         ListRelationshipReviewPageAsync(context, familyId, branchId,
             PrivateTreeMutationCapability.RelationshipUndo,
             $"api/v1/families/{familyId:D}/branches/{branchId:D}/relationships/approved",
-            cancellationToken);
+            after, cancellationToken);
 
     public Task<PrivateTreeApiResult<bool>> ReviewRelationshipProposalAsync(
         HttpContext context, Guid familyId, Guid branchId, Guid proposalId,
@@ -478,16 +489,21 @@ public sealed class PrivateTreeApiClient(HttpClient http, PrivateTreeModeOptions
     }
 
     public async Task<PrivateTreeApiResult<PrivateProfileClaimPage>> ListPendingProfileClaimsAsync(
-        HttpContext context, Guid familyId, CancellationToken cancellationToken)
+        HttpContext context, Guid familyId, CancellationToken cancellationToken,
+        string? cursor = null)
     {
-        if (!CanConnect(context) || familyId == Guid.Empty)
+        var trimmedCursor = string.IsNullOrWhiteSpace(cursor) ? null : cursor.Trim();
+        if (!CanConnect(context) || familyId == Guid.Empty ||
+            (trimmedCursor is not null && (trimmedCursor.Length > 256 ||
+                trimmedCursor.Any(ch => !char.IsAscii(ch) || char.IsControl(ch)))))
             return Unavailable<PrivateProfileClaimPage>();
 
         if (!(await GetCapabilitiesAsync(cancellationToken)).ProfileClaimCapabilities
                 .Contains(PrivateTreeProfileClaimCapability.ListPending))
             return Unavailable<PrivateProfileClaimPage>();
 
-        var path = $"api/v1/families/{familyId:D}/profile-claims";
+        var path = $"api/v1/families/{familyId:D}/profile-claims" +
+            (trimmedCursor is not null ? "?cursor=" + Uri.EscapeDataString(trimmedCursor) : "");
         using var response = await SendGetSafeAsync(path, GetSessionCookie(context), cancellationToken);
         if (response is null)
             return Unavailable<PrivateProfileClaimPage>();
@@ -563,16 +579,18 @@ public sealed class PrivateTreeApiClient(HttpClient http, PrivateTreeModeOptions
     private async Task<PrivateTreeApiResult<PrivateRelationshipProposalPage>> ListRelationshipReviewPageAsync(
         HttpContext context, Guid familyId, Guid branchId,
         PrivateTreeMutationCapability capability, string path,
-        CancellationToken cancellationToken)
+        Guid? after, CancellationToken cancellationToken)
     {
-        if (!CanConnect(context) || familyId == Guid.Empty || branchId == Guid.Empty)
+        if (!CanConnect(context) || familyId == Guid.Empty || branchId == Guid.Empty ||
+            after == Guid.Empty)
             return Unavailable<PrivateRelationshipProposalPage>();
 
         if (!(await GetCapabilitiesAsync(cancellationToken)).MutationCapabilities
                 .Contains(capability))
             return Unavailable<PrivateRelationshipProposalPage>();
 
-        using var response = await SendGetSafeAsync(path, GetSessionCookie(context), cancellationToken);
+        var fullPath = after is { } cursor ? $"{path}?after={cursor:D}" : path;
+        using var response = await SendGetSafeAsync(fullPath, GetSessionCookie(context), cancellationToken);
         if (response is null)
             return Unavailable<PrivateRelationshipProposalPage>();
         if (response.StatusCode == HttpStatusCode.NotFound)
@@ -676,13 +694,12 @@ public sealed class PrivateTreeApiClient(HttpClient http, PrivateTreeModeOptions
             array.ValueKind != JsonValueKind.Array)
             return new HashSet<T>();
 
-        var result = new HashSet<T>();
-        foreach (var item in array.EnumerateArray())
-        {
-            if (item.ValueKind == JsonValueKind.String && map(item.GetString()) is { } parsed)
-                result.Add(parsed);
-        }
-        return result;
+        return array.EnumerateArray()
+            .Where(item => item.ValueKind == JsonValueKind.String)
+            .Select(item => map(item.GetString()))
+            .Where(parsed => parsed.HasValue)
+            .Select(parsed => parsed!.Value)
+            .ToHashSet();
     }
 
     private async Task<HttpResponseMessage?> SendProtectedWriteAsync(

@@ -155,12 +155,19 @@ internal static class WebPrivateEditingAndCoverageAssertions
         public Guid ProposalId { get; } = Guid.NewGuid();
         public Guid RelProposalId { get; } = Guid.NewGuid();
         public Guid ClaimId { get; } = Guid.NewGuid();
+        public Guid ClaimantPrincipalId { get; } = Guid.NewGuid();
+        public Guid NextPeopleCursor { get; } = Guid.NewGuid();
+        public Guid NextRelCursor { get; } = Guid.NewGuid();
+        public Guid NextApprovedCursor { get; } = Guid.NewGuid();
+        public bool IncludeNextCursors { get; set; }
+        public List<string> CallsWithQuery { get; } = [];
 
         protected override Task<HttpResponseMessage> SendAsync(
             HttpRequestMessage request, CancellationToken cancellationToken)
         {
             var path = request.RequestUri!.AbsolutePath;
             Calls.Add(request.Method + " " + path);
+            CallsWithQuery.Add(request.Method + " " + request.RequestUri.PathAndQuery);
             if (path == "/auth/providers")
                 return Task.FromResult(Json(HttpStatusCode.OK, """{"providers":["google","microsoft"]}"""));
             if (path == "/auth/session")
@@ -225,14 +232,14 @@ internal static class WebPrivateEditingAndCoverageAssertions
                 {
                     entries,
                     quarantineIds = Array.Empty<Guid>(),
-                    nextCursor = (Guid?)null
+                    nextCursor = IncludeNextCursors ? (Guid?)NextPeopleCursor : null
                 })));
             }
             if (path.EndsWith("/people/proposals/" + ProposalId.ToString("D") + "/review", StringComparison.Ordinal) ||
                 path.EndsWith("/people/proposals/" + ProposalId.ToString("D") + "/undo", StringComparison.Ordinal) ||
                 path.EndsWith("/relationships/proposals/" + RelProposalId.ToString("D") + "/review", StringComparison.Ordinal) ||
                 path.EndsWith("/relationships/proposals/" + RelProposalId.ToString("D") + "/undo", StringComparison.Ordinal))
-                return Task.FromResult(new HttpResponseMessage(ReviewStatus));
+                return Task.FromResult(StatusResponse(ReviewStatus));
 
             if (path == branch + "/relationships/proposals" && request.Method == HttpMethod.Post)
                 return Task.FromResult(MutationStatus == HttpStatusCode.OK
@@ -273,7 +280,11 @@ internal static class WebPrivateEditingAndCoverageAssertions
                     }
                 ];
                 return Task.FromResult(Json(HttpStatusCode.OK,
-                    JsonSerializer.Serialize(new { entries, nextCursor = (Guid?)null })));
+                    JsonSerializer.Serialize(new
+                    {
+                        entries,
+                        nextCursor = IncludeNextCursors ? (Guid?)NextRelCursor : null
+                    })));
             }
             if (path == branch + "/relationships/approved" && request.Method == HttpMethod.Get)
             {
@@ -310,7 +321,11 @@ internal static class WebPrivateEditingAndCoverageAssertions
                     }
                 ];
                 return Task.FromResult(Json(HttpStatusCode.OK,
-                    JsonSerializer.Serialize(new { entries, nextCursor = (Guid?)null })));
+                    JsonSerializer.Serialize(new
+                    {
+                        entries,
+                        nextCursor = IncludeNextCursors ? (Guid?)NextApprovedCursor : null
+                    })));
             }
 
             var claimsPath = $"/api/v1/families/{FamilyId:D}/profile-claims";
@@ -319,7 +334,7 @@ internal static class WebPrivateEditingAndCoverageAssertions
                     ? Json(HttpStatusCode.OK, JsonSerializer.Serialize(new
                     {
                         id = ClaimId, familyId = FamilyId, branchId = BranchId,
-                        personId = CenterId, principalId = Guid.NewGuid(),
+                        personId = CenterId, principalId = ClaimantPrincipalId,
                         state = "Pending", reviewedBy = (Guid?)null
                     }))
                     : Json(ClaimStatus, ""));
@@ -332,12 +347,16 @@ internal static class WebPrivateEditingAndCoverageAssertions
                     new
                     {
                         id = ClaimId, familyId = FamilyId, branchId = BranchId,
-                        personId = CenterId, principalId = Guid.NewGuid(),
+                        personId = CenterId, principalId = ClaimantPrincipalId,
                         state = "Pending", reviewedBy = (Guid?)null
                     }
                 ];
                 return Task.FromResult(Json(HttpStatusCode.OK,
-                    JsonSerializer.Serialize(new { claims, nextCursor = (string?)null })));
+                    JsonSerializer.Serialize(new
+                    {
+                        claims,
+                        nextCursor = IncludeNextCursors ? "synthetic-claim-cursor-2" : null
+                    })));
             }
             if (path == $"{claimsPath}/{ClaimId:D}/review" || path == $"{claimsPath}/{ClaimId:D}/withdraw")
                 return Task.FromResult(ClaimStatus == HttpStatusCode.OK
@@ -357,7 +376,8 @@ internal static class WebPrivateEditingAndCoverageAssertions
     private static async Task VerifyPrivateWebEditingModerationClaimsAndReloadAsync()
     {
         var handler = new FakeEditingApiHandler();
-        await using var app = await BuildWebAppAsync(handler);
+        using var apiHttpClient = new HttpClient(handler);
+        await using var app = await BuildWebAppAsync(apiHttpClient, new PrivateTreeModeOptions(true, ApiUri));
         using var client = app.GetTestClient();
 
         using var initial = await GetAsync(client, "/private", SessionCookie);
@@ -409,8 +429,10 @@ internal static class WebPrivateEditingAndCoverageAssertions
             treeHtml.Contains("Skip to visible people", StringComparison.Ordinal) &&
             treeHtml.Contains("id='tree-spouses'", StringComparison.Ordinal) &&
             treeHtml.Contains("<option value='8' selected>8</option>", StringComparison.Ordinal) &&
+            treeHtml.Contains("Requested depths up to 8 generations were forwarded to the API", StringComparison.Ordinal) &&
+            handler.CallsWithQuery.Any(c => c.Contains("?above=8&below=0&spouses=true&siblings=true&social=true", StringComparison.Ordinal)) &&
             !string.IsNullOrEmpty(viewCookie),
-            "tree navigation supports depths 0-8, social toggle, unique IDs, and sets HttpOnly view cookie");
+            "tree navigation forwards depths 0-8 and toggles to API, uses unique IDs, and sets HttpOnly view cookie");
 
         // Reload GET /private with view cookie -> center & toggles survive reload!
         using (var reloaded = await GetAsync(client, "/private", SessionCookie + "; " + viewCookie))
@@ -493,6 +515,7 @@ internal static class WebPrivateEditingAndCoverageAssertions
                 "relationship proposal submits custom Other relationship with dates and citation");
         }
 
+        handler.IncludeNextCursors = true;
         using (var inboxResp = await PostFormAsync(client, Merge(baseScope, new() { ["action"] = "load-inbox" }),
             token, antiCookie, SessionCookie))
         {
@@ -502,9 +525,33 @@ internal static class WebPrivateEditingAndCoverageAssertions
                 html.Contains("Synthetic Chronicle 1950", StringComparison.Ordinal) &&
                 html.Contains("Unreadable proposal content", StringComparison.Ordinal) &&
                 html.Contains("Synthetic Approved Ledger", StringComparison.Ordinal) &&
-                html.Contains(handler.ClaimId.ToString("D"), StringComparison.Ordinal),
-                "moderation inbox renders pending people, relationships, approved undo entries, and claims");
+                html.Contains(handler.ClaimId.ToString("D"), StringComparison.Ordinal) &&
+                html.Contains(handler.BranchId.ToString("D"), StringComparison.Ordinal) &&
+                html.Contains(handler.CenterId.ToString("D"), StringComparison.Ordinal) &&
+                html.Contains(handler.ClaimantPrincipalId.ToString("D"), StringComparison.Ordinal) &&
+                html.Contains("Next page of person proposals", StringComparison.Ordinal) &&
+                html.Contains("Next page of relationship proposals", StringComparison.Ordinal) &&
+                html.Contains("Next page of approved relationships", StringComparison.Ordinal) &&
+                html.Contains("Next page of profile claims", StringComparison.Ordinal),
+                "moderation inbox renders pending items, claimant/target profile IDs, and next-page pagination controls");
         }
+        using (var pagedInbox = await PostFormAsync(client, Merge(baseScope, new()
+        {
+            ["action"] = "load-inbox",
+            ["peopleAfter"] = handler.NextPeopleCursor.ToString("D"),
+            ["relAfter"] = handler.NextRelCursor.ToString("D"),
+            ["approvedAfter"] = handler.NextApprovedCursor.ToString("D"),
+            ["claimsCursor"] = "synthetic-claim-cursor-2"
+        }), token, antiCookie, SessionCookie))
+        {
+            Check(pagedInbox.StatusCode == HttpStatusCode.OK &&
+                handler.CallsWithQuery.Any(c => c.Contains($"/people/proposals?after={handler.NextPeopleCursor:D}", StringComparison.Ordinal)) &&
+                handler.CallsWithQuery.Any(c => c.Contains($"/relationships/proposals?after={handler.NextRelCursor:D}", StringComparison.Ordinal)) &&
+                handler.CallsWithQuery.Any(c => c.Contains($"/relationships/approved?after={handler.NextApprovedCursor:D}", StringComparison.Ordinal)) &&
+                handler.CallsWithQuery.Any(c => c.Contains("/profile-claims?cursor=synthetic-claim-cursor-2", StringComparison.Ordinal)),
+                "inbox pagination forwards all cursors to the live API routes");
+        }
+        handler.IncludeNextCursors = false;
 
         // Empty inbox state & unavailable inbox state
         handler.IncludeEmptyInbox = true;
@@ -1016,27 +1063,19 @@ internal static class WebPrivateEditingAndCoverageAssertions
         // ReadJsonAsync edge cases: Content-Length > max, streaming > max, invalid JSON, IOException
         var jsonEdgeHandlers = new Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>[]
         {
-            (_, _) =>
-            {
-                var r = new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(new byte[5000]) };
-                r.Content.Headers.ContentLength = 5000;
-                return Task.FromResult(r);
-            },
-            (_, _) =>
-            {
-                var content = new StreamContent(new MemoryStream(new byte[5000]));
-                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = content });
-            },
+            (_, _) => Task.FromResult(OversizedLengthResponse()),
+            (_, _) => Task.FromResult(OversizedStreamResponse()),
             (_, _) => Task.FromResult(Json(HttpStatusCode.OK, "{not-valid-json")),
-            (_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
-                { Content = new FailingStreamContent(new IOException("broken pipe")) })
+            (_, _) => Task.FromResult(FailingStreamResponse())
         };
-        foreach (var h in jsonEdgeHandlers)
+        foreach (var http in jsonEdgeHandlers.Select(h => new HttpClient(new StubHandler(h))))
         {
-            using var http = new HttpClient(new StubHandler(h));
-            var c = new PrivateTreeApiClient(http, enabled);
-            Check(!(await c.GetStatusAsync(MakeContext(cookie: SessionCookie), CancellationToken.None)).Available,
-                "ReadJsonAsync malformed/oversized/IOException fails closed");
+            using (http)
+            {
+                var c = new PrivateTreeApiClient(http, enabled);
+                Check(!(await c.GetStatusAsync(MakeContext(cookie: SessionCookie), CancellationToken.None)).Available,
+                    "ReadJsonAsync malformed/oversized/IOException fails closed");
+            }
         }
 
         // Antiforgery edge branches & SendProtectedWriteAsync exception branches
@@ -1044,46 +1083,23 @@ internal static class WebPrivateEditingAndCoverageAssertions
         {
             (_, _) => Task.FromResult(Json(HttpStatusCode.InternalServerError, "")),
             (_, _) => Task.FromResult(Json(HttpStatusCode.OK, """{"requestToken":"ok"}""")), // missing Set-Cookie
-            (_, _) =>
-            {
-                var r = Json(HttpStatusCode.OK, """{"requestToken":"ok"}""");
-                r.Headers.TryAddWithoutValidation("Set-Cookie", "__Host-FamilyTreeAntiforgery=a; Path=/");
-                r.Headers.TryAddWithoutValidation("Set-Cookie", "__Host-FamilyTreeAntiforgery=b; Path=/");
-                return Task.FromResult(r); // duplicate Set-Cookie
-            },
-            (_, _) =>
-            {
-                var r = Json(HttpStatusCode.OK, """{"requestToken":"bad\nctrl"}""");
-                r.Headers.TryAddWithoutValidation("Set-Cookie", "__Host-FamilyTreeAntiforgery=a; Path=/");
-                return Task.FromResult(r);
-            },
-            (req, _) =>
-            {
-                if (req.RequestUri!.AbsolutePath == "/api/v1/csrf")
-                {
-                    var r = Json(HttpStatusCode.OK, """{"requestToken":"tok"}""");
-                    r.Headers.TryAddWithoutValidation("Set-Cookie", "__Host-FamilyTreeAntiforgery=a; Path=/");
-                    return Task.FromResult(r);
-                }
-                return Task.FromException<HttpResponseMessage>(new HttpRequestException("write-fail"));
-            },
-            (req, _) =>
-            {
-                if (req.RequestUri!.AbsolutePath == "/api/v1/csrf")
-                {
-                    var r = Json(HttpStatusCode.OK, """{"requestToken":"tok"}""");
-                    r.Headers.TryAddWithoutValidation("Set-Cookie", "__Host-FamilyTreeAntiforgery=a; Path=/");
-                    return Task.FromResult(r);
-                }
-                return Task.FromException<HttpResponseMessage>(new OperationCanceledException("write-timeout"));
-            }
+            (_, _) => Task.FromResult(CsrfResponse("ok", "__Host-FamilyTreeAntiforgery=a; Path=/", "__Host-FamilyTreeAntiforgery=b; Path=/")),
+            (_, _) => Task.FromResult(CsrfResponse("bad\nctrl", "__Host-FamilyTreeAntiforgery=a; Path=/")),
+            (req, _) => req.RequestUri!.AbsolutePath == "/api/v1/csrf"
+                ? Task.FromResult(CsrfResponse("tok", "__Host-FamilyTreeAntiforgery=a; Path=/"))
+                : Task.FromException<HttpResponseMessage>(new HttpRequestException("write-fail")),
+            (req, _) => req.RequestUri!.AbsolutePath == "/api/v1/csrf"
+                ? Task.FromResult(CsrfResponse("tok", "__Host-FamilyTreeAntiforgery=a; Path=/"))
+                : Task.FromException<HttpResponseMessage>(new OperationCanceledException("write-timeout"))
         };
-        foreach (var h in csrfBadCases)
+        foreach (var http in csrfBadCases.Select(h => new HttpClient(new StubHandler(h))))
         {
-            using var http = new HttpClient(new StubHandler(h));
-            var c = new PrivateTreeApiClient(http, enabled);
-            Check(!await c.EnsureRegisteredAsync(MakeContext(cookie: SessionCookie), CancellationToken.None),
-                "bad API CSRF or write transport error fails closed");
+            using (http)
+            {
+                var c = new PrivateTreeApiClient(http, enabled);
+                Check(!await c.EnsureRegisteredAsync(MakeContext(cookie: SessionCookie), CancellationToken.None),
+                    "bad API CSRF or write transport error fails closed");
+            }
         }
 
         // SearchAsync, ReadTreeAsync, ManageMembershipAsync, and new mutation/claim client validation & bad-payload branches
@@ -1097,6 +1113,10 @@ internal static class WebPrivateEditingAndCoverageAssertions
         Check((await dummyClient.SearchAsync(ctx, Guid.Empty, br, "ab", CancellationToken.None)).Kind == PrivateTreeApiResultKind.Unavailable, "empty fam search");
         Check((await dummyClient.SearchAsync(ctx, fam, br, "a", CancellationToken.None)).Kind == PrivateTreeApiResultKind.Unavailable, "short query search");
         Check((await dummyClient.ReadTreeAsync(ctx, fam, br, Guid.Empty, CancellationToken.None)).Kind == PrivateTreeApiResultKind.Unavailable, "empty center tree");
+        Check((await dummyClient.ReadTreeAsync(ctx, fam, br, p1, CancellationToken.None, above: 9)).Kind == PrivateTreeApiResultKind.Unavailable, "out of range above tree");
+        Check((await dummyClient.ListPendingPersonProposalsAsync(ctx, fam, br, CancellationToken.None, after: Guid.Empty)).Kind == PrivateTreeApiResultKind.Unavailable, "empty after cursor person list");
+        Check((await dummyClient.ListPendingRelationshipProposalsAsync(ctx, fam, br, CancellationToken.None, after: Guid.Empty)).Kind == PrivateTreeApiResultKind.Unavailable, "empty after cursor rel list");
+        Check((await dummyClient.ListPendingProfileClaimsAsync(ctx, fam, CancellationToken.None, cursor: "bad\nctrl")).Kind == PrivateTreeApiResultKind.Unavailable, "control cursor claim list");
         Check((await dummyClient.ManageMembershipAsync(ctx, fam, (PrivateTreeMembershipAction)99, p1, CancellationToken.None)).Kind == PrivateTreeApiResultKind.Unavailable, "invalid enum membership");
         Check((await dummyClient.ProposePersonAsync(ctx, fam, br, " ", true, CancellationToken.None)).Kind == PrivateTreeApiResultKind.Unavailable, "blank person name");
         Check((await dummyClient.ListPendingPersonProposalsAsync(ctx, Guid.Empty, br, CancellationToken.None)).Kind == PrivateTreeApiResultKind.Unavailable, "empty fam person list");
@@ -1234,7 +1254,8 @@ internal static class WebPrivateEditingAndCoverageAssertions
         await using (var noProvApp = await BuildWebAppAsync(noProvHttp, new PrivateTreeModeOptions(true, ApiUri)))
         {
             using var c = noProvApp.GetTestClient();
-            var html = await (await c.GetAsync("https://localhost/private")).Content.ReadAsStringAsync();
+            using var noProvResp = await c.GetAsync("https://localhost/private");
+            var html = await noProvResp.Content.ReadAsStringAsync();
             Check(html.Contains("No sign-in providers are configured", StringComparison.Ordinal),
                 "empty provider list renders fail-closed notice");
             await noProvApp.StopAsync();
@@ -1242,7 +1263,8 @@ internal static class WebPrivateEditingAndCoverageAssertions
 
         // Bad POST validation matrix
         var handler = new FakeEditingApiHandler();
-        await using var app = await BuildWebAppAsync(handler);
+        using var apiHttpClient = new HttpClient(handler);
+        await using var app = await BuildWebAppAsync(apiHttpClient, new PrivateTreeModeOptions(true, ApiUri));
         using var client = app.GetTestClient();
         using var init = await GetAsync(client, "/private", SessionCookie);
         var antiCookie = ExtractCookie(init, "FamilyTreeWebAntiforgery");
@@ -1254,7 +1276,7 @@ internal static class WebPrivateEditingAndCoverageAssertions
             Content = new FormUrlEncodedContent([new("action", "open")])
         })
         {
-            var r = await client.SendAsync(nonLocal);
+            using var r = await client.SendAsync(nonLocal);
             Check(r.StatusCode == HttpStatusCode.NotFound, "non-local POST rejected");
         }
 
@@ -1265,7 +1287,8 @@ internal static class WebPrivateEditingAndCoverageAssertions
         })
         {
             badCt.Headers.TryAddWithoutValidation("Cookie", SessionCookie + "; " + antiCookie);
-            Check((await client.SendAsync(badCt)).StatusCode == HttpStatusCode.BadRequest, "bad content-type rejected");
+            using var badCtResp = await client.SendAsync(badCt);
+            Check(badCtResp.StatusCode == HttpStatusCode.BadRequest, "bad content-type rejected");
         }
         using (var oversize = new HttpRequestMessage(HttpMethod.Post, "https://localhost/private")
         {
@@ -1273,7 +1296,8 @@ internal static class WebPrivateEditingAndCoverageAssertions
         })
         {
             oversize.Headers.TryAddWithoutValidation("Cookie", SessionCookie + "; " + antiCookie);
-            Check((await client.SendAsync(oversize)).StatusCode == HttpStatusCode.BadRequest, "oversized form rejected");
+            using var oversizeResp = await client.SendAsync(oversize);
+            Check(oversizeResp.StatusCode == HttpStatusCode.BadRequest, "oversized form rejected");
         }
 
         // Valid charset=utf-8 content-type accepted
@@ -1285,7 +1309,8 @@ internal static class WebPrivateEditingAndCoverageAssertions
         })
         {
             utf8Req.Headers.TryAddWithoutValidation("Cookie", SessionCookie + "; " + antiCookie);
-            Check((await client.SendAsync(utf8Req)).StatusCode == HttpStatusCode.OK, "charset=utf-8 form accepted");
+            using var utf8Resp = await client.SendAsync(utf8Req);
+            Check(utf8Resp.StatusCode == HttpStatusCode.OK, "charset=utf-8 form accepted");
         }
 
         var validBase = new Dictionary<string, string>
@@ -1326,6 +1351,8 @@ internal static class WebPrivateEditingAndCoverageAssertions
                 ["associationCategory"] = "Genealogical", ["citation"] = "Src",
                 ["startDate"] = "2000-01-01", ["endDate"] = "1990-01-01" }),
             Merge(validBase, new() { ["action"] = "load-inbox", ["query"] = "extra" }),
+            Merge(validBase, new() { ["action"] = "load-inbox", ["peopleAfter"] = "bad-guid" }),
+            Merge(validBase, new() { ["action"] = "load-inbox", ["claimsCursor"] = " " }),
             Merge(validBase, new() { ["action"] = "review-person", ["proposalId"] = handler.ProposalId.ToString("D"), ["decision"] = "maybe" }),
             Merge(validBase, new() { ["action"] = "review-person" }),
             Merge(validBase, new() { ["action"] = "undo-person", ["proposalId"] = "bad" }),
@@ -1420,7 +1447,8 @@ internal static class WebPrivateEditingAndCoverageAssertions
         })
         {
             negVer.Headers.TryAddWithoutValidation("Cookie", wbCookie);
-            Check((await client.SendAsync(negVer)).StatusCode == HttpStatusCode.BadRequest,
+            using var negResp = await client.SendAsync(negVer);
+            Check(negResp.StatusCode == HttpStatusCode.BadRequest,
                 "negative version rejected on workbench");
         }
         using (var dupKey = new HttpRequestMessage(HttpMethod.Post, "/demo/workbench")
@@ -1431,7 +1459,8 @@ internal static class WebPrivateEditingAndCoverageAssertions
         })
         {
             dupKey.Headers.TryAddWithoutValidation("Cookie", wbCookie);
-            Check((await client.SendAsync(dupKey)).StatusCode == HttpStatusCode.BadRequest,
+            using var dupResp = await client.SendAsync(dupKey);
+            Check(dupResp.StatusCode == HttpStatusCode.BadRequest,
                 "duplicate action key rejected on workbench");
         }
         await app.StopAsync();
@@ -1455,9 +1484,6 @@ internal static class WebPrivateEditingAndCoverageAssertions
             .Select(h => h!.Split(';', 2)[0])
             .Single(c => c.StartsWith("__Host-FamilyTreeSession=", StringComparison.Ordinal));
     }
-
-    private static Task<WebApplication> BuildWebAppAsync(HttpMessageHandler handler) =>
-        BuildWebAppAsync(new HttpClient(handler), new PrivateTreeModeOptions(true, ApiUri));
 
     private static async Task<WebApplication> BuildWebAppAsync(
         HttpClient apiHttpClient, PrivateTreeModeOptions options)
@@ -1548,6 +1574,29 @@ internal static class WebPrivateEditingAndCoverageAssertions
 
     private static HttpResponseMessage Json(HttpStatusCode status, string body) =>
         new(status) { Content = new StringContent(body, Encoding.UTF8, "application/json") };
+
+    private static HttpResponseMessage StatusResponse(HttpStatusCode status) => new(status);
+
+    private static HttpResponseMessage OversizedLengthResponse()
+    {
+        var r = new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(new byte[5000]) };
+        r.Content.Headers.ContentLength = 5000;
+        return r;
+    }
+
+    private static HttpResponseMessage OversizedStreamResponse() =>
+        new(HttpStatusCode.OK) { Content = new StreamContent(new MemoryStream(new byte[5000])) };
+
+    private static HttpResponseMessage FailingStreamResponse() =>
+        new(HttpStatusCode.OK) { Content = new FailingStreamContent(new IOException("broken pipe")) };
+
+    private static HttpResponseMessage CsrfResponse(string requestToken, params string[] setCookies)
+    {
+        var r = Json(HttpStatusCode.OK, JsonSerializer.Serialize(new { requestToken }));
+        foreach (var cookie in setCookies)
+            r.Headers.TryAddWithoutValidation("Set-Cookie", cookie);
+        return r;
+    }
 
     private static void Check(bool condition, string message)
     {

@@ -25,7 +25,8 @@ public static class PrivateTreeRoutes
         "displayName", "isLiving", "proposalId", "decision",
         "fromPersonId", "toPersonId", "relationKind", "associationCategory",
         "citation", "relationLabel", "startDate", "endDate",
-        "personId", "claimId"
+        "personId", "claimId",
+        "peopleAfter", "relAfter", "approvedAfter", "claimsCursor"
     ];
     private static readonly string[] ToggleFields = ["spouses", "siblings", "social"];
 
@@ -63,7 +64,8 @@ public static class PrivateTreeRoutes
         {
             var tree = await api.EnsureRegisteredAsync(context, context.RequestAborted)
                 ? await api.ReadTreeAsync(context, saved.FamilyId, saved.BranchId,
-                    saved.CenterId, context.RequestAborted)
+                    saved.CenterId, context.RequestAborted,
+                    saved.Above, saved.Below, saved.Spouses, saved.Siblings, saved.Social)
                 : new PrivateTreeApiResult<AuthorizedTreeProjection>(
                     PrivateTreeApiResultKind.Unavailable, null);
             if (tree.Kind == PrivateTreeApiResultKind.Success && tree.Value is not null)
@@ -190,7 +192,8 @@ public static class PrivateTreeRoutes
                         unavailable: true, spouses: spouses.Value, siblings: siblings.Value,
                         social: social.Value), "text/html; charset=utf-8");
                 var tree = await api.ReadTreeAsync(context, familyId, branchId,
-                    centerId, context.RequestAborted);
+                    centerId, context.RequestAborted,
+                    above.Value, below.Value, spouses.Value, siblings.Value, social.Value);
                 if (tree.Kind == PrivateTreeApiResultKind.Success && tree.Value is not null)
                     SetViewCookie(context, new SavedTreeView(familyId, branchId, centerId,
                         above.Value, below.Value, spouses.Value, siblings.Value, social.Value));
@@ -300,7 +303,13 @@ public static class PrivateTreeRoutes
                         ? proposedRel.Value : null);
             case "load-inbox":
                 if (!HasShape(form, ["__RequestVerificationToken", "action", "familyId",
-                        "branchId", "above", "below"]))
+                        "branchId", "above", "below"],
+                        "peopleAfter", "relAfter", "approvedAfter", "claimsCursor"))
+                    return Results.BadRequest();
+                if (!TryReadOptionalGuidField(form, "peopleAfter", out var peopleAfter) ||
+                    !TryReadOptionalGuidField(form, "relAfter", out var relAfter) ||
+                    !TryReadOptionalGuidField(form, "approvedAfter", out var approvedAfter) ||
+                    !TryReadOptionalCursor(form, "claimsCursor", out var claimsCursor))
                     return Results.BadRequest();
                 if (!HasAnyInboxCapability(status))
                     return RenderActionResult(status, antiforgeryToken, familyId, branchId,
@@ -311,6 +320,7 @@ public static class PrivateTreeRoutes
                         above.Value, below.Value, spouses.Value, siblings.Value, social.Value,
                         "Moderation inbox unavailable.", inbox: new PrivateWorkspaceInbox(Unavailable: true));
                 var inbox = await LoadInboxAsync(context, api, status, familyId, branchId,
+                    peopleAfter, relAfter, approvedAfter, claimsCursor,
                     context.RequestAborted);
                 return RenderActionResult(status, antiforgeryToken, familyId, branchId,
                     above.Value, below.Value, spouses.Value, siblings.Value, social.Value,
@@ -486,6 +496,10 @@ public static class PrivateTreeRoutes
         PrivateTreeApiStatus status,
         Guid familyId,
         Guid branchId,
+        Guid? peopleAfter,
+        Guid? relAfter,
+        Guid? approvedAfter,
+        string? claimsCursor,
         CancellationToken cancellationToken)
     {
         PrivatePersonProposalPage? pendingPeople = null;
@@ -497,7 +511,7 @@ public static class PrivateTreeRoutes
         if (status.SupportsMutation(PrivateTreeMutationCapability.PersonReview))
         {
             var result = await api.ListPendingPersonProposalsAsync(
-                context, familyId, branchId, cancellationToken);
+                context, familyId, branchId, cancellationToken, peopleAfter);
             if (result.Kind == PrivateTreeApiResultKind.Success)
             {
                 pendingPeople = result.Value;
@@ -507,7 +521,7 @@ public static class PrivateTreeRoutes
         if (status.SupportsMutation(PrivateTreeMutationCapability.RelationshipReview))
         {
             var result = await api.ListPendingRelationshipProposalsAsync(
-                context, familyId, branchId, cancellationToken);
+                context, familyId, branchId, cancellationToken, relAfter);
             if (result.Kind == PrivateTreeApiResultKind.Success)
             {
                 pendingRelationships = result.Value;
@@ -517,7 +531,7 @@ public static class PrivateTreeRoutes
         if (status.SupportsMutation(PrivateTreeMutationCapability.RelationshipUndo))
         {
             var result = await api.ListApprovedRelationshipsForUndoAsync(
-                context, familyId, branchId, cancellationToken);
+                context, familyId, branchId, cancellationToken, approvedAfter);
             if (result.Kind == PrivateTreeApiResultKind.Success)
             {
                 approvedRelationships = result.Value;
@@ -527,7 +541,7 @@ public static class PrivateTreeRoutes
         if (status.SupportsProfileClaim(PrivateTreeProfileClaimCapability.ListPending))
         {
             var result = await api.ListPendingProfileClaimsAsync(
-                context, familyId, cancellationToken);
+                context, familyId, cancellationToken, claimsCursor);
             if (result.Kind == PrivateTreeApiResultKind.Success)
             {
                 pendingClaims = result.Value;
@@ -886,6 +900,8 @@ public static class PrivateTreeRoutes
             html.Append("</td></tr>");
         }
         html.Append("</tbody></table>");
+        if ((above > 4 || below > 4) && !nodes.Any(node => Math.Abs(node.Generation) > 4))
+            html.Append("<p role='status' aria-live='polite' aria-atomic='true'>Requested depths up to 8 generations were forwarded to the API; displayed results are bounded by what the API returned.</p>");
     }
 
     private static void AppendRecenterForm(
@@ -1100,6 +1116,10 @@ public static class PrivateTreeRoutes
                         html.Append("</td></tr>");
                     }
                     html.Append("</tbody></table>");
+                    if (peoplePage.NextCursor is { } nextPeopleCursor)
+                        AppendNextPageForm(html, token, "peopleAfter", nextPeopleCursor.ToString("D"),
+                            "Next page of person proposals",
+                            familyId, branchId, above, below, spouses, siblings, social);
                 }
             }
             AppendDirectDecisionForm(html, token, "review-person", "proposalId",
@@ -1142,6 +1162,10 @@ public static class PrivateTreeRoutes
                         html.Append("</td></tr>");
                     }
                     html.Append("</tbody></table>");
+                    if (relPage.NextCursor is { } nextRelCursor)
+                        AppendNextPageForm(html, token, "relAfter", nextRelCursor.ToString("D"),
+                            "Next page of relationship proposals",
+                            familyId, branchId, above, below, spouses, siblings, social);
                 }
             }
             AppendDirectDecisionForm(html, token, "review-relationship", "proposalId",
@@ -1170,6 +1194,10 @@ public static class PrivateTreeRoutes
                     html.Append("<button type='submit'>Undo</button></form></td></tr>");
                 }
                 html.Append("</tbody></table>");
+                if (approvedPage.NextCursor is { } nextApprovedCursor)
+                    AppendNextPageForm(html, token, "approvedAfter", nextApprovedCursor.ToString("D"),
+                        "Next page of approved relationships",
+                        familyId, branchId, above, below, spouses, siblings, social);
             }
             AppendDirectUndoForm(html, token, "undo-relationship",
                 "Relationship proposal ID to undo", "Undo relationship proposal",
@@ -1228,10 +1256,13 @@ public static class PrivateTreeRoutes
                 else
                 {
                     html.Append("<table><caption>Pending profile claims</caption>")
-                        .Append("<thead><tr><th scope='col'>Claim ID</th><th scope='col'>State</th><th scope='col'>Actions</th></tr></thead><tbody>");
+                        .Append("<thead><tr><th scope='col'>Claim ID</th><th scope='col'>Branch ID</th><th scope='col'>Target person ID</th><th scope='col'>Claimant principal ID</th><th scope='col'>State</th><th scope='col'>Actions</th></tr></thead><tbody>");
                     foreach (var claim in pendingClaims.Claims)
                     {
                         html.Append("<tr><td><code>").Append(claim.Id.ToString("D"))
+                            .Append("</code></td><td><code>").Append(claim.BranchId.ToString("D"))
+                            .Append("</code></td><td><code>").Append(claim.PersonId.ToString("D"))
+                            .Append("</code></td><td><code>").Append(claim.PrincipalId.ToString("D"))
                             .Append("</code></td><td>").Append(WebUtility.HtmlEncode(claim.State))
                             .Append("</td><td>");
                         if (canReview)
@@ -1249,6 +1280,10 @@ public static class PrivateTreeRoutes
                         html.Append("</td></tr>");
                     }
                     html.Append("</tbody></table>");
+                    if (!string.IsNullOrWhiteSpace(pendingClaims.NextCursor))
+                        AppendNextPageForm(html, token, "claimsCursor", pendingClaims.NextCursor,
+                            "Next page of profile claims",
+                            familyId, branchId, above, below, spouses, siblings, social);
                 }
             }
         }
@@ -1269,6 +1304,20 @@ public static class PrivateTreeRoutes
         }
 
         html.Append("</section>");
+    }
+
+    private static void AppendNextPageForm(
+        StringBuilder html, string? token, string cursorField, string cursorValue,
+        string buttonLabel,
+        Guid familyId, Guid branchId, int above, int below,
+        bool spouses, bool siblings, bool social)
+    {
+        html.Append("<form method='post' action='/private'>");
+        AppendWorkspaceContext(html, token, "load-inbox",
+            familyId, branchId, above, below, spouses, siblings, social);
+        AppendHidden(html, cursorField, cursorValue);
+        html.Append("<button type='submit'>").Append(WebUtility.HtmlEncode(buttonLabel))
+            .Append("</button></form>");
     }
 
     private static void AppendDecisionButtons(
@@ -1473,6 +1522,31 @@ public static class PrivateTreeRoutes
         value = Guid.Empty;
         return Single(form, name, out var raw) &&
             Guid.TryParse(raw, out value) && value != Guid.Empty;
+    }
+
+    private static bool TryReadOptionalGuidField(IFormCollection form, string name, out Guid? value)
+    {
+        value = null;
+        if (!form.ContainsKey(name))
+            return true;
+        if (!TryReadGuidField(form, name, out var parsed))
+            return false;
+        value = parsed;
+        return true;
+    }
+
+    private static bool TryReadOptionalCursor(IFormCollection form, string name, out string? value)
+    {
+        value = null;
+        if (!form.ContainsKey(name))
+            return true;
+        if (!Single(form, name, out var raw))
+            return false;
+        var trimmed = raw.Trim();
+        if (trimmed.Length is 0 or > 256 || trimmed.Any(ch => !char.IsAscii(ch) || char.IsControl(ch)))
+            return false;
+        value = trimmed;
+        return true;
     }
 
     private static bool TryReadDecision(IFormCollection form, out bool approve)
