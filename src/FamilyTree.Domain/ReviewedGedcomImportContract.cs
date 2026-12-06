@@ -31,7 +31,10 @@ public sealed record GedcomPlannedPerson(
 
 public sealed record GedcomPlannedMerge(
     string SourcePointer,
-    Guid ExistingPersonId);
+    Guid ExistingPersonId,
+    string? IncomingSex = null,
+    bool? IncomingIsLiving = null,
+    IReadOnlyList<GedcomEvent>? IncomingEvents = null);
 
 public sealed record GedcomPlannedRelationship(
     Guid RelationshipId,

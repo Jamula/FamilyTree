@@ -642,8 +642,8 @@ internal static class GedcomCompleteAssertions
             store.PromoteAdministrator(family, admin1, admin2);
             EnrollActive(store, family, admin1, member);
 
-            // Seed one authorized existing person and one hidden existing person.
-            var existingVisible = new Person(Guid.NewGuid(), "Rowan Cedar", IsLiving: false);
+            // Seed one authorized existing living person and one hidden existing person.
+            var existingVisible = new Person(Guid.NewGuid(), "Rowan Cedar", IsLiving: true);
             var existingHidden = new Person(Guid.NewGuid(), "Briar Meadow", IsLiving: true);
             store.ReviewPerson(family, admin1, store.ProposePerson(family, member, existingVisible), true);
             store.ReviewPerson(family, admin1, store.ProposePerson(family, member, existingHidden), true);
@@ -752,7 +752,7 @@ internal static class GedcomCompleteAssertions
             Throws<UnauthorizedAccessException>(() => provider.ApproveAsync(adminStaged, material.PayloadBinding).GetAwaiter().GetResult(),
                 "admin cannot self-approve own staged import");
 
-            // Admin2 rejects admin1's proposal -> zero writes, replay blocked.
+            // Admin2 rejects admin1's proposal -> zero writes, replay blocked, state rollback tampering blocked!
             currentActor = admin2;
             var adminStagedMaterial = provider.ReadForReviewAsync(adminStaged).GetAwaiter().GetResult();
             provider.RejectAsync(adminStaged, adminStagedMaterial.PayloadBinding).GetAwaiter().GetResult();
@@ -764,6 +764,30 @@ internal static class GedcomCompleteAssertions
                 "cannot approve an already rejected proposal");
             Throws<InvalidOperationException>(() => provider.RejectAsync(adminStaged, adminStagedMaterial.PayloadBinding).GetAwaiter().GetResult(),
                 "cannot reject an already rejected proposal");
+            using (var rawState = new SqliteConnection($"Data Source={dbPath};Pooling=false"))
+            {
+                rawState.Open();
+                using var cmd = rawState.CreateCommand();
+                cmd.CommandText = "UPDATE gedcom_import_proposals SET state='Pending', reviewer=NULL WHERE id=$id;";
+                cmd.Parameters.AddWithValue("$id", adminStaged.ToString("D"));
+                cmd.ExecuteNonQuery();
+            }
+            Throws<InvalidDataException>(() => provider.ApproveAsync(adminStaged, adminStagedMaterial.PayloadBinding).GetAwaiter().GetResult(),
+                "plaintext state rollback tampering fails state_envelope check");
+
+            // Verify candidates_digest is keyed (does not match unkeyed SHA-256 of visible person name).
+            using (var rawDigest = new SqliteConnection($"Data Source={dbPath};Pooling=false"))
+            {
+                rawDigest.Open();
+                using var cmd = rawDigest.CreateCommand();
+                cmd.CommandText = "SELECT candidates_digest FROM gedcom_import_proposals WHERE id=$id;";
+                cmd.Parameters.AddWithValue("$id", proposalId.ToString("D"));
+                var storedDigest = (string)cmd.ExecuteScalar()!;
+                var unkeyedGuess = Convert.ToHexStringLower(SHA256.HashData(
+                    Encoding.UTF8.GetBytes($"{existingVisible.Id:D}|{existingVisible.DisplayName}\n")));
+                Check(!string.Equals(storedDigest, unkeyedGuess, StringComparison.Ordinal),
+                    "candidates_digest must be keyed and resist offline name guessing");
+            }
 
             // Approve member's clean proposal via admin1.
             currentActor = admin1;
@@ -801,6 +825,9 @@ internal static class GedcomCompleteAssertions
                 2 VERS 7.0
                 0 @I1@ INDI
                 1 NAME Rowan /Cedar/
+                1 SEX M
+                1 DEAT
+                2 DATE 2005
                 1 FAMS @F1@
                 0 @I2@ INDI
                 1 NAME Briar /Meadow/
@@ -848,8 +875,11 @@ internal static class GedcomCompleteAssertions
             var countBeforeMerge = store.ReadPeople(family, admin1).Count;
             provider.ApproveAsync(resolvedProposal, resolvedMaterial.PayloadBinding).GetAwaiter().GetResult();
             Check(store.ReadPeople(family, admin1).Count == countBeforeMerge + 2 &&
-                store.ReadRelationships(family, admin1).Any(r => r.Kind == RelationKind.Partner),
-                "merged person not duplicated, skipped duplicate not inserted, 2-parent FAM without MARR maps to Partner (not Spouse)");
+                !store.ReadPeople(family, admin1).Single(p => p.Id == existingVisible.Id).IsLiving &&
+                store.ReadRelationships(family, admin1).Any(r => r.Kind == RelationKind.Partner) &&
+                provider.ReadAppliedPlanAsync(family, branch, resolvedProposal).GetAwaiter().GetResult()!
+                    .PeopleToMerge.Single().IncomingSex == "M",
+                "merged person updates living flag, retains incoming sex/events, skipped duplicate not inserted, 2-parent FAM without MARR maps to Partner");
 
             // 5. Stale reconciliation detection: changing submitter's authorized candidates invalidates pending proposal!
             currentActor = member;
@@ -1263,7 +1293,19 @@ internal static class GedcomCompleteAssertions
             Throws<ArgumentException>(() => prov.RevokeBranchAuthority(Guid.Empty, brId, mem), "empty family on revoke");
             actor = mem;
 
-            // Empty argument validations.
+            // Empty/oversized byte buffer rejected before allocation; scoped-mode family fails closed!
+            Throws<InvalidOperationException>(() => prov.StageAsync(famId, brId, ReadOnlyMemory<byte>.Empty).GetAwaiter().GetResult(),
+                "empty GEDCOM memory rejected before allocation");
+            Throws<InvalidOperationException>(() => prov.StageAsync(famId, brId, new byte[GedcomInteroperability.MaxBytes + 1]).GetAwaiter().GetResult(),
+                "oversized GEDCOM memory rejected before allocation");
+            var scopedFam = Guid.NewGuid();
+            store.CreateFictionalFamily(scopedFam, adm1);
+            actor = adm1;
+            prov.GrantBranchAuthority(scopedFam, brId, adm1, canSubmit: true, canReview: true);
+            store.GrantScopedPersonPermission(scopedFam, brId, adm1, adm1, SqliteFamilyStore.ScopedPersonPermission.CreatePerson);
+            Throws<InvalidOperationException>(() => prov.StageAsync(scopedFam, brId, Encoding.UTF8.GetBytes(validBase)).GetAwaiter().GetResult(),
+                "scoped-mode family fails closed on legacy GEDCOM provider");
+            actor = mem;
             Throws<ArgumentException>(() => prov.StageAsync(Guid.Empty, brId, ReadOnlyMemory<byte>.Empty).GetAwaiter().GetResult(), "empty familyId");
             Throws<ArgumentException>(() => prov.StageAsync(famId, Guid.Empty, ReadOnlyMemory<byte>.Empty).GetAwaiter().GetResult(), "empty branchId");
             Throws<ArgumentException>(() => prov.ReadForReviewAsync(Guid.Empty).GetAwaiter().GetResult(), "empty proposalId on read");

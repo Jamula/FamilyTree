@@ -63,6 +63,13 @@ public sealed class SqliteReviewedGedcomImportProvider : IReviewedGedcomImportRe
                 FOREIGN KEY(family_id, principal_id)
                     REFERENCES memberships(family_id, principal_id)
             );
+            CREATE TRIGGER IF NOT EXISTS gedcom_branch_authority_membership_change
+            AFTER UPDATE OF state ON memberships
+            WHEN OLD.state <> NEW.state
+            BEGIN
+                DELETE FROM gedcom_branch_authority
+                WHERE family_id=OLD.family_id AND principal_id=OLD.principal_id;
+            END;
             CREATE TABLE IF NOT EXISTS gedcom_import_proposals (
                 id TEXT PRIMARY KEY NOT NULL,
                 family_id TEXT NOT NULL,
@@ -73,6 +80,7 @@ public sealed class SqliteReviewedGedcomImportProvider : IReviewedGedcomImportRe
                 encrypted_payload BLOB NOT NULL,
                 payload_binding TEXT NOT NULL,
                 identity_envelope BLOB NOT NULL,
+                state_envelope BLOB NOT NULL,
                 candidates_digest TEXT NOT NULL,
                 FOREIGN KEY(family_id) REFERENCES families(id)
             );
@@ -145,12 +153,15 @@ public sealed class SqliteReviewedGedcomImportProvider : IReviewedGedcomImportRe
         if (familyId == Guid.Empty || branchId == Guid.Empty)
             throw new ArgumentException("Family and branch identifiers are required.");
 
-        var snapshot = gedcom.ToArray();
         var submitterId = ResolveVerifiedActor();
+        if (gedcom.Length == 0 || gedcom.Length > GedcomInteroperability.MaxBytes)
+            throw new InvalidOperationException("Input absent or exceeds byte limit.");
+        var snapshot = gedcom.ToArray();
 
         using var con = Open();
         using var tx = con.BeginTransaction(deferred: false);
         RequireMember(con, tx, familyId, submitterId, administrator: false);
+        FailClosedIfScopedFamilyMode(con, tx, familyId);
         if (!HasBranchAuthority(con, tx, familyId, branchId, submitterId, requireSubmit: true, requireReview: false))
             throw new UnauthorizedAccessException("Branch submission authority required.");
 
@@ -170,13 +181,15 @@ public sealed class SqliteReviewedGedcomImportProvider : IReviewedGedcomImportRe
             PayloadContext(branchId, submitterId));
         var identityEnvelope = EncryptIdentityEnvelope(familyId, branchId, proposalId, submitterId,
             payloadBinding, candidatesDigest);
+        var stateEnvelope = EncryptStateEnvelope(familyId, branchId, proposalId, submitterId,
+            "Pending", null, payloadBinding);
 
         Exec(con, tx, """
             INSERT INTO gedcom_import_proposals
             (id, family_id, branch_id, submitter, state, reviewer, encrypted_payload,
-             payload_binding, identity_envelope, candidates_digest)
+             payload_binding, identity_envelope, state_envelope, candidates_digest)
             VALUES($id, $family, $branch, $submitter, 'Pending', NULL, $payload,
-                   $binding, $identity, $digest);
+                   $binding, $identity, $stateEnv, $digest);
             """,
             ("$id", proposalId.ToString("D")),
             ("$family", familyId.ToString("D")),
@@ -185,6 +198,7 @@ public sealed class SqliteReviewedGedcomImportProvider : IReviewedGedcomImportRe
             ("$payload", encryptedPayload),
             ("$binding", payloadBinding),
             ("$identity", identityEnvelope),
+            ("$stateEnv", stateEnvelope),
             ("$digest", candidatesDigest));
 
         Audit(con, tx, familyId, proposalId, submitterId, "gedcom-import-staged");
@@ -224,6 +238,8 @@ public sealed class SqliteReviewedGedcomImportProvider : IReviewedGedcomImportRe
         using var con = Open();
         using var tx = con.BeginTransaction(deferred: false);
         var row = LoadProposalForModerator(con, tx, proposalId, reviewerId);
+        FailClosedIfScopedFamilyMode(con, tx, row.FamilyId);
+        VerifyStateEnvelope(row);
         if (row.State != "Pending")
             throw new InvalidOperationException("Proposal is no longer pending.");
 
@@ -242,6 +258,17 @@ public sealed class SqliteReviewedGedcomImportProvider : IReviewedGedcomImportRe
         if (plan.SchemaVersion != CommitPlanSchemaVersion)
             throw new InvalidDataException("Proposal commit plan failed integrity verification.");
         RequireMergeTargetVisibility(con, tx, row.FamilyId, row.BranchId, reviewerId, plan.PeopleToMerge);
+
+        foreach (var merge in plan.PeopleToMerge.Where(m => m.IncomingIsLiving == false))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            Exec(con, tx, """
+                UPDATE people SET living = 0
+                WHERE family_id=$f AND id=$p;
+                """,
+                ("$f", row.FamilyId.ToString("D")),
+                ("$p", merge.ExistingPersonId.ToString("D")));
+        }
 
         foreach (var person in plan.PeopleToAdd)
         {
@@ -294,11 +321,14 @@ public sealed class SqliteReviewedGedcomImportProvider : IReviewedGedcomImportRe
             ("$meta", Encrypt(row.FamilyId, proposalId, canonicalPayload,
                 MetadataContext(row.BranchId))));
 
+        var approvedStateEnvelope = EncryptStateEnvelope(row.FamilyId, row.BranchId, proposalId,
+            row.SubmitterId, "Approved", reviewerId.ToString("D"), row.PayloadBinding);
         Exec(con, tx, """
-            UPDATE gedcom_import_proposals SET state='Approved', reviewer=$reviewer
+            UPDATE gedcom_import_proposals SET state='Approved', reviewer=$reviewer, state_envelope=$stateEnv
             WHERE id=$id AND state='Pending';
             """,
             ("$reviewer", reviewerId.ToString("D")),
+            ("$stateEnv", approvedStateEnvelope),
             ("$id", proposalId.ToString("D")));
 
         Audit(con, tx, row.FamilyId, proposalId, reviewerId, "gedcom-import-approved");
@@ -320,17 +350,21 @@ public sealed class SqliteReviewedGedcomImportProvider : IReviewedGedcomImportRe
         using var con = Open();
         using var tx = con.BeginTransaction(deferred: false);
         var row = LoadProposalForModerator(con, tx, proposalId, reviewerId);
+        VerifyStateEnvelope(row);
         if (row.State != "Pending")
             throw new InvalidOperationException("Proposal is no longer pending.");
 
         VerifyIdentityEnvelope(row);
         VerifyBindingEquals(payloadBinding, row.PayloadBinding);
 
+        var rejectedStateEnvelope = EncryptStateEnvelope(row.FamilyId, row.BranchId, proposalId,
+            row.SubmitterId, "Rejected", reviewerId.ToString("D"), row.PayloadBinding);
         Exec(con, tx, """
-            UPDATE gedcom_import_proposals SET state='Rejected', reviewer=$reviewer
+            UPDATE gedcom_import_proposals SET state='Rejected', reviewer=$reviewer, state_envelope=$stateEnv
             WHERE id=$id AND state='Pending';
             """,
             ("$reviewer", reviewerId.ToString("D")),
+            ("$stateEnv", rejectedStateEnvelope),
             ("$id", proposalId.ToString("D")));
 
         Audit(con, tx, row.FamilyId, proposalId, reviewerId, "gedcom-import-rejected");
@@ -422,7 +456,9 @@ public sealed class SqliteReviewedGedcomImportProvider : IReviewedGedcomImportRe
             }
         }
 
-        var digest = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(digestInput.ToString())));
+        var digestData = Encoding.UTF8.GetBytes(
+            $"familytree.gedcom-candidates-digest.v1|{familyId:D}|{branchId:D}|{digestInput}");
+        var digest = Convert.ToHexStringLower(HMACSHA256.HashData(_key, digestData));
         return (list, digest);
     }
 
@@ -479,7 +515,8 @@ public sealed class SqliteReviewedGedcomImportProvider : IReviewedGedcomImportRe
                 {
                     var existingId = Guid.Parse(res.TargetCandidateId!);
                     resolvedIds[person.Pointer] = existingId;
-                    peopleToMerge.Add(new(person.Pointer, existingId));
+                    var incomingLiving = !person.Events.Any(e => e.Kind is "DEAT" or "BURI" or "CREM");
+                    peopleToMerge.Add(new(person.Pointer, existingId, person.Sex, incomingLiving, person.Events));
                     continue;
                 }
             }
@@ -566,8 +603,8 @@ public sealed class SqliteReviewedGedcomImportProvider : IReviewedGedcomImportRe
     {
         ProposalRow? row = null;
         using (var cmd = Cmd(con, tx, """
-            SELECT family_id, branch_id, submitter, state, encrypted_payload,
-                   payload_binding, identity_envelope, candidates_digest
+            SELECT family_id, branch_id, submitter, state, reviewer, encrypted_payload,
+                   payload_binding, identity_envelope, state_envelope, candidates_digest
             FROM gedcom_import_proposals WHERE id=$id;
             """, ("$id", proposalId.ToString("D"))))
         using (var reader = cmd.ExecuteReader())
@@ -580,10 +617,12 @@ public sealed class SqliteReviewedGedcomImportProvider : IReviewedGedcomImportRe
                     Guid.Parse(reader.GetString(1)),
                     Guid.Parse(reader.GetString(2)),
                     reader.GetString(3),
-                    reader.GetFieldValue<byte[]>(4),
-                    reader.GetString(5),
-                    reader.GetFieldValue<byte[]>(6),
-                    reader.GetString(7));
+                    reader.IsDBNull(4) ? null : reader.GetString(4),
+                    reader.GetFieldValue<byte[]>(5),
+                    reader.GetString(6),
+                    reader.GetFieldValue<byte[]>(7),
+                    reader.GetFieldValue<byte[]>(8),
+                    reader.GetString(9));
             }
         }
 
@@ -594,6 +633,22 @@ public sealed class SqliteReviewedGedcomImportProvider : IReviewedGedcomImportRe
             throw new UnauthorizedAccessException("Proposal unavailable.");
 
         return row;
+    }
+
+    private static void FailClosedIfScopedFamilyMode(SqliteConnection con, SqliteTransaction tx, Guid familyId)
+    {
+        var scopedRel = Scalar<long>(con, tx,
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='scoped_relationship_families';") == 1 &&
+            Scalar<long>(con, tx,
+                "SELECT COUNT(*) FROM scoped_relationship_families WHERE family_id=$f;",
+                ("$f", familyId.ToString("D"))) != 0;
+        var scopedPerson = Scalar<long>(con, tx,
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='scoped_person_grants';") == 1 &&
+            Scalar<long>(con, tx,
+                "SELECT COUNT(*) FROM scoped_person_grants WHERE family_id=$f;",
+                ("$f", familyId.ToString("D"))) != 0;
+        if (scopedRel || scopedPerson)
+            throw new InvalidOperationException("Scoped-mode family requires scoped GEDCOM integration.");
     }
 
     private static bool HasBranchAuthority(SqliteConnection con, SqliteTransaction tx,
@@ -622,6 +677,7 @@ public sealed class SqliteReviewedGedcomImportProvider : IReviewedGedcomImportRe
     private string VerifyAndDecryptProposal(ProposalRow row)
     {
         VerifyIdentityEnvelope(row);
+        VerifyStateEnvelope(row);
         var payload = Decrypt(row.FamilyId, row.ProposalId, row.EncryptedPayload,
             PayloadContext(row.BranchId, row.SubmitterId));
         var recomputed = ComputePayloadBinding(row.FamilyId, row.BranchId, row.ProposalId, row.SubmitterId, payload);
@@ -635,6 +691,14 @@ public sealed class SqliteReviewedGedcomImportProvider : IReviewedGedcomImportRe
             IdentityContext(row.BranchId, row.SubmitterId, row.PayloadBinding, row.CandidatesDigest));
         if (!string.Equals(marker, "gedcom-import-proposal.v1", StringComparison.Ordinal))
             throw new InvalidDataException("Proposal identity envelope invalid.");
+    }
+
+    private void VerifyStateEnvelope(ProposalRow row)
+    {
+        var marker = Decrypt(row.FamilyId, row.ProposalId, row.StateEnvelope,
+            StateContext(row.BranchId, row.SubmitterId, row.State, row.ReviewerId, row.PayloadBinding));
+        if (!string.Equals(marker, "gedcom-import-state.v1", StringComparison.Ordinal))
+            throw new InvalidDataException("Proposal state envelope invalid.");
     }
 
     private static void VerifyBindingEquals(string left, string right)
@@ -657,6 +721,17 @@ public sealed class SqliteReviewedGedcomImportProvider : IReviewedGedcomImportRe
         Guid submitterId, string payloadBinding, string candidatesDigest) =>
         Encrypt(familyId, proposalId, "gedcom-import-proposal.v1",
             IdentityContext(branchId, submitterId, payloadBinding, candidatesDigest));
+
+    private byte[] EncryptStateEnvelope(Guid familyId, Guid branchId, Guid proposalId,
+        Guid submitterId, string state, string? reviewerId, string payloadBinding) =>
+        Encrypt(familyId, proposalId, "gedcom-import-state.v1",
+            StateContext(branchId, submitterId, state, reviewerId, payloadBinding));
+
+    private static byte[] StateContext(Guid branchId, Guid submitterId,
+        string state, string? reviewerId, string payloadBinding) =>
+        [.."familytree.gedcom-import-state.v1"u8.ToArray(),
+         ..branchId.ToByteArray(), ..submitterId.ToByteArray(),
+         ..Encoding.UTF8.GetBytes($"{state}|{reviewerId ?? ""}|{payloadBinding}")];
 
     private static byte[] PayloadContext(Guid branchId, Guid submitterId) =>
         [.."familytree.gedcom-import-payload.v1"u8.ToArray(),
@@ -809,6 +884,7 @@ public sealed class SqliteReviewedGedcomImportProvider : IReviewedGedcomImportRe
     }
 
     private sealed record ProposalRow(
-        Guid ProposalId, Guid FamilyId, Guid BranchId, Guid SubmitterId, string State,
-        byte[] EncryptedPayload, string PayloadBinding, byte[] IdentityEnvelope, string CandidatesDigest);
+        Guid ProposalId, Guid FamilyId, Guid BranchId, Guid SubmitterId, string State, string? ReviewerId,
+        byte[] EncryptedPayload, string PayloadBinding, byte[] IdentityEnvelope, byte[] StateEnvelope,
+        string CandidatesDigest);
 }
