@@ -199,6 +199,6 @@ This is not a private-family deployment and must not be used with real family
 records. The default configuration and all unsupported private paths continue
 to return an empty, `no-store` `501`. The HTTP assertions use signed test
 cookies through ASP.NET Core's cookie handler; they do not verify a live
-external OIDC provider login. The current CI runner is Linux-only, so Windows
-ACL runtime and enabled-private-mode Aspire acceptance remain separately
-verified.
+external OIDC provider login. The current CI runner is Linux-only, so Windows ACL runtime checks are
+verified separately on Windows hosts (not in CI), and enabled-private-mode
+Aspire runtime acceptance remains unverified.
