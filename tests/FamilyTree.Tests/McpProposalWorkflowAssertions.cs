@@ -1,9 +1,7 @@
-using System.Runtime.CompilerServices;
 using FamilyTree.Mcp;
 
 internal static class McpProposalWorkflowAssertions
 {
-    [ModuleInitializer]
     internal static void Run()
     {
         var now = new DateTimeOffset(2026, 12, 5, 18, 0, 0, TimeSpan.Zero);

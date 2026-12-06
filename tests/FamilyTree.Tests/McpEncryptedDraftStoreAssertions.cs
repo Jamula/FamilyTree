@@ -1,11 +1,9 @@
-using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text;
 using FamilyTree.Mcp;
 
 internal static class McpEncryptedDraftStoreAssertions
 {
-    [ModuleInitializer]
     internal static void Run()
     {
         var now = new DateTimeOffset(2026, 12, 5, 18, 30, 0, TimeSpan.Zero);
@@ -211,6 +209,18 @@ internal static class McpEncryptedDraftStoreAssertions
                   !orderingInnerKeys.TryGetKey("user-erase-order", out _) &&
                   orderingStore.List("user-erase-order").Count == 0,
                 "DeleteUserStorage cryptographically erases user key before file deletion");
+
+            // Concurrent writes across two separate store instances sharing the same directory/user lose zero drafts
+            var secondStore = new EncryptedPerUserDraftStore(tempRoot, keys);
+            Parallel.For(0, 20, idx =>
+            {
+                var target = idx % 2 == 0 ? store : secondStore;
+                target.Stage("user-concurrent", "person", $"Concurrent draft {idx}", null, now);
+            });
+            Check(store.List("user-concurrent").Count == 20 &&
+                  secondStore.List("user-concurrent").Count == 20 &&
+                  store.DeleteUserStorage("user-concurrent"),
+                "concurrent multi-instance writes to the same user storage path lose zero drafts");
 
             // Disposed key provider throws ObjectDisposedException
             keys.Dispose();

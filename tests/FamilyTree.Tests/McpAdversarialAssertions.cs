@@ -9,6 +9,10 @@ internal static class McpAdversarialAssertions
     {
         McpSecurityPolicyAssertions.Run();
         McpLifecycleRevocationAssertions.Run();
+        McpProposalWorkflowAssertions.Run();
+        McpEncryptedDraftStoreAssertions.Run();
+        McpHttpTransportGuardAssertions.Run();
+        McpSecurityAdversarialSuiteAssertions.Run();
         using (var overview = JsonDocument.Parse(FamilyDemoTools.FamilyOverview()))
         {
             Check(overview.RootElement.GetProperty("syntheticOnly").GetBoolean() &&

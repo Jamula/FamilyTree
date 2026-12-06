@@ -81,11 +81,14 @@ public sealed class SeparatedPerUserDraftKeyProvider : IPerUserDraftKeyProvider,
         }
     }
 
+    private static readonly UTF8Encoding StrictUtf8 =
+        new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
+
     internal static string UserFingerprint(string userId)
     {
         if (!McpIdentityBinder.IsValidIdentifier(userId))
             throw new ArgumentException(McpToolErrors.Redact());
-        var hash = SHA256.HashData(Encoding.UTF8.GetBytes("familytree.mcp.user.v1:" + userId));
+        var hash = SHA256.HashData(StrictUtf8.GetBytes("familytree.mcp.user.v1:" + userId));
         return Convert.ToHexStringLower(hash);
     }
 }
@@ -114,7 +117,8 @@ public sealed class EncryptedPerUserDraftStore
     private const int MaxDraftsPerUser = 100;
     private const int MaxEnvelopeBytes = 512_000;
 
-    private readonly object _gate = new();
+    private static readonly object[] PathLocks =
+        Enumerable.Range(0, 64).Select(_ => new object()).ToArray();
     private readonly string _rootDirectory;
     private readonly IPerUserDraftKeyProvider _keyProvider;
 
@@ -141,7 +145,7 @@ public sealed class EncryptedPerUserDraftStore
             throw new ArgumentException(McpToolErrors.Redact());
 
         var fingerprint = SeparatedPerUserDraftKeyProvider.UserFingerprint(userId);
-        lock (_gate)
+        lock (PathLockFor(fingerprint))
         {
             var existing = LoadLocked(userId, fingerprint);
             if (existing.Count >= MaxDraftsPerUser)
@@ -165,7 +169,7 @@ public sealed class EncryptedPerUserDraftStore
     public IReadOnlyList<EncryptedDraftRecord> List(string userId)
     {
         var fingerprint = SeparatedPerUserDraftKeyProvider.UserFingerprint(userId);
-        lock (_gate)
+        lock (PathLockFor(fingerprint))
             return LoadLocked(userId, fingerprint).ToArray();
     }
 
@@ -174,7 +178,7 @@ public sealed class EncryptedPerUserDraftStore
     public bool DeleteUserStorage(string userId)
     {
         var fingerprint = SeparatedPerUserDraftKeyProvider.UserFingerprint(userId);
-        lock (_gate)
+        lock (PathLockFor(fingerprint))
         {
             // Cryptographically erase the user's separated key first so a
             // locked/ACL-restricted file or restored pre-reset backup cannot
@@ -323,6 +327,13 @@ public sealed class EncryptedPerUserDraftStore
         {
             return false;
         }
+    }
+
+    private object PathLockFor(string fingerprint)
+    {
+        var path = StoragePath(fingerprint);
+        var hash = (uint)StringComparer.OrdinalIgnoreCase.GetHashCode(path);
+        return PathLocks[hash % (uint)PathLocks.Length];
     }
 
     private string StoragePath(string fingerprint) =>
