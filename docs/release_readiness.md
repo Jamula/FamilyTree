@@ -1,6 +1,6 @@
 # M01 / 0.1.0 release checklist
 
-M01 is the completed Foundation milestone (legacy M0); completion does not mean the release gates below or the M02 Private Family MVP are accepted. See the [roadmap](roadmap.md).
+M01 (`M01 · Foundation`, legacy M0) is complete: all 9 foundation issues ([#6](https://github.com/Jamula/FamilyTree/issues/6), [#7](https://github.com/Jamula/FamilyTree/issues/7), [#8](https://github.com/Jamula/FamilyTree/issues/8), [#22](https://github.com/Jamula/FamilyTree/issues/22), [#23](https://github.com/Jamula/FamilyTree/issues/23), [#25](https://github.com/Jamula/FamilyTree/issues/25), [#26](https://github.com/Jamula/FamilyTree/issues/26), [#48](https://github.com/Jamula/FamilyTree/issues/48), [#88](https://github.com/Jamula/FamilyTree/issues/88)) closed by 2026-11-23 (UTC) and the native GitHub milestone closed on 2026-12-05 (UTC). Milestone issue completion does **not** mean the release gates below or the `M02 · Private Family MVP` milestone are accepted. See the [roadmap](roadmap.md).
 
 This is a pre-release foundation artifact. `0.1.0` cannot be published until every required release gate is complete or a specific exception is approved.
 
