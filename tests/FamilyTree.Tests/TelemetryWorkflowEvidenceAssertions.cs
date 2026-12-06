@@ -156,6 +156,13 @@ internal static class TelemetryWorkflowEvidenceAssertions
             "absent synthetic GEDCOM slice rejected");
         Check(InstrumentedGedcomWorkflow.PreviewSyntheticSlice([0xFF, 0xFE]).Proposal is null,
             "invalid UTF-8 synthetic GEDCOM slice rejected");
+        var tooManyCandidates = Enumerable.Range(0, 1001)
+            .Select(i => new SyntheticGedcomCandidate($"C{i}", "Synthetic Member", null)).ToArray();
+        var beforeCandidateBounds = gedcomValidations.Count;
+        Check(InstrumentedGedcomWorkflow.PreviewSyntheticSlice(Encoding.UTF8.GetBytes(validGedcom), tooManyCandidates).Proposal is null &&
+              gedcomValidations.Skip(beforeCandidateBounds).Single()
+                  .Contains("familytree.failure_category:bounds_exceeded", StringComparison.Ordinal),
+            "oversized synthetic GEDCOM candidate list categorized as bounds_exceeded");
         Expect<OperationCanceledException>(() =>
             InstrumentedGedcomWorkflow.PreviewSyntheticSlice(Encoding.UTF8.GetBytes(validGedcom),
                 cancellationToken: new CancellationToken(true)),
@@ -218,6 +225,16 @@ internal static class TelemetryWorkflowEvidenceAssertions
             InstrumentedGedcomWorkflow.ExportSyntheticSlice(
                 new TrustedSyntheticGedcomProjection(new SyntheticGedcomGraph(null!, [], []))),
             "invalid synthetic slice export fails");
+        var oversizedSlicePeople = Enumerable.Range(1, 1001)
+            .Select(i => new SyntheticGedcomPerson($"@I{i}@", "Synthetic Member", [])).ToArray();
+        var beforeSliceBounds = gedcomValidations.Count;
+        Expect<InvalidOperationException>(() =>
+            InstrumentedGedcomWorkflow.ExportSyntheticSlice(
+                new TrustedSyntheticGedcomProjection(new SyntheticGedcomGraph(oversizedSlicePeople, [], []))),
+            "oversized synthetic slice export fails");
+        Check(gedcomValidations.Skip(beforeSliceBounds).Single()
+            .Contains("familytree.failure_category:bounds_exceeded", StringComparison.Ordinal),
+            "oversized synthetic slice export categorized as bounds_exceeded");
         Expect<OperationCanceledException>(() =>
             InstrumentedGedcomWorkflow.ExportSyntheticSlice(
                 new TrustedSyntheticGedcomProjection(validSlice.Proposal!.Graph),

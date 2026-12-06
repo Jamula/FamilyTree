@@ -77,7 +77,11 @@ public static class InstrumentedGedcomWorkflow
             var result = GedcomSyntheticSlice.Preview(bytes, candidates, cancellationToken);
             var valid = result.Proposal is not null;
             var outcome = valid ? FamilyOutcome.Allowed : FamilyOutcome.Failed;
-            var category = valid ? GedcomFailureCategory.None : ClassifyValidationErrors(result.Errors);
+            var category = valid
+                ? GedcomFailureCategory.None
+                : (candidates?.Count > MaxSyntheticRecords
+                    ? GedcomFailureCategory.BoundsExceeded
+                    : ClassifyValidationErrors(result.Errors));
             Record(activity, FamilyWorkload.GedcomImport, outcome, category, timer.Elapsed);
             return result;
         }
@@ -115,6 +119,8 @@ public static class InstrumentedGedcomWorkflow
         }
     }
 
+    private const int MaxSyntheticRecords = 1000;
+
     public static SyntheticGedcomExport ExportSyntheticSlice(
         TrustedSyntheticGedcomProjection projection,
         CancellationToken cancellationToken = default)
@@ -130,11 +136,17 @@ public static class InstrumentedGedcomWorkflow
         }
         catch (Exception ex)
         {
-            var (outcome, category) = ClassifyException(ex, authorizerFaulted: false);
+            var (outcome, category) = ex is InvalidOperationException && IsProjectionOverBounds(projection)
+                ? (FamilyOutcome.Failed, GedcomFailureCategory.BoundsExceeded)
+                : ClassifyException(ex, authorizerFaulted: false);
             Record(activity, FamilyWorkload.GedcomExport, outcome, category, timer.Elapsed);
             throw;
         }
     }
+
+    private static bool IsProjectionOverBounds(TrustedSyntheticGedcomProjection? projection) =>
+        projection?.Graph is { People: not null, Families: not null, Sources: not null } g &&
+        (long)g.People.Count + g.Families.Count + g.Sources.Count > MaxSyntheticRecords;
 
     private static void Record(
         Activity? activity,
