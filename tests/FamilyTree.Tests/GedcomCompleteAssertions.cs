@@ -189,6 +189,79 @@ internal static class GedcomCompleteAssertions
             "ADOP BOTH accepted");
         Check(!GedcomInteroperability.PreviewText(adopAndQuotes.Replace("3 ADOP HUSB", "3 ADOP BAD", StringComparison.Ordinal)).Valid,
             "invalid ADOP selector rejected");
+
+        // Regression: ONE DATA block for multiple TEXT quotes, DEAT Y vs bare DEAT, dual ADOP events,
+        // same-family FOSTER+ADOPTED FAMC, delimiter non-collision, and directed 3-cycle pointer permutation!
+        var exportedAdopText = GedcomAuthorizedExporter.ExportDocument(adopDoc);
+        Check(exportedAdopText.Split("3 DATA\n").Length == 2,
+            "multiple citation quotes emit one DATA block with multiple TEXT children");
+
+        var multiAdopAndDualFamc = """
+            0 HEAD
+            1 GEDC
+            2 VERS 7.0
+            0 @I1@ INDI
+            1 NAME Rowan /Cedar/
+            1 DEAT Y
+            1 FAMS @F1@
+            0 @I2@ INDI
+            1 NAME Willow /Linden/
+            1 DEAT
+            1 FAMS @F2@
+            0 @I3@ INDI
+            1 NAME Sage /Cedar/
+            1 ADOP
+            2 DATE 1991
+            2 FAMC @F1@
+            3 ADOP HUSB
+            1 ADOP
+            2 DATE 1995
+            2 FAMC @F2@
+            3 ADOP WIFE
+            1 FAMC @F1@
+            2 PEDI FOSTER
+            1 FAMC @F1@
+            2 PEDI ADOPTED
+            1 FAMC @F2@
+            2 PEDI ADOPTED
+            0 @F1@ FAM
+            1 HUSB @I1@
+            1 CHIL @I3@
+            0 @F2@ FAM
+            1 WIFE @I2@
+            1 CHIL @I3@
+            0 TRLR
+            """.Replace("\r\n", "\n", StringComparison.Ordinal);
+        var multiAdopDoc = GedcomInteroperability.PreviewText(multiAdopAndDualFamc).Document!;
+        Check(multiAdopDoc.People[0].Events[0].OccurrenceConfirmed &&
+            !multiAdopDoc.People[1].Events[0].OccurrenceConfirmed &&
+            multiAdopDoc.People[2].ChildOfFamilies.Count(c => c.FamilyPointer == "@F1@") == 2 &&
+            multiAdopDoc.People[2].Events[0].AdoptionFamilyPointer == "@F1@" &&
+            multiAdopDoc.People[2].Events[1].AdoptionFamilyPointer == "@F2@",
+            "DEAT Y vs bare DEAT, dual same-family FOSTER+ADOPTED FAMC, and separate ADOP event mappings parsed");
+        var multiAdopRt = GedcomInteroperability.PreviewText(GedcomAuthorizedExporter.ExportDocument(multiAdopDoc)).Document!;
+        Check(GedcomGraphNormalizer.AreEquivalent(multiAdopDoc, multiAdopRt) &&
+            multiAdopRt.People[0].Events[0].OccurrenceConfirmed &&
+            multiAdopRt.People[2].ChildOfFamilies.Count(c => c.FamilyPointer == "@F1@") == 2,
+            "DEAT Y, dual same-family FAMC, and separate ADOP events round-trip identically");
+
+        // Delimiter collision safety: "Town|Ledger" + "Clerk" != "Town" + "Ledger|Clerk" and ["a,b"] != ["a","b"].
+        var delimA = "0 HEAD\n1 GEDC\n2 VERS 7.0\n0 @I1@ INDI\n1 NAME Alex /Cedar/\n1 SOUR @S1@\n2 DATA\n3 TEXT a,b\n0 @S1@ SOUR\n1 TITL Town|Ledger\n1 AUTH Clerk\n0 TRLR\n";
+        var delimB = "0 HEAD\n1 GEDC\n2 VERS 7.0\n0 @I1@ INDI\n1 NAME Alex /Cedar/\n1 SOUR @S1@\n2 DATA\n3 TEXT a\n3 TEXT b\n0 @S1@ SOUR\n1 TITL Town\n1 AUTH Ledger|Clerk\n0 TRLR\n";
+        Check(!GedcomGraphNormalizer.AreEquivalent(
+            GedcomInteroperability.PreviewText(delimA).Document!,
+            GedcomInteroperability.PreviewText(delimB).Document!),
+            "structured JSON normalization prevents pipe and comma delimiter collisions");
+
+        // Directed 3-cycle of identically named people remains equivalent under I1<->I2 swap!
+        var cycleA = "0 HEAD\n1 GEDC\n2 VERS 7.0\n0 @I1@ INDI\n1 NAME Twin /Cedar/\n1 ASSO @I2@\n2 ROLE FRIEND\n0 @I2@ INDI\n1 NAME Twin /Cedar/\n1 ASSO @I3@\n2 ROLE FRIEND\n0 @I3@ INDI\n1 NAME Twin /Cedar/\n1 ASSO @I1@\n2 ROLE FRIEND\n0 TRLR\n";
+        var cycleB = cycleA.Replace("@I1@", "@T@", StringComparison.Ordinal)
+            .Replace("@I2@", "@I1@", StringComparison.Ordinal)
+            .Replace("@T@", "@I2@", StringComparison.Ordinal);
+        Check(GedcomGraphNormalizer.AreEquivalent(
+            GedcomInteroperability.PreviewText(cycleA).Document!,
+            GedcomInteroperability.PreviewText(cycleB).Document!),
+            "directed 3-cycle of identical-name people compares equal after pointer swap");
     }
 
     private static void RunLegacy551AndNormalizationTests()
@@ -572,6 +645,22 @@ internal static class GedcomCompleteAssertions
             coResult.Sidecar.SiblingLinks.Single().Label == "Half-sibling" &&
             coDoc.People.Any(p => p.Associations.Any(a => a.Role == "NGHBR" && a.Phrase == "Across street")),
             "unrelated co-parents never invent couples, dual pedigrees survive, Sibling/Partner preserved, Neighbor uses NGHBR");
+
+        // Regression: duplicate parent links for same (parent, child, pedigree) in a couple never pair a parent with themselves!
+        var dupParentEdge1 = Relationship.Create(pParent1.Id, pChild.Id, RelationKind.Parent);
+        var dupParentEdge2 = Relationship.Create(pParent1.Id, pChild.Id, RelationKind.Parent);
+        var dupPairGrants = new[]
+        {
+            new BranchVisibilityGrant(viewer, family, branch, MembershipState.Active,
+                new HashSet<Guid> { pParent1.Id, pParent2.Id, pChild.Id },
+                new HashSet<Guid> { relSpouse.Id, dupParentEdge1.Id, dupParentEdge2.Id })
+        };
+        var dupPairExport = GedcomAuthorizedExporter.ExportAuthorizedAsync(new GedcomAuthorizedExportRequest(
+            viewer, family, branch,
+            [new(pParent1, Sex: "M"), new(pParent2, Sex: "F"), new(pChild)],
+            [new(relSpouse), new(dupParentEdge1), new(dupParentEdge2)], [], dupPairGrants, fieldPolicy)).GetAwaiter().GetResult();
+        Check(GedcomInteroperability.PreviewText(dupPairExport.GedcomText).Valid,
+            "duplicate parent links for same parent in couple do not self-pair or fail export");
 
         // Regression: sidecar size cap > 256 KiB fails closed on export even when GEDCOM fits!
         var bigSocialLinks = Enumerable.Range(0, 600)

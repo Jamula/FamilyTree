@@ -505,6 +505,10 @@ public sealed class SqliteReviewedGedcomImportProvider : IReviewedGedcomImportRe
         var peopleToMerge = new List<GedcomPlannedMerge>();
         var resolvedIds = new Dictionary<string, Guid>(StringComparer.Ordinal);
 
+        static bool IsDeceased(GedcomPersonRecord person) =>
+            person.Events.Any(e => e.Kind is "DEAT" or "BURI" or "CREM" &&
+                (e.OccurrenceConfirmed || e.DateText is not null || e.Place is not null || e.Citations.Count > 0));
+
         foreach (var person in document.People.OrderBy(p => p.Pointer, StringComparer.Ordinal))
         {
             if (resolutions.TryGetValue(person.Pointer, out var res))
@@ -515,7 +519,7 @@ public sealed class SqliteReviewedGedcomImportProvider : IReviewedGedcomImportRe
                 {
                     var existingId = Guid.Parse(res.TargetCandidateId!);
                     resolvedIds[person.Pointer] = existingId;
-                    var incomingLiving = !person.Events.Any(e => e.Kind is "DEAT" or "BURI" or "CREM");
+                    var incomingLiving = !IsDeceased(person);
                     peopleToMerge.Add(new(person.Pointer, existingId, person.Sex, incomingLiving, person.Events));
                     continue;
                 }
@@ -523,7 +527,7 @@ public sealed class SqliteReviewedGedcomImportProvider : IReviewedGedcomImportRe
 
             var newId = Guid.NewGuid();
             resolvedIds[person.Pointer] = newId;
-            var isLiving = !person.Events.Any(e => e.Kind is "DEAT" or "BURI" or "CREM");
+            var isLiving = !IsDeceased(person);
             peopleToAdd.Add(new(newId, person.Pointer, person.DisplayName, isLiving, person.Sex, person.Events));
         }
 

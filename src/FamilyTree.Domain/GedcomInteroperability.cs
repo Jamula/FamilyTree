@@ -1,5 +1,7 @@
 using System.Globalization;
+using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 
 namespace FamilyTree.Domain;
@@ -16,7 +18,9 @@ public sealed record GedcomSourceCitation(string SourcePointer, string? Page = n
 }
 public sealed record GedcomSourceRecord(string Pointer, string Title, string? Author = null, string? Publication = null);
 public sealed record GedcomEvent(string Kind, string? DateText, string? Place, string? Description,
-    IReadOnlyList<GedcomSourceCitation> Citations, string? EventType = null);
+    IReadOnlyList<GedcomSourceCitation> Citations, string? EventType = null,
+    bool OccurrenceConfirmed = false, string? AdoptionFamilyPointer = null,
+    GedcomAdoptedBy AdoptedBy = GedcomAdoptedBy.Both);
 public sealed record GedcomFamilyChildLink(string FamilyPointer, GedcomPedigree Pedigree = GedcomPedigree.Birth,
     GedcomAdoptedBy AdoptedBy = GedcomAdoptedBy.Both);
 public sealed record GedcomAssociation(string TargetPersonPointer, string Role, string? Phrase = null);
@@ -264,7 +268,8 @@ public static class GedcomInteroperability
             {
                 var built = new GedcomEvent(currentEvent.Kind, currentEvent.DateText,
                     currentEvent.Place, currentEvent.Description, currentEvent.Citations.ToArray(),
-                    currentEvent.EventType);
+                    currentEvent.EventType, currentEvent.OccurrenceConfirmed,
+                    currentEvent.AdoptionFamilyPointer, currentEvent.AdoptedBy);
                 if (currentPerson is not null)
                 {
                     if (currentPerson.Events.Count >= MaxEventsPerRecord)
@@ -565,13 +570,14 @@ public static class GedcomInteroperability
             else if (IndividualEventTags.Contains(tag))
             {
                 string? desc = null;
-                if (value.Length > 0 && value != "Y")
+                var confirmed = value == "Y";
+                if (value.Length > 0 && !confirmed)
                 {
                     if (!IsSafeText(value))
                         throw new FormatException("Malformed event description.");
                     desc = value.Trim();
                 }
-                currentEvent = new EventState(tag, desc);
+                currentEvent = new EventState(tag, desc, confirmed);
             }
             else if (tag == "OBJE")
             {
@@ -614,18 +620,21 @@ public static class GedcomInteroperability
                 if (!IsPointer(value))
                     throw new FormatException("Malformed adoption FAMC pointer.");
                 currentAdoptionFamc = value;
+                currentEvent.AdoptionFamilyPointer = value;
                 person.AdoptedFamilies.TryAdd(value, GedcomAdoptedBy.Both);
                 return;
             }
             if (level == 3 && tag == "ADOP" && currentEvent.Kind == "ADOP" && currentAdoptionFamc is not null)
             {
-                person.AdoptedFamilies[currentAdoptionFamc] = value.Trim().ToUpperInvariant() switch
+                var selector = value.Trim().ToUpperInvariant() switch
                 {
                     "BOTH" => GedcomAdoptedBy.Both,
                     "HUSB" => GedcomAdoptedBy.Husband,
                     "WIFE" => GedcomAdoptedBy.Wife,
                     _ => throw new FormatException("Unsupported ADOP selector.")
                 };
+                currentEvent.AdoptedBy = selector;
+                person.AdoptedFamilies[currentAdoptionFamc] = selector;
                 return;
             }
             if (level == 2)
@@ -667,13 +676,14 @@ public static class GedcomInteroperability
             else if (FamilyEventTags.Contains(tag))
             {
                 string? desc = null;
-                if (value.Length > 0 && value != "Y")
+                var confirmed = value == "Y";
+                if (value.Length > 0 && !confirmed)
                 {
                     if (!IsSafeText(value))
                         throw new FormatException("Malformed event description.");
                     desc = value.Trim();
                 }
-                currentEvent = new EventState(tag, desc);
+                currentEvent = new EventState(tag, desc, confirmed);
             }
             else if (tag == "OBJE")
             {
@@ -826,7 +836,7 @@ public static class GedcomInteroperability
                 ValidateCitations(evt.Citations);
         }
 
-        var childPedigreeMap = new Dictionary<(string FamilyId, string ChildId), (GedcomPedigree Pedigree, GedcomAdoptedBy AdoptedBy)>();
+        var childPedigreeMap = new Dictionary<(string FamilyId, string ChildId), List<(GedcomPedigree Pedigree, GedcomAdoptedBy AdoptedBy)>>();
         var builtPeople = new List<GedcomPersonRecord>(people.Count);
         foreach (var person in people)
         {
@@ -844,22 +854,27 @@ public static class GedcomInteroperability
                     !fam.Parents.Any(p => p.PersonPointer == person.Id))
                     throw new FormatException("Inconsistent FAMS family link.");
 
-            var famcMap = new Dictionary<string, (GedcomPedigree Pedigree, GedcomAdoptedBy AdoptedBy)>(StringComparer.Ordinal);
+            var famcSet = new Dictionary<(string FamilyId, GedcomPedigree Pedigree), GedcomAdoptedBy>();
             foreach (var link in person.FamcLinks)
             {
                 if (!familyMap.TryGetValue(link.FamilyPointer, out var fam) ||
                     !fam.Children.Contains(person.Id) ||
-                    !famcMap.TryAdd(link.FamilyPointer, (link.Pedigree, GedcomAdoptedBy.Both)))
+                    !famcSet.TryAdd((link.FamilyPointer, link.Pedigree), GedcomAdoptedBy.Both))
                     throw new FormatException("Inconsistent or duplicate FAMC family link.");
             }
             foreach (var (adoptedFam, adoptedBy) in person.AdoptedFamilies)
             {
                 if (!familyMap.TryGetValue(adoptedFam, out var fam) || !fam.Children.Contains(person.Id))
                     throw new FormatException("Inconsistent adoption FAMC pointer.");
-                famcMap[adoptedFam] = (GedcomPedigree.Adopted, adoptedBy);
+                famcSet[(adoptedFam, GedcomPedigree.Adopted)] = adoptedBy;
             }
-            foreach (var pair in famcMap)
-                childPedigreeMap[(pair.Key, person.Id)] = pair.Value;
+            foreach (var pair in famcSet)
+            {
+                var key = (pair.Key.FamilyId, person.Id);
+                if (!childPedigreeMap.TryGetValue(key, out var entries))
+                    childPedigreeMap[key] = entries = [];
+                entries.Add((pair.Key.Pedigree, pair.Value));
+            }
 
             foreach (var assoc in person.Associations)
                 if (assoc.TargetPersonPointer == person.Id ||
@@ -873,8 +888,9 @@ public static class GedcomInteroperability
                 person.RawName,
                 person.Sex,
                 person.Events.ToArray(),
-                famcMap.OrderBy(k => k.Key, StringComparer.Ordinal)
-                    .Select(k => new GedcomFamilyChildLink(k.Key, k.Value.Pedigree, k.Value.AdoptedBy)).ToArray(),
+                famcSet.OrderBy(k => k.Key.FamilyId, StringComparer.Ordinal)
+                    .ThenBy(k => k.Key.Pedigree)
+                    .Select(k => new GedcomFamilyChildLink(k.Key.FamilyId, k.Key.Pedigree, k.Value)).ToArray(),
                 person.FamsLinks.OrderBy(x => x, StringComparer.Ordinal).ToArray(),
                 person.Associations.ToArray(),
                 person.Citations.ToArray()));
@@ -883,12 +899,11 @@ public static class GedcomInteroperability
         var builtFamilies = families.Select(f => new GedcomFamilyRecord(
             f.Id,
             f.Parents.ToArray(),
-            f.Children.Select(childId =>
-            {
-                var (pedigree, adoptedBy) = childPedigreeMap.GetValueOrDefault(
-                    (f.Id, childId), (GedcomPedigree.Birth, GedcomAdoptedBy.Both));
-                return new GedcomFamilyChild(childId, pedigree, adoptedBy);
-            }).ToArray(),
+            f.Children.SelectMany(childId =>
+                childPedigreeMap.TryGetValue((f.Id, childId), out var list) && list.Count > 0
+                    ? list.OrderBy(x => x.Pedigree)
+                        .Select(x => new GedcomFamilyChild(childId, x.Pedigree, x.AdoptedBy))
+                    : [new GedcomFamilyChild(childId, GedcomPedigree.Birth, GedcomAdoptedBy.Both)]).ToArray(),
             f.Events.ToArray(),
             f.Citations.ToArray())).ToArray();
 
@@ -1018,13 +1033,16 @@ public static class GedcomInteroperability
         public string? Publication;
     }
 
-    private sealed class EventState(string kind, string? description)
+    private sealed class EventState(string kind, string? description, bool occurrenceConfirmed)
     {
         public string Kind { get; } = kind;
         public string? DateText;
         public string? Place;
         public string? Description { get; set; } = description;
         public string? EventType;
+        public bool OccurrenceConfirmed { get; } = occurrenceConfirmed;
+        public string? AdoptionFamilyPointer;
+        public GedcomAdoptedBy AdoptedBy = GedcomAdoptedBy.Both;
         public List<GedcomSourceCitation> Citations { get; } = [];
     }
 
@@ -1062,101 +1080,156 @@ public static class GedcomGraphNormalizer
     public static NormalizedGraph Normalize(GedcomDocument document)
     {
         ArgumentNullException.ThrowIfNull(document);
+        static string Encode(params object?[] parts) => JsonSerializer.Serialize(parts);
+        static string Digest(string text) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
+
         var sourceKeys = document.Sources.ToDictionary(
             s => s.Pointer,
-            s => $"{s.Title}|{s.Author ?? ""}|{s.Publication ?? ""}",
+            s => Encode(s.Title, s.Author, s.Publication),
             StringComparer.Ordinal);
 
         string FormatCitations(IReadOnlyList<GedcomSourceCitation> citations) =>
-            string.Join(";", citations
-                .Select(c =>
-                {
-                    var quotes = string.Join(",", c.Quotes);
-                    return $"{(c.SourcePointer.Length == 0 ? "" : sourceKeys[c.SourcePointer])}|{c.Page ?? ""}|{quotes}";
-                })
-                .OrderBy(x => x, StringComparer.Ordinal));
+            Encode(citations
+                .Select(c => Encode(
+                    c.SourcePointer.Length == 0 ? null : sourceKeys[c.SourcePointer],
+                    c.Page,
+                    c.Quotes.ToArray()))
+                .OrderBy(x => x, StringComparer.Ordinal)
+                .ToArray());
 
-        string FormatEvents(IReadOnlyList<GedcomEvent> events) =>
-            string.Join(";", events
-                .Select(e => $"{e.Kind}|{e.DateText ?? ""}|{e.Place ?? ""}|{e.Description ?? ""}|{e.EventType ?? ""}|[{FormatCitations(e.Citations)}]")
-                .OrderBy(x => x, StringComparer.Ordinal));
+        string FormatEvents(IReadOnlyList<GedcomEvent> events, Dictionary<string, string>? familyKeys = null) =>
+            Encode(events
+                .Select(e => Encode(
+                    e.Kind, e.DateText, e.Place, e.Description, e.EventType, e.OccurrenceConfirmed,
+                    e.AdoptionFamilyPointer is null ? null
+                        : (familyKeys is not null && familyKeys.TryGetValue(e.AdoptionFamilyPointer, out var fk) ? fk : "ADOP_FAM"),
+                    e.AdoptionFamilyPointer is null ? null : e.AdoptedBy.ToString(),
+                    FormatCitations(e.Citations)))
+                .OrderBy(x => x, StringComparer.Ordinal)
+                .ToArray());
 
-        // Base pointer-independent signature per person.
         var baseSigs = document.People.ToDictionary(
             p => p.Pointer,
-            p => $"{GedcomInteroperability.NormalizeNameKey(p.RawName)}|{p.Sex ?? ""}|{FormatEvents(p.Events)}|[{FormatCitations(p.Citations)}]",
+            p => Digest(Encode(GedcomInteroperability.NormalizeNameKey(p.RawName), p.Sex,
+                FormatEvents(p.Events), FormatCitations(p.Citations))),
             StringComparer.Ordinal);
 
-        // Two-pass pointer-independent structural refinement so identical people
-        // with different relationships disambiguate regardless of pointer labels.
-        var labels = new Dictionary<string, string>(baseSigs, StringComparer.Ordinal);
-        for (var round = 0; round < 2; round++)
+        Dictionary<string, string> RefineLabels(Dictionary<string, string> seed)
         {
-            var prev = labels;
-            var next = new Dictionary<string, string>(prev.Count, StringComparer.Ordinal);
-            foreach (var p in document.People)
+            var labels = new Dictionary<string, string>(seed, StringComparer.Ordinal);
+            for (var round = 0; round < 3; round++)
             {
-                var famContext = document.Families
-                    .Where(f => f.Parents.Any(par => par.PersonPointer == p.Pointer) ||
-                                f.Children.Any(ch => ch.PersonPointer == p.Pointer))
-                    .Select(f =>
-                    {
-                        var parRoles = string.Join(",", f.Parents.Select(par => $"{par.Role}:{prev[par.PersonPointer]}")
-                            .OrderBy(x => x, StringComparer.Ordinal));
-                        var chRoles = string.Join(",", f.Children.Select(ch => $"{ch.Pedigree}/{ch.AdoptedBy}:{prev[ch.PersonPointer]}")
-                            .OrderBy(x => x, StringComparer.Ordinal));
-                        return $"F({parRoles}|{chRoles}|{FormatEvents(f.Events)})";
-                    })
-                    .OrderBy(x => x, StringComparer.Ordinal);
-                var assocContext = p.Associations
-                    .Select(a => $"A({a.Role}|{a.Phrase ?? ""}|{prev[a.TargetPersonPointer]})")
-                    .OrderBy(x => x, StringComparer.Ordinal);
-                next[p.Pointer] = $"{baseSigs[p.Pointer]}|[{string.Join(";", famContext)}]|[{string.Join(";", assocContext)}]";
+                var prev = labels;
+                var next = new Dictionary<string, string>(prev.Count, StringComparer.Ordinal);
+                foreach (var p in document.People)
+                {
+                    var famContext = document.Families
+                        .Where(f => f.Parents.Any(par => par.PersonPointer == p.Pointer) ||
+                                    f.Children.Any(ch => ch.PersonPointer == p.Pointer))
+                        .Select(f => Encode(
+                            f.Parents.Select(par => Encode(par.Role, prev[par.PersonPointer]))
+                                .OrderBy(x => x, StringComparer.Ordinal).ToArray(),
+                            f.Children.Select(ch => Encode(ch.Pedigree.ToString(), ch.AdoptedBy.ToString(), prev[ch.PersonPointer]))
+                                .OrderBy(x => x, StringComparer.Ordinal).ToArray(),
+                            FormatEvents(f.Events)))
+                        .OrderBy(x => x, StringComparer.Ordinal)
+                        .ToArray();
+                    var assocOut = p.Associations
+                        .Select(a => Encode("OUT", a.Role, a.Phrase, prev[a.TargetPersonPointer]))
+                        .OrderBy(x => x, StringComparer.Ordinal)
+                        .ToArray();
+                    var assocIn = document.People
+                        .SelectMany(other => other.Associations
+                            .Where(a => a.TargetPersonPointer == p.Pointer)
+                            .Select(a => Encode("IN", a.Role, a.Phrase, prev[other.Pointer])))
+                        .OrderBy(x => x, StringComparer.Ordinal)
+                        .ToArray();
+                    next[p.Pointer] = Digest(Encode(prev[p.Pointer], famContext, assocOut, assocIn));
+                }
+                labels = next;
             }
-            labels = next;
+            return labels;
         }
 
-        var personKeys = new Dictionary<string, string>(StringComparer.Ordinal);
-        var signatureCounts = new Dictionary<string, int>(StringComparer.Ordinal);
-        foreach (var person in document.People.OrderBy(p => labels[p.Pointer], StringComparer.Ordinal)
-            .ThenBy(p => p.Pointer, StringComparer.Ordinal))
+        NormalizedGraph BuildGraph(Dictionary<string, string> personKeys)
         {
-            var sig = labels[person.Pointer];
-            var index = signatureCounts.GetValueOrDefault(sig);
-            signatureCounts[sig] = index + 1;
-            personKeys[person.Pointer] = $"{sig}#{index}";
+            var famKeyMap = document.Families.ToDictionary(
+                f => f.Pointer,
+                f => Encode(
+                    f.Parents.Select(p => Encode(p.Role, personKeys[p.PersonPointer]))
+                        .OrderBy(x => x, StringComparer.Ordinal).ToArray(),
+                    f.Children.Select(c => Encode(c.Pedigree.ToString(), c.AdoptedBy.ToString(), personKeys[c.PersonPointer]))
+                        .OrderBy(x => x, StringComparer.Ordinal).ToArray(),
+                    FormatEvents(f.Events),
+                    FormatCitations(f.Citations)),
+                StringComparer.Ordinal);
+
+            var normalizedPeople = document.People
+                .Select(p => Encode(
+                    personKeys[p.Pointer],
+                    GedcomInteroperability.NormalizeNameKey(p.RawName),
+                    p.Sex,
+                    FormatEvents(p.Events, famKeyMap),
+                    FormatCitations(p.Citations),
+                    p.Associations
+                        .Select(a => Encode(personKeys[a.TargetPersonPointer], a.Role, a.Phrase))
+                        .OrderBy(x => x, StringComparer.Ordinal).ToArray()))
+                .OrderBy(x => x, StringComparer.Ordinal)
+                .ToArray();
+
+            var normalizedFamilies = famKeyMap.Values
+                .OrderBy(x => x, StringComparer.Ordinal)
+                .ToArray();
+
+            var normalizedSources = sourceKeys.Values
+                .OrderBy(x => x, StringComparer.Ordinal)
+                .ToArray();
+
+            return new NormalizedGraph(normalizedPeople, normalizedFamilies, normalizedSources);
         }
 
-        var normalizedPeople = document.People
-            .Select(p =>
+        // Canonical pointer-independent individualization-refinement for tied automorphic/symmetric nodes.
+        NormalizedGraph Canonicalize(Dictionary<string, string> labels, int depth)
+        {
+            var groups = document.People
+                .GroupBy(p => labels[p.Pointer], StringComparer.Ordinal)
+                .OrderBy(g => g.Key, StringComparer.Ordinal)
+                .ToArray();
+
+            var firstTie = groups.FirstOrDefault(g => g.Count() > 1);
+            if (firstTie is null || depth >= 8)
             {
-                var assocs = string.Join(";", p.Associations
-                    .Select(a => $"{personKeys[a.TargetPersonPointer]}|{a.Role}|{a.Phrase ?? ""}")
-                    .OrderBy(x => x, StringComparer.Ordinal));
-                return $"{personKeys[p.Pointer]}|ASSO=[{assocs}]";
-            })
-            .OrderBy(x => x, StringComparer.Ordinal)
-            .ToArray();
+                var keys = new Dictionary<string, string>(document.People.Count, StringComparer.Ordinal);
+                var counts = new Dictionary<string, int>(StringComparer.Ordinal);
+                foreach (var p in document.People.OrderBy(p => labels[p.Pointer], StringComparer.Ordinal)
+                    .ThenBy(p => p.Pointer, StringComparer.Ordinal))
+                {
+                    var sig = labels[p.Pointer];
+                    var idx = counts.GetValueOrDefault(sig);
+                    counts[sig] = idx + 1;
+                    keys[p.Pointer] = $"{sig}#{idx}";
+                }
+                return BuildGraph(keys);
+            }
 
-        var normalizedFamilies = document.Families
-            .Select(f =>
+            NormalizedGraph? best = null;
+            string? bestSerialized = null;
+            foreach (var choice in firstTie.Take(8))
             {
-                var parents = string.Join(";", f.Parents
-                    .Select(p => $"{p.Role}:{personKeys[p.PersonPointer]}")
-                    .OrderBy(x => x, StringComparer.Ordinal));
-                var children = string.Join(";", f.Children
-                    .Select(c => $"{c.Pedigree}/{c.AdoptedBy}:{personKeys[c.PersonPointer]}")
-                    .OrderBy(x => x, StringComparer.Ordinal));
-                return $"P=[{parents}]|C=[{children}]|E=[{FormatEvents(f.Events)}]|S=[{FormatCitations(f.Citations)}]";
-            })
-            .OrderBy(x => x, StringComparer.Ordinal)
-            .ToArray();
+                var branched = new Dictionary<string, string>(labels, StringComparer.Ordinal);
+                branched[choice.Pointer] = Digest(Encode(branched[choice.Pointer], "PIN", depth));
+                var candidate = Canonicalize(RefineLabels(branched), depth + 1);
+                var serialized = Encode(candidate.People, candidate.Families, candidate.Sources);
+                if (bestSerialized is null || string.CompareOrdinal(serialized, bestSerialized) < 0)
+                {
+                    best = candidate;
+                    bestSerialized = serialized;
+                }
+            }
+            return best!;
+        }
 
-        var normalizedSources = sourceKeys.Values
-            .OrderBy(x => x, StringComparer.Ordinal)
-            .ToArray();
-
-        return new NormalizedGraph(normalizedPeople, normalizedFamilies, normalizedSources);
+        return Canonicalize(RefineLabels(baseSigs), 0);
     }
 
     public static bool AreEquivalent(GedcomDocument left, GedcomDocument right)

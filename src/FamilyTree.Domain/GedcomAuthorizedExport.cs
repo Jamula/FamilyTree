@@ -7,7 +7,7 @@ namespace FamilyTree.Domain;
 public sealed record GedcomExportCitation(Guid SourceId, string? Page = null, string? Quote = null);
 public sealed record GedcomExportEvent(string Kind, string? DateText = null, string? Place = null,
     string? Description = null, IReadOnlyList<GedcomExportCitation>? Citations = null,
-    string? EventType = null);
+    string? EventType = null, bool OccurrenceConfirmed = false);
 public sealed record GedcomExportSource(Guid SourceId, string Title, string? Author = null,
     string? Publication = null);
 public sealed record GedcomExportPerson(Person Person, string? Sex = null, bool IsMinor = false,
@@ -252,7 +252,7 @@ public static class GedcomAuthorizedExporter
                 (evtType is not null && !GedcomInteroperability.IsSafeText(evtType, 200)))
                 throw new InvalidOperationException("Export contains unsafe event text.");
             var cites = allowDetails ? MapCitations(evt.Citations) : [];
-            return new(evt.Kind, date, place, desc, cites, evtType);
+            return new(evt.Kind, date, place, desc, cites, evtType, allowDetails && evt.OccurrenceConfirmed);
         }
 
         // Group authorized genealogical links into GEDCOM FAM records and collect social links/provenance.
@@ -369,6 +369,7 @@ public static class GedcomAuthorizedExporter
                 var first = remaining[0];
                 remaining.RemoveAt(0);
                 var paired = remaining.FirstOrDefault(other =>
+                    other.Link.FromPersonId != first.Link.FromPersonId &&
                     other.Pedigree == first.Pedigree &&
                     familyUnits.Any(u => u.IsExplicitCouple && u.ParentIds.Count == 2 &&
                         u.ParentIds.Contains(first.Link.FromPersonId) &&
@@ -569,13 +570,14 @@ public static class GedcomAuthorizedExporter
                 Line($"{level} SOUR {pointer}");
                 if (!string.IsNullOrWhiteSpace(c.Page))
                     Line($"{level + 1} PAGE {c.Page}");
-                if (!string.IsNullOrEmpty(c.SourcePointer))
+                var retainedQuotes = (string.IsNullOrEmpty(c.SourcePointer) ? c.Quotes.Skip(1) : c.Quotes)
+                    .Where(q => !string.IsNullOrWhiteSpace(q))
+                    .ToArray();
+                if (retainedQuotes.Length > 0)
                 {
-                    foreach (var quote in c.Quotes.Where(q => !string.IsNullOrWhiteSpace(q)))
-                    {
-                        Line($"{level + 1} DATA");
+                    Line($"{level + 1} DATA");
+                    foreach (var quote in retainedQuotes)
                         Line($"{level + 2} TEXT {quote}");
-                    }
                 }
             }
         }
@@ -586,7 +588,7 @@ public static class GedcomAuthorizedExporter
             foreach (var e in events)
             {
                 var allowPayload = !string.IsNullOrWhiteSpace(e.Description) && AttributePayloadTags.Contains(e.Kind);
-                var payload = allowPayload ? $" {e.Description}" : "";
+                var payload = allowPayload ? $" {e.Description}" : (e.OccurrenceConfirmed ? " Y" : "");
                 Line($"1 {e.Kind}{payload}");
                 var typeValue = !string.IsNullOrWhiteSpace(e.EventType)
                     ? e.EventType
@@ -597,15 +599,12 @@ public static class GedcomAuthorizedExporter
                     Line($"2 DATE {e.DateText}");
                 if (!string.IsNullOrWhiteSpace(e.Place))
                     Line($"2 PLAC {e.Place}");
-                if (e.Kind == "ADOP" && childLinks is not null)
+                if (e.Kind == "ADOP" && e.AdoptionFamilyPointer is not null)
                 {
-                    foreach (var adopted in childLinks.Where(l =>
-                        l.Pedigree == GedcomPedigree.Adopted && emittedAdoptionSelectors.Add(l.FamilyPointer)))
-                    {
-                        Line($"2 FAMC {adopted.FamilyPointer}");
-                        if (adopted.AdoptedBy != GedcomAdoptedBy.Both)
-                            Line($"3 ADOP {(adopted.AdoptedBy == GedcomAdoptedBy.Husband ? "HUSB" : "WIFE")}");
-                    }
+                    emittedAdoptionSelectors.Add(e.AdoptionFamilyPointer);
+                    Line($"2 FAMC {e.AdoptionFamilyPointer}");
+                    if (e.AdoptedBy != GedcomAdoptedBy.Both)
+                        Line($"3 ADOP {(e.AdoptedBy == GedcomAdoptedBy.Husband ? "HUSB" : "WIFE")}");
                 }
                 WriteCitations(2, e.Citations);
             }
@@ -660,8 +659,8 @@ public static class GedcomAuthorizedExporter
             Line($"0 {f.Pointer} FAM");
             foreach (var parent in f.Parents)
                 Line($"1 {parent.Role} {parent.PersonPointer}");
-            foreach (var child in f.Children)
-                Line($"1 CHIL {child.PersonPointer}");
+            foreach (var childPtr in f.Children.Select(c => c.PersonPointer).Distinct(StringComparer.Ordinal))
+                Line($"1 CHIL {childPtr}");
             WriteEvents(f.Events);
             WriteCitations(1, f.Citations);
         }
