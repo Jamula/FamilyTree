@@ -66,7 +66,11 @@ jobs:
       - name: Restore local tools
         run: dotnet tool restore
       - name: Domain assertions and local coverage
-        run: dotnet dotnet-coverage collect "dotnet run --project tests/FamilyTree.Tests/FamilyTree.Tests.csproj --no-build --no-restore --configuration Release" --output coverage.cobertura.xml --output-format cobertura
+        run: |
+          dotnet dotnet-coverage collect "dotnet run --project tests/FamilyTree.Tests/FamilyTree.Tests.csproj --no-build --no-restore --configuration Release" --output coverage-main.cobertura.xml --output-format cobertura
+          dotnet dotnet-coverage collect "dotnet run --project tests/FamilyTree.DevCert.Tests/FamilyTree.DevCert.Tests.csproj --no-build --no-restore --configuration Release" --output coverage-devcert.cobertura.xml --output-format cobertura
+          dotnet dotnet-coverage collect "dotnet tests/FamilyTree.DevGoogle.Tests/bin/Release/net11.0/FamilyTree.DevGoogle.Tests.dll" --output coverage-devgoogle.cobertura.xml --output-format cobertura
+          dotnet dotnet-coverage merge coverage-main.cobertura.xml coverage-devcert.cobertura.xml coverage-devgoogle.cobertura.xml --output coverage.cobertura.xml --output-format cobertura --remove-input-files
       - name: Check coverage was generated
         run: test -s coverage.cobertura.xml
       - name: Coverage reporter parser regression tests
