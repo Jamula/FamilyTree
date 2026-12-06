@@ -1,0 +1,59 @@
+0 HEAD
+1 GEDC
+2 VERS 7.0
+1 SOUR FamilyTreeSyntheticCorpus
+0 @I1@ INDI
+1 NAME Avery /Birch/
+1 SEX F
+1 BIRT
+2 DATE 4 APR 1965
+2 PLAC Westvale, Fictional
+2 SOUR @S1@
+3 PAGE Entry 42
+1 CHR
+2 DATE MAY 1965
+1 GRAD
+2 DATE 1987
+2 PLAC Fictional Polytechnic
+1 OCCU Botanist
+2 TYPE Employment
+1 RESI
+2 DATE 1995
+2 PLAC Eastbrook, Fictional
+1 EVEN
+2 TYPE Community Award
+2 DATE 2005
+2 SOUR @S1@
+1 ASSO @I2@
+2 ROLE FRIEND
+3 PHRASE University study partner
+1 ASSO @I3@
+2 ROLE NGHBR
+3 PHRASE Next-door gardener
+1 ASSO @I3@
+2 ROLE OTHER
+3 PHRASE Mentor: Lab advisor
+1 ASSO @I2@
+2 ROLE OTHER
+3 PHRASE Choir accompanist
+1 SOUR @S1@
+0 @I2@ INDI
+1 NAME Morgan /Hazel/
+1 SEX M
+1 BIRT
+2 DATE 1964
+1 BAPM
+2 DATE 1964
+0 @I3@ INDI
+1 NAME Quinn /Spruce/
+1 SEX X
+1 BIRT
+2 DATE ABT 1940
+1 DEAT
+2 DATE 2020
+1 BURI
+2 DATE 2020
+0 @S1@ SOUR
+1 TITL Synthetic Community Chronicle
+1 AUTH Fictional Historical Society
+0 TRLR

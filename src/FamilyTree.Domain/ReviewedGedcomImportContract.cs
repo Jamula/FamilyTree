@@ -9,28 +9,63 @@ namespace FamilyTree.Domain;
 public sealed record GedcomImportReviewMaterial(
     Guid ProposalId, string CanonicalPayload, string PayloadBinding);
 
+public enum GedcomConflictResolutionAction { CreateNew, MergeIntoExisting, SkipIncoming }
+
 /// <summary>
-/// Contract only for a future, explicitly enabled GEDCOM import provider
-/// (issue #13; integration with #117 and #107 remains future work). No
-/// implementation, registration, route, persistence, approval, or default
-/// provider is supplied here. This interface is not a complete review workflow
-/// or a claim of compatibility with those unmerged changes.
-/// The synthetic preview's mutable collections and match suggestions are not
-/// themselves an immutable reviewed payload or an authorization boundary.
-///
+/// Explicit human decision for a reconciliation match surfaced during read-only
+/// GEDCOM preview. Staging fails closed if any duplicate or conflict lacks a
+/// valid decision; preview never auto-merges or writes persistence.
+/// </summary>
+public sealed record GedcomConflictResolution(
+    string IncomingPointer,
+    string? TargetCandidateId,
+    GedcomConflictResolutionAction Action);
+
+public sealed record GedcomPlannedPerson(
+    Guid PersonId,
+    string SourcePointer,
+    string DisplayName,
+    bool IsLiving,
+    string? Sex,
+    IReadOnlyList<GedcomEvent> Events);
+
+public sealed record GedcomPlannedMerge(
+    string SourcePointer,
+    Guid ExistingPersonId,
+    string? IncomingSex = null,
+    bool? IncomingIsLiving = null,
+    IReadOnlyList<GedcomEvent>? IncomingEvents = null);
+
+public sealed record GedcomPlannedRelationship(
+    Guid RelationshipId,
+    Guid FromPersonId,
+    Guid ToPersonId,
+    RelationKind Kind,
+    string? Label,
+    GedcomPedigree Pedigree);
+
+public sealed record GedcomImportCommitPlan(
+    string SchemaVersion,
+    Guid FamilyId,
+    Guid BranchId,
+    GedcomVersion SourceVersion,
+    GedcomDocument ParsedDocument,
+    IReadOnlyList<GedcomConflictResolution> Resolutions,
+    IReadOnlyList<GedcomPlannedPerson> PeopleToAdd,
+    IReadOnlyList<GedcomPlannedMerge> PeopleToMerge,
+    IReadOnlyList<GedcomPlannedRelationship> RelationshipsToAdd,
+    IReadOnlyList<GedcomSourceRecord> Sources,
+    IReadOnlyList<string> Warnings,
+    string SourceSha256Hex,
+    string AuthorizedCandidatesDigest);
+
+/// <summary>
+/// Contract for a moderation-gated GEDCOM import provider (issue #13).
 /// Every operation must obtain the verified actor from trusted server context,
 /// not from request data. Identifiers and bindings passed to this interface
 /// select resources; none confer identity or authority. A provider must fail
 /// closed when that context, durable storage, or current authorization is
-/// unavailable. It must not be exposed until the private integration and its
-/// security review are complete.
-///
-/// Required integration not implemented or tested here: verified-session
-/// composition; encrypted durable staging and migration; branch-scoped
-/// authorization and revocation synchronization; immutable canonicalization,
-/// reconciliation and resolution; transactional graph writes and audit;
-/// concurrency, restart, tampering, privacy and end-to-end denial tests.
-/// This contract does not implement a reversal of an already applied import.
+/// unavailable.
 /// </summary>
 public interface IReviewedGedcomImportProvider
 {
@@ -40,17 +75,11 @@ public interface IReviewedGedcomImportProvider
     /// authority for this exact family and branch. Snapshot the input before
     /// asynchronous use; validate bounds and supported GEDCOM semantics.
     ///
-    /// From only currently authorized candidate data, produce and durably
-    /// freeze a versioned canonical payload binding the original input, parsed
-    /// graph, warnings, reconciliation candidates and their relevant versions,
-    /// any conflict/duplicate resolutions, and the complete intended mutations.
-    /// There is no resolution input or resolution workflow in this contract:
-    /// if every conflict or duplicate cannot be resolved by a trusted future
-    /// implementation, staging must fail closed rather than silently choose.
-    /// Unauthorized items also fail closed. Bind the payload to the
-    /// proposal, verified submitter, family and branch. Store it confidentially
-    /// and integrity-protect it; a caller-supplied digest is not sufficient.
-    /// Stage and its privacy-safe audit record commit together or not at all.
+    /// If any duplicate or conflict is detected against the submitter's
+    /// authorized records or within the incoming file, this overload fails
+    /// closed rather than silently choosing; use
+    /// <see cref="IReviewedGedcomImportResolutionProvider.StageWithResolutionsAsync"/>
+    /// to supply explicit human-selected resolutions.
     /// </summary>
     Task<Guid> StageAsync(Guid familyId, Guid branchId, ReadOnlyMemory<byte> gedcom,
         CancellationToken cancellationToken = default);
@@ -91,3 +120,15 @@ public interface IReviewedGedcomImportProvider
     Task RejectAsync(Guid proposalId, string payloadBinding,
         CancellationToken cancellationToken = default);
 }
+
+/// <summary>
+/// Extension of <see cref="IReviewedGedcomImportProvider"/> accepting explicit
+/// human conflict/duplicate resolutions for staging a moderated GEDCOM import.
+/// </summary>
+public interface IReviewedGedcomImportResolutionProvider : IReviewedGedcomImportProvider
+{
+    Task<Guid> StageWithResolutionsAsync(Guid familyId, Guid branchId,
+        ReadOnlyMemory<byte> gedcom, IReadOnlyList<GedcomConflictResolution> resolutions,
+        CancellationToken cancellationToken = default);
+}
+
