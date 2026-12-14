@@ -4,4 +4,8 @@
     <AssemblyVersion>0.1.0.0</AssemblyVersion>
     <FileVersion>0.1.0.0</FileVersion>
   </PropertyGroup>
+  <!-- GHSA-jhxf-6qff-p2jg: 11.0.1 ASP.NET packages transitively restore Microsoft.Bcl.Cryptography 10.0.2. -->
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Bcl.Cryptography" Version="10.0.16" />
+  </ItemGroup>
 </Project>
