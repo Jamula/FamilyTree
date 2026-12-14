@@ -191,9 +191,14 @@ Legacy unscoped family-level relationship routes from #94
 only the branch-scoped #117 handlers enforce branch/person/field grants.
 Family bootstrap is available only for the exact owner identity explicitly
 configured above; an ordinary verified OIDC login does not create a family or
-grant membership. GEDCOM import/export routes remain disabled pending #104;
-media, stories, gratitude, AI, and remote MCP routes remain closed `501`;
-#103's process-level baseline remains separately scoped.
+grant membership. When private mode is enabled over loopback HTTPS,
+branch-scoped GEDCOM preview, proposal, review, and export routes are composed
+at `/api/v1/families/{familyId}/branches/{branchId}/gedcom/...` (merged #104;
+`PrivateApiGedcomEndpoints`). Those routes stay fail-closed `501` while private
+mode is off. [#13](https://github.com/Jamula/FamilyTree/issues/13) remains open
+and is not owner acceptance. Media, stories, gratitude, AI, and remote MCP
+routes remain closed `501`. #103's process-level baseline remains separately
+scoped.
 
 This is not a private-family deployment and must not be used with real family
 records. The default configuration and all unsupported private paths continue
