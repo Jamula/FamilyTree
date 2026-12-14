@@ -11,6 +11,7 @@ internal static class PrivateTreeUiAssertions
     {
         VerifyDepthAndKeyboardControls();
         VerifyRelationshipToggles();
+        VerifyKeyboardSemanticsAndHiddenMarkup();
         VerifyMembershipControls();
         VerifyUnavailableContentIsGeneric();
     }
@@ -42,6 +43,74 @@ internal static class PrivateTreeUiAssertions
             depthEight.Contains("Update depth</button>", StringComparison.Ordinal) &&
             depthEight.Contains(":focus-visible", StringComparison.Ordinal),
             "depth eight exposes keyboard-operable recenter buttons and labelled depth controls");
+        var neighbor = Guid.Parse("00000000-0000-0000-0000-000000000008");
+        var descendant = Guid.Parse("00000000-0000-0000-0000-00000000000a");
+        var edgeToCenter = Guid.Parse("10000000-0000-0000-0000-000000000008");
+        var edgeFromCenter = Guid.Parse("10000000-0000-0000-0000-000000000009");
+        Ensure(!depthZero.Contains(neighbor.ToString("D"), StringComparison.Ordinal) &&
+            !depthZero.Contains(descendant.ToString("D"), StringComparison.Ordinal) &&
+            !depthZero.Contains(edgeToCenter.ToString("D"), StringComparison.Ordinal) &&
+            !depthZero.Contains(edgeFromCenter.ToString("D"), StringComparison.Ordinal) &&
+            depthZero.Contains("No visible relationships.", StringComparison.Ordinal) &&
+            depthZero.Contains("Current center: Synthetic person 8", StringComparison.Ordinal),
+            "depth zero omits neighboring people and edges from markup, including identifiers");
+    }
+
+    private static void VerifyKeyboardSemanticsAndHiddenMarkup()
+    {
+        var html = Render(CreateKeyboardLeakTree(), 1, 1, spouses: false, siblings: false);
+        var skip = html.IndexOf("<a class='skip' href='#visible-people'>Skip to visible people</a>",
+            StringComparison.Ordinal);
+        var diagram = html.IndexOf("<svg ", StringComparison.Ordinal);
+        var people = html.IndexOf("<h2 id='visible-people' tabindex='-1'>", StringComparison.Ordinal);
+        var relationships = html.IndexOf("<h2 id='visible-relationships'>Visible relationships</h2>",
+            StringComparison.Ordinal);
+        Ensure(html.Contains("Current center: Synthetic center", StringComparison.Ordinal) &&
+            html.IndexOf("id='current-center'", StringComparison.Ordinal) < diagram &&
+            skip >= 0 && skip < diagram && diagram < people && people < relationships &&
+            html.Contains(".skip:focus{position:static}", StringComparison.Ordinal) &&
+            html.Contains("min-height:44px;min-width:44px", StringComparison.Ordinal),
+            "skip link precedes the diagram and touch targets stay at least 44px");
+        Ensure(!html.Contains("Use a person link", StringComparison.Ordinal) &&
+            html.Contains("no person links", StringComparison.Ordinal) &&
+            html.Contains("aria-describedby='diagram-instructions'", StringComparison.Ordinal) &&
+            html.Contains("aria-label='Scrollable family diagram, visual summary only'",
+                StringComparison.Ordinal) &&
+            !html.Contains("tabindex='0' aria-label='Center on", StringComparison.Ordinal),
+            "private diagram does not expose person links that are not rendered");
+        Ensure(html.Contains("<button type='submit'>Center on Synthetic center</button>",
+                StringComparison.Ordinal) &&
+            html.Contains("<button type='submit'>Center on Synthetic parent</button>",
+                StringComparison.Ordinal) &&
+            html.Contains("<button type='submit'>Center on Synthetic child</button>",
+                StringComparison.Ordinal) &&
+            html.Contains("aria-label='Center on Synthetic center'", StringComparison.Ordinal) &&
+            html.Contains("aria-current='true'", StringComparison.Ordinal) &&
+            html.Contains("Synthetic center (current center)", StringComparison.Ordinal) &&
+            html.Contains("<label for='tree-search'>Search visible people</label>",
+                StringComparison.Ordinal) &&
+            html.Contains("<label for='tree-spouses'>Spouses and partners</label>",
+                StringComparison.Ordinal),
+            "visible people have named keyboard recenter controls and labelled fields");
+        Ensure(html.Contains(">Parent</td><td>Synthetic parent</td><td>Synthetic center</td>",
+                StringComparison.Ordinal) &&
+            html.Contains(">Parent</td><td>Synthetic center</td><td>Synthetic child</td>",
+                StringComparison.Ordinal) &&
+            !html.Contains(">Spouse</td>", StringComparison.Ordinal) &&
+            !html.Contains(">Friend</td>", StringComparison.Ordinal) &&
+            !html.Contains(">Sibling</td>", StringComparison.Ordinal),
+            "relationship alternative lists only edges drawn for the selected toggles");
+        Ensure(!html.Contains("Synthetic hidden friend", StringComparison.Ordinal) &&
+            !html.Contains("Synthetic far ancestor", StringComparison.Ordinal) &&
+            !html.Contains("Synthetic sibling", StringComparison.Ordinal) &&
+            !html.Contains("Synthetic partner", StringComparison.Ordinal) &&
+            !html.Contains(HiddenPersonId.ToString("D"), StringComparison.Ordinal) &&
+            !html.Contains(HiddenEdgeId.ToString("D"), StringComparison.Ordinal) &&
+            !html.Contains(FarPersonId.ToString("D"), StringComparison.Ordinal) &&
+            !html.Contains(FarEdgeId.ToString("D"), StringComparison.Ordinal) &&
+            !html.Contains("aria-hidden", StringComparison.Ordinal),
+            "unauthorized people and edges are absent from markup, not merely hidden");
+        AssertNamedReachableControls(html);
     }
 
     private static void VerifyRelationshipToggles()
@@ -128,11 +197,95 @@ internal static class PrivateTreeUiAssertions
     }
 
     private static string Render(AuthorizedTreeProjection tree, int above, int below,
-        bool spouses = true, bool siblings = true) =>
+        bool spouses = true, bool siblings = true, bool social = false) =>
         PrivateTreeRoutes.RenderWorkspace(
             new PrivateTreeApiStatus(true, Array.Empty<string>(), true),
             "synthetic-csrf-token", FamilyId, BranchId, null, null, above, below,
-            tree: tree, spouses: spouses, siblings: siblings);
+            tree: tree, spouses: spouses, siblings: siblings, social: social);
+
+    private static readonly Guid HiddenPersonId = Guid.Parse("00000000-0000-0000-0000-000000000199");
+    private static readonly Guid HiddenEdgeId = Guid.Parse("10000000-0000-0000-0000-000000000199");
+    private static readonly Guid FarPersonId = Guid.Parse("00000000-0000-0000-0000-000000000198");
+    private static readonly Guid FarEdgeId = Guid.Parse("10000000-0000-0000-0000-000000000198");
+
+    private static AuthorizedTreeProjection CreateKeyboardLeakTree()
+    {
+        var center = Guid.Parse("00000000-0000-0000-0000-000000000101");
+        var parent = Guid.Parse("00000000-0000-0000-0000-000000000102");
+        var tree = CreateRelationshipToggleTree();
+        return tree with
+        {
+            Nodes = tree.Nodes.Concat(
+            [
+                new AuthorizedTreeNode(HiddenPersonId, "Synthetic hidden friend", 0),
+                new AuthorizedTreeNode(FarPersonId, "Synthetic far ancestor", -3)
+            ]).ToArray(),
+            Edges = tree.Edges.Concat(
+            [
+                new AuthorizedTreeEdge(HiddenEdgeId, center, HiddenPersonId, RelationKind.Friend),
+                new AuthorizedTreeEdge(FarEdgeId, FarPersonId, parent, RelationKind.Parent)
+            ]).ToArray()
+        };
+    }
+
+    private static void AssertNamedReachableControls(string html)
+    {
+        var buttons = Regex.Matches(html, "<button\\b([^>]*)>(.*?)</button>", RegexOptions.Singleline);
+        Ensure(buttons.Count > 0, "page exposes at least one keyboard button");
+        foreach (Match button in buttons)
+        {
+            var attrs = button.Groups[1].Value;
+            var text = button.Groups[2].Value.Trim();
+            Ensure(attrs.Contains("type='submit'", StringComparison.Ordinal) &&
+                text.Length > 0 &&
+                !attrs.Contains("disabled", StringComparison.Ordinal) &&
+                !attrs.Contains("aria-hidden", StringComparison.Ordinal) &&
+                !attrs.Contains("tabindex", StringComparison.Ordinal) &&
+                !attrs.Contains(" hidden", StringComparison.Ordinal),
+                "button is a named keyboard control: " + button.Value);
+        }
+
+        foreach (Match input in Regex.Matches(html, "<input\\b([^>]*)>"))
+        {
+            var attrs = input.Groups[1].Value;
+            if (attrs.Contains("type='hidden'", StringComparison.Ordinal))
+                continue;
+            Ensure(HasAccessibleName(html, attrs),
+                "visible input has an accessible name: " + input.Value);
+        }
+
+        foreach (Match select in Regex.Matches(html, "<select\\b([^>]*)>"))
+            Ensure(HasAccessibleName(html, select.Groups[1].Value),
+                "select has an accessible name: " + select.Value);
+
+        foreach (Match anchor in Regex.Matches(html, "<a\\b([^>]*)>(.*?)</a>", RegexOptions.Singleline))
+        {
+            var attrs = anchor.Groups[1].Value;
+            var text = anchor.Groups[2].Value.Trim();
+            var named = text.Length > 0 || attrs.Contains("aria-label='", StringComparison.Ordinal);
+            Ensure(attrs.Contains("href=", StringComparison.Ordinal) && named &&
+                !attrs.Contains("aria-hidden", StringComparison.Ordinal) &&
+                !attrs.Contains("tabindex='-1'", StringComparison.Ordinal),
+                "link is keyboard reachable and named: " + anchor.Value);
+        }
+
+        var regions = Regex.Matches(html, "<div\\b([^>]*tabindex='0'[^>]*)>");
+        Ensure(regions.Count == 1 &&
+            regions[0].Groups[1].Value.Contains("aria-label='", StringComparison.Ordinal),
+            "focusable diagram region has an accessible name");
+    }
+
+    private static bool HasAccessibleName(string html, string attrs)
+    {
+        if (attrs.Contains("aria-label='", StringComparison.Ordinal))
+            return true;
+        var id = Regex.Match(attrs, "id='([^']+)'");
+        if (!id.Success)
+            return false;
+        var label = Regex.Match(html,
+            "<label for='" + Regex.Escape(id.Groups[1].Value) + "'>([^<]+)</label>");
+        return label.Success && label.Groups[1].Value.Trim().Length > 0;
+    }
 
     private static AuthorizedTreeProjection CreateRelationshipToggleTree()
     {
