@@ -107,9 +107,50 @@ public static class AuthorizedTreeExplorer
                 .Append("&amp;siblings=").Append(options.SiblingBranches ? "yes" : "no")
                 .Append("&amp;social=").Append(options.SocialConnections ? "yes" : "no")
                 .Append("'>Center on ").Append(WebUtility.HtmlEncode(node.DisplayName))
-                .Append("</a></td><td>").Append(node.Generation).Append("</td></tr>");
+                .Append("</a>");
+            if (node.PersonId == tree.CenterPersonId)
+                html.Append(" (current center)");
+            html.Append("</td><td>").Append(node.Generation).Append("</td></tr>");
         }
-        return html.Append("</tbody></table></main></body></html>").ToString();
+        html.Append("</tbody></table>");
+        AppendVisibleRelationships(html, tree);
+        return html.Append("</main></body></html>").ToString();
+
+        static void AppendVisibleRelationships(StringBuilder html, AuthorizedTreeProjection tree)
+        {
+            var names = new Dictionary<Guid, string>(tree.Nodes.Count);
+            foreach (var node in tree.Nodes)
+                names.TryAdd(node.PersonId, node.DisplayName);
+            html.Append("<h2 id='visible-relationships'>Visible relationships</h2>")
+                .Append("<table><caption>Relationships among visible people. This list is the keyboard and screen-reader alternative to diagram lines.</caption>")
+                .Append("<thead><tr><th scope='col'>Kind</th><th scope='col'>From</th><th scope='col'>To</th></tr></thead><tbody>");
+            var wrote = false;
+            foreach (var edge in tree.Edges)
+            {
+                if (!names.TryGetValue(edge.FromPersonId, out var from) ||
+                    !names.TryGetValue(edge.ToPersonId, out var to))
+                    continue;
+                wrote = true;
+                html.Append("<tr><td>").Append(edge.Kind)
+                    .Append("</td><td>").Append(WebUtility.HtmlEncode(from))
+                    .Append("</td><td>").Append(WebUtility.HtmlEncode(to))
+                    .Append("</td></tr>");
+            }
+            foreach (var connection in tree.SiblingConnections)
+            {
+                if (!names.TryGetValue(connection.FirstPersonId, out var first) ||
+                    !names.TryGetValue(connection.SecondPersonId, out var second))
+                    continue;
+                wrote = true;
+                html.Append("<tr><td>Inferred sibling</td><td>")
+                    .Append(WebUtility.HtmlEncode(first))
+                    .Append("</td><td>").Append(WebUtility.HtmlEncode(second))
+                    .Append("</td></tr>");
+            }
+            if (!wrote)
+                html.Append("<tr><td colspan='3'>No visible relationships.</td></tr>");
+            html.Append("</tbody></table>");
+        }
 
         void AppendToggle(string key, string label, bool selected)
         {

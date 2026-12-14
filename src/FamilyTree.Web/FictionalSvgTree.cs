@@ -34,6 +34,8 @@ public static class FictionalSvgTree
             .ToArray();
         var width = Math.Max(760, (levels.Max(x => x.Length) + 1) * ColWidth);
         var height = (levels.Length + 1) * RowHeight;
+        var displayNames = tree.Nodes.ToDictionary(
+            node => node.Person.Id, node => node.Person.DisplayName ?? "");
         var positions = new Dictionary<Guid, (int X, int Y)>();
         for (var row = 0; row < levels.Length; row++)
         {
@@ -46,11 +48,25 @@ public static class FictionalSvgTree
 
         var html = new StringBuilder();
         html.Append("<h2>Family diagram</h2>");
-        html.Append("<p>Use a person link to recenter the diagram. On mobile, scroll the ");
-        html.Append("diagram sideways. A complete keyboard-accessible table follows.</p>");
+        if (recenterLinks)
+        {
+            html.Append("<p>Use a person link to recenter the diagram. On mobile, scroll the ");
+            html.Append("diagram sideways. A complete keyboard-accessible table follows.</p>");
+        }
+        else
+        {
+            html.Append("<p id='diagram-instructions'>This diagram is a visual summary with no person links. ");
+            html.Append("Recenter from the visible people table with the keyboard or by touch. ");
+            html.Append("On mobile, scroll the diagram sideways.</p>");
+        }
         html.Append("<div class='tree-scroll' tabindex='0' role='region' ");
-        html.Append(fictional ? "aria-label='Scrollable fictional family diagram' " :
-            "aria-label='Scrollable family diagram' ");
+        html.Append(fictional
+            ? "aria-label='Scrollable fictional family diagram' "
+            : recenterLinks
+                ? "aria-label='Scrollable family diagram' "
+                : "aria-label='Scrollable family diagram, visual summary only' ");
+        if (!recenterLinks)
+            html.Append("aria-describedby='diagram-instructions' ");
         html.Append("style='overflow:auto;max-width:100%;border:1px solid #aaa;padding:.3rem'>");
         html.Append("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 ")
             .Append(width).Append(' ').Append(height)
@@ -61,7 +77,9 @@ public static class FictionalSvgTree
             : "<title id='tree-svg-title'>Family generation diagram</title>");
         html.Append(fictional ? "<desc id='tree-svg-description'>Links between invented people; "
             : "<desc id='tree-svg-description'>Links between visible people; ");
-        html.Append("select any person to recenter. The following table is an alternative.</desc>");
+        html.Append(recenterLinks
+            ? "select any person to recenter. The following table is an alternative.</desc>"
+            : "diagram lines are also listed in the visible relationships table. Recenter from the visible people table.</desc>");
 
         // Distinct typed links can connect the same two people. Group them
         // together and bend their paths independently, so an ordinary parent
@@ -143,8 +161,11 @@ public static class FictionalSvgTree
                 html.Append("><title>")
                     .Append(WebUtility.HtmlEncode(edge.Inferred ? "inferred sibling"
                         : edge.Kind.ToString()))
-                    .Append(fictional ? " connection between fictional people</title></path>"
-                        : " connection between visible people</title></path>");
+                    .Append(fictional ? " connection between fictional people"
+                        : " connection between visible people");
+                html.Append(": ").Append(WebUtility.HtmlEncode(displayNames[edge.From]))
+                    .Append(" and ").Append(WebUtility.HtmlEncode(displayNames[edge.To]));
+                html.Append("</title></path>");
             }
         }
 

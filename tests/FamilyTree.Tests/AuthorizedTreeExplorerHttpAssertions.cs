@@ -70,6 +70,8 @@ internal static class AuthorizedTreeExplorerHttpAssertions
             await using var app = builder.Build();
             app.MapGet("/test-tree", (Delegate)(Func<HttpContext, Task<IResult>>)
                 (http => AuthorizedTreeExplorer.ShowAsync(http, reader)));
+            app.MapGet("/test-tree-dangling", (Delegate)(Func<HttpContext, Task<IResult>>)
+                (http => AuthorizedTreeExplorer.ShowAsync(http, new DanglingReader())));
             await app.StartAsync();
             using var client = app.GetTestClient();
             var baseUrl = "/test-tree?center=" + center.Id;
@@ -89,8 +91,28 @@ internal static class AuthorizedTreeExplorerHttpAssertions
                 !body.Contains("Fictional Friend", StringComparison.Ordinal) &&
                 !body.Contains("Fictional Hidden", StringComparison.Ordinal) &&
                 !body.Contains(hidden.Id.ToString(), StringComparison.Ordinal) &&
-                !body.Contains("Mentor connection", StringComparison.Ordinal),
+                !body.Contains(hiddenEdge.Id.ToString(), StringComparison.Ordinal) &&
+                !body.Contains(deniedEdge.Id.ToString(), StringComparison.Ordinal) &&
+                !body.Contains(friend.Id.ToString(), StringComparison.Ordinal) &&
+                !body.Contains(friendEdge.Id.ToString(), StringComparison.Ordinal) &&
+                !body.Contains("Mentor connection", StringComparison.Ordinal) &&
+                !body.Contains(">Friend</td>", StringComparison.Ordinal) &&
+                !body.Contains("aria-hidden", StringComparison.Ordinal),
                 "only authorized nodes and edges enter markup with default toggles");
+            Check(body.Contains("<label for='center'>Center person<select id='center'", StringComparison.Ordinal) &&
+                body.Contains("<label for='above'>Generations above<input id='above'", StringComparison.Ordinal) &&
+                body.Contains("<label for='below'>Generations below<input id='below'", StringComparison.Ordinal) &&
+                body.Contains("<label for='search'>Search visible people<input id='search'", StringComparison.Ordinal) &&
+                body.Contains("aria-label='Center on Fictional Child'", StringComparison.Ordinal) &&
+                body.Contains("aria-label='Center on Fictional Center'", StringComparison.Ordinal) &&
+                body.Contains(">Center on Fictional Center</a> (current center)</td>", StringComparison.Ordinal) &&
+                body.Contains("min-height:44px", StringComparison.Ordinal) &&
+                body.Contains("id='visible-relationships'", StringComparison.Ordinal) &&
+                body.Contains(">Parent</td><td>Fictional Parent</td><td>Fictional Center</td>", StringComparison.Ordinal) &&
+                body.Contains(">Spouse</td><td>Fictional Center</td><td>Fictional Partner</td>", StringComparison.Ordinal) &&
+                body.Contains("Parent connection between visible people: Fictional Parent and Fictional Center",
+                    StringComparison.Ordinal),
+                "keyboard links have accessible names and visible edges are named in text");
             Check(body.Contains("name='above' type='number' min='0' max='8' value='4'", StringComparison.Ordinal) &&
                 body.Contains("name='below' type='number' min='0' max='8' value='4'", StringComparison.Ordinal) &&
                 body.Contains("tabindex='0'", StringComparison.Ordinal),
@@ -108,8 +130,15 @@ internal static class AuthorizedTreeExplorerHttpAssertions
             Check(socialBody.Contains("Fictional Child", StringComparison.Ordinal) &&
                 socialBody.Contains("Fictional Partner", StringComparison.Ordinal) &&
                 socialBody.Contains("Fictional Friend", StringComparison.Ordinal) &&
-                socialBody.Contains("Friend connection between visible people", StringComparison.Ordinal) &&
-                !socialBody.Contains("Mentor connection", StringComparison.Ordinal),
+                socialBody.Contains("Friend connection between visible people: Fictional Center and Fictional Friend",
+                    StringComparison.Ordinal) &&
+                socialBody.Contains(">Friend</td><td>Fictional Center</td><td>Fictional Friend</td>",
+                    StringComparison.Ordinal) &&
+                !socialBody.Contains("Mentor connection", StringComparison.Ordinal) &&
+                !socialBody.Contains(hidden.Id.ToString(), StringComparison.Ordinal) &&
+                !socialBody.Contains(hiddenEdge.Id.ToString(), StringComparison.Ordinal) &&
+                !socialBody.Contains(deniedEdge.Id.ToString(), StringComparison.Ordinal) &&
+                !socialBody.Contains("Fictional Hidden", StringComparison.Ordinal),
                 "social and spouse views include allowed edges but exclude denied relationship");
             var options = "&above=0&below=8&spouses=no&siblings=no&social=yes";
             using var changed = await client.GetAsync(baseUrl + options);
@@ -139,6 +168,16 @@ internal static class AuthorizedTreeExplorerHttpAssertions
                 searchedBody.Contains("href='#visible-people'", StringComparison.Ordinal) &&
                 searchedBody.Contains("id='visible-people' tabindex='-1'", StringComparison.Ordinal),
                 "search filters only the already authorized visible list");
+            using var dangling = await client.GetAsync(
+                "/test-tree-dangling?center=" + DanglingReader.CenterId);
+            var danglingBody = await dangling.Content.ReadAsStringAsync();
+            Check(dangling.StatusCode == HttpStatusCode.OK &&
+                danglingBody.Contains("Fictional Lone Center", StringComparison.Ordinal) &&
+                danglingBody.Contains("No visible relationships.", StringComparison.Ordinal) &&
+                !danglingBody.Contains(DanglingReader.MissingId.ToString(), StringComparison.Ordinal) &&
+                !danglingBody.Contains(DanglingReader.MissingEdgeId.ToString(), StringComparison.Ordinal) &&
+                !danglingBody.Contains(DanglingReader.OtherEdgeId.ToString(), StringComparison.Ordinal),
+                "edges or sibling links to people outside the projection are omitted from markup");
             using var denied = await client.GetAsync("/test-tree?center=" + hidden.Id);
             using var unknown = await client.GetAsync("/test-tree?center=" + Guid.NewGuid());
             Check(denied.StatusCode == HttpStatusCode.NotFound && unknown.StatusCode == denied.StatusCode &&
@@ -151,6 +190,29 @@ internal static class AuthorizedTreeExplorerHttpAssertions
             if (File.Exists(path)) File.Delete(path);
         }
         Console.WriteLine("PASS authorized tree UI with persisted synthetic data and privacy filtering");
+    }
+
+    private sealed class DanglingReader : IAuthorizedTreeReader
+    {
+        internal static readonly Guid CenterId = Guid.Parse("00000000-0000-0000-0000-0000000000aa");
+        internal static readonly Guid MissingId = Guid.Parse("00000000-0000-0000-0000-0000000000bb");
+        internal static readonly Guid MissingEdgeId = Guid.Parse("10000000-0000-0000-0000-0000000000bb");
+        internal static readonly Guid OtherEdgeId = Guid.Parse("10000000-0000-0000-0000-0000000000cc");
+
+        public Task<AuthorizedTreeProjection?> ReadAsync(Guid center, TreeOptions options,
+            CancellationToken cancellationToken) =>
+            Task.FromResult(center == CenterId
+                ? new AuthorizedTreeProjection(CenterId,
+                    [new AuthorizedTreeNode(CenterId, "Fictional Lone Center", 0)],
+                    [
+                        new AuthorizedTreeEdge(MissingEdgeId, MissingId, CenterId, RelationKind.Parent),
+                        new AuthorizedTreeEdge(OtherEdgeId, CenterId, MissingId, RelationKind.Spouse)
+                    ],
+                    [
+                        new InferredSiblingConnection(MissingId, CenterId),
+                        new InferredSiblingConnection(CenterId, MissingId)
+                    ])
+                : null);
     }
 
     private static void Check(bool condition, string description)

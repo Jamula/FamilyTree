@@ -872,6 +872,11 @@ public static class PrivateTreeRoutes
                 visible.Contains(connection.FirstPersonId) &&
                 visible.Contains(connection.SecondPersonId)).ToArray());
         var options = new TreeOptions(above, below, spouses, siblings, social);
+        var centerNode = nodes.FirstOrDefault(node => node.PersonId == tree.CenterPersonId);
+        if (centerNode is not null)
+            html.Append("<p id='current-center'>Current center: ")
+                .Append(WebUtility.HtmlEncode(centerNode.DisplayName))
+                .Append(". This diagram has no person links. Use Tab or a tap on a Center on button to recenter.</p>");
         html.Append("<a class='skip' href='#visible-people'>Skip to visible people</a>");
         html.Append(FictionalSvgTree.Render(graph, options, "/private", false,
             recenterLinks: false));
@@ -897,12 +902,16 @@ public static class PrivateTreeRoutes
         AppendDisplayToggles(html, spouses, siblings, social, "tree");
         html.Append("<button type='submit'>Update depth</button></form>")
             .Append("<h2 id='visible-people' tabindex='-1'>Visible people</h2>")
-            .Append("<table><caption>Authorized people in the selected generations</caption>")
+            .Append("<table><caption>Authorized people in the selected generations. Center on buttons are the keyboard and touch controls.</caption>")
             .Append("<thead><tr><th scope='col'>Person</th><th scope='col'>Relative generation</th><th scope='col'>Action</th></tr></thead><tbody>");
         foreach (var node in nodes)
         {
-            html.Append("<tr><td>").Append(WebUtility.HtmlEncode(node.DisplayName))
-                .Append("</td><td>").Append(node.Generation.ToString(CultureInfo.InvariantCulture))
+            var current = node.PersonId == tree.CenterPersonId;
+            html.Append(current ? "<tr aria-current='true'><td>" : "<tr><td>")
+                .Append(WebUtility.HtmlEncode(node.DisplayName));
+            if (current)
+                html.Append(" (current center)");
+            html.Append("</td><td>").Append(node.Generation.ToString(CultureInfo.InvariantCulture))
                 .Append("</td><td>");
             AppendRecenterForm(html, token, familyId, branchId, node.PersonId,
                 above, below, spouses, siblings, social,
@@ -910,8 +919,43 @@ public static class PrivateTreeRoutes
             html.Append("</td></tr>");
         }
         html.Append("</tbody></table>");
+        AppendVisibleRelationships(html, nodes, edges, siblingConnections);
         if ((above > 4 || below > 4) && !nodes.Any(node => Math.Abs(node.Generation) > 4))
             html.Append("<p role='status' aria-live='polite' aria-atomic='true'>Requested depths up to 8 generations were forwarded to the API; displayed results are bounded by what the API returned.</p>");
+    }
+
+    private static void AppendVisibleRelationships(
+        StringBuilder html,
+        IReadOnlyList<AuthorizedTreeNode> nodes,
+        IReadOnlyList<AuthorizedTreeEdge> edges,
+        IReadOnlyList<InferredSiblingConnection> siblingConnections)
+    {
+        var names = new Dictionary<Guid, string>(nodes.Count);
+        foreach (var node in nodes)
+            names.TryAdd(node.PersonId, node.DisplayName);
+        html.Append("<h2 id='visible-relationships'>Visible relationships</h2>")
+            .Append("<table><caption>Relationships among visible people. This list is the keyboard and screen-reader alternative to diagram lines.</caption>")
+            .Append("<thead><tr><th scope='col'>Kind</th><th scope='col'>From</th><th scope='col'>To</th></tr></thead><tbody>");
+        var wrote = false;
+        foreach (var edge in edges)
+        {
+            wrote = true;
+            html.Append("<tr><td>").Append(edge.Kind)
+                .Append("</td><td>").Append(WebUtility.HtmlEncode(names[edge.FromPersonId]))
+                .Append("</td><td>").Append(WebUtility.HtmlEncode(names[edge.ToPersonId]))
+                .Append("</td></tr>");
+        }
+        foreach (var connection in siblingConnections)
+        {
+            wrote = true;
+            html.Append("<tr><td>Inferred sibling</td><td>")
+                .Append(WebUtility.HtmlEncode(names[connection.FirstPersonId]))
+                .Append("</td><td>").Append(WebUtility.HtmlEncode(names[connection.SecondPersonId]))
+                .Append("</td></tr>");
+        }
+        if (!wrote)
+            html.Append("<tr><td colspan='3'>No visible relationships.</td></tr>");
+        html.Append("</tbody></table>");
     }
 
     private static void AppendRecenterForm(
@@ -927,7 +971,8 @@ public static class PrivateTreeRoutes
         bool social,
         string label)
     {
-        html.Append("<form method='post' action='/private'>");
+        html.Append("<form method='post' action='/private' aria-label='")
+            .Append(WebUtility.HtmlEncode(label)).Append("'>");
         AppendToken(html, token);
         AppendHidden(html, "action", "tree");
         AppendHidden(html, "familyId", familyId.ToString("D"));
