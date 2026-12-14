@@ -1,6 +1,6 @@
 # Requirements-to-Issues Traceability
 
-Every P0 requirement must become an executable test before release. The following links track requirements and issue state as of 2026-12-05 (Pacific) / 2026-12-06 (UTC); merged groundwork is **not a claim of full MVP acceptance**.
+Every P0 requirement must become an executable test before release. The following links track requirements and issue state as of 2026-12-13 (Pacific) / 2026-12-14 (UTC) against native milestone `M02 · Private Family MVP`; merged groundwork and a green synthetic harness are **not a claim of full MVP acceptance**. Product version remains `0.1.0`.
 
 See the [roadmap](roadmap.md) for canonical native GitHub milestones (`M01`–`M04`), M02 sub-milestone groupings and live evidence-backed forecasts. Stable GitHub issue links remain the source of acceptance criteria.
 
@@ -32,22 +32,32 @@ See the [roadmap](roadmap.md) for canonical native GitHub milestones (`M01`–`M
 |---|---|---|---|---|
 | Identity and opt-in membership | M02.01 | [#9](https://github.com/Jamula/FamilyTree/issues/9) | U01–U06, U20, U33 | Open |
 | Branch / tenant privacy | M02.01 | [#10](https://github.com/Jamula/FamilyTree/issues/10) | U04, U07, U19, U23, U26, U33 | Open |
-| Default-off loopback private API composition | M02.01 | [#105](https://github.com/Jamula/FamilyTree/issues/105) | Verified OIDC + persisted private routes behind default-off gate | Open |
-| Durable reviewed Person profile claims | M02.01 | [#110](https://github.com/Jamula/FamilyTree/issues/110) | Independent moderation and durable claim linkage | Open |
+| Default-off loopback private API composition | M02.01 | [#105](https://github.com/Jamula/FamilyTree/issues/105) | Verified OIDC + persisted private routes behind default-off gate | Closed (2026-12-07 UTC) |
+| Durable reviewed Person profile claims | M02.01 | [#110](https://github.com/Jamula/FamilyTree/issues/110) | Independent moderation and durable claim linkage | Closed (2026-12-07 UTC) |
 | Certificate-backed Microsoft OIDC & dev provisioning (B03) | M02.01 | [#126](https://github.com/Jamula/FamilyTree/issues/126) | Windows cert utility, key custody and local OIDC verification | Open |
 | Person-centered tree | M02.02 | [#11](https://github.com/Jamula/FamilyTree/issues/11) | U08–U14, U31–U32 | Open |
 | Unconnected persons and relationships | M02.02 | [#12](https://github.com/Jamula/FamilyTree/issues/12) | U15–U20 | Open |
 | Authenticated private web tree/editing integration | M02.02 | [#106](https://github.com/Jamula/FamilyTree/issues/106) | Default-off private web sign-in gate (PR `#108`) | Closed (2026-12-06 UTC) |
-| GEDCOM 7 exchange | M02.03 | [#13](https://github.com/Jamula/FamilyTree/issues/13) | U22–U23, U29 | Open |
-| E2E behavior and >=95% line / >=90% branch quality gates | M02.04 | [#67](https://github.com/Jamula/FamilyTree/issues/67) | Component and overall 95/90 measured coverage + E2E verification | Open |
+| GEDCOM 7 exchange | M02.03 | [#13](https://github.com/Jamula/FamilyTree/issues/13) | U22–U23, U29. Branch-scoped routes exist when private mode is enabled; default-off stays `501`. Route presence does not close this issue | Open |
+| E2E behavior and >=95% line / >=90% branch quality gates | M02.04 | [#67](https://github.com/Jamula/FamilyTree/issues/67) | Component and overall 95/90 measured coverage + E2E verification. The acceptance manifest's recorded local snapshot is not a fresh CI measurement and does not close this issue | Open |
 | Encrypted SQLite backup, restore and restart recovery | M02.04 | [#109](https://github.com/Jamula/FamilyTree/issues/109) | Encrypted online backup, isolated restore, Windows checks (PRs `#111`, `#131`) | Closed (2026-12-06 UTC) |
 | Measured 95/90 CI reporting and exception-path matrix | M02.04 | [#114](https://github.com/Jamula/FamilyTree/issues/114) | Fail-closed Cobertura component reporter and compact exception tests (PR `#115`) | Closed (2026-12-06 UTC) |
-| Local synthetic vertical-slice MVP acceptance | M02.05 | [#90](https://github.com/Jamula/FamilyTree/issues/90) | Complete OIDC + SQLite + tree + GEDCOM + recovery + Aspire smoke | Open |
+| Local synthetic vertical-slice MVP acceptance | M02.05 | [#90](https://github.com/Jamula/FamilyTree/issues/90) | Synthetic vertical-slice evidence in [m1 acceptance evidence](m1_acceptance_evidence.md) is not acceptance. Unaccepted owner gates: live Google/Microsoft OIDC ([#9](https://github.com/Jamula/FamilyTree/issues/9), [#126](https://github.com/Jamula/FamilyTree/issues/126)), optional Windows symlink verification, and explicit owner sign-off | Open |
 | MCP tool gateway and safe agent discovery | M02 | [#44](https://github.com/Jamula/FamilyTree/issues/44) | Synthetic stdio handshake, bounded read tools, no approved writes | Closed (2026-11-23 UTC) |
 | Fictional multi-generation demo data | M02 | [#45](https://github.com/Jamula/FamilyTree/issues/45) | 32 fictional people, deterministic IDs, all relationships valid | Closed (2026-11-23 UTC) |
-| Milestone numbering and roadmap governance | M02 | [#118](https://github.com/Jamula/FamilyTree/issues/118) | Native `M01`–`M04` milestones, canonical docs, link/version/cost checks | Open |
-| Parallel execution and lean PR merge gates | M02 | [#120](https://github.com/Jamula/FamilyTree/issues/120) | Lane ownership rules and verified CI/review efficiency | Open |
-| Reusable event-driven delivery controller (shadow pilot) | M02 | [#128](https://github.com/Jamula/FamilyTree/issues/128) | Read-only shadow replay controller, metrics and adversarial tests | Open |
+| Milestone numbering and roadmap governance | M02 | [#118](https://github.com/Jamula/FamilyTree/issues/118) | Native `M01`–`M04` milestones, canonical docs, link/version/cost checks | Closed (2026-12-06 UTC) |
+| Parallel execution and lean PR merge gates | M02 | [#120](https://github.com/Jamula/FamilyTree/issues/120) | Lane ownership rules and verified CI/review efficiency | Closed (2026-12-06 UTC) |
+| Reusable event-driven delivery controller (shadow pilot) | M02 | [#128](https://github.com/Jamula/FamilyTree/issues/128) | Read-only shadow replay controller, metrics and adversarial tests. [PR #129](https://github.com/Jamula/FamilyTree/pull/129) merged 2026-12-06 UTC | Closed (2026-12-06 UTC) |
+
+### Live M02 issue set (2026-12-13 Pacific / 2026-12-14 UTC)
+
+Verified with `gh issue list --milestone "M02 · Private Family MVP" --state all` (10 open, 10 closed):
+
+- Open product issues: [#9](https://github.com/Jamula/FamilyTree/issues/9), [#10](https://github.com/Jamula/FamilyTree/issues/10), [#11](https://github.com/Jamula/FamilyTree/issues/11), [#12](https://github.com/Jamula/FamilyTree/issues/12), [#13](https://github.com/Jamula/FamilyTree/issues/13), [#67](https://github.com/Jamula/FamilyTree/issues/67), [#90](https://github.com/Jamula/FamilyTree/issues/90), [#126](https://github.com/Jamula/FamilyTree/issues/126).
+- Open tracking issues, not product acceptance: [#151](https://github.com/Jamula/FamilyTree/issues/151) (this roadmap and traceability refresh) and [#152](https://github.com/Jamula/FamilyTree/issues/152) (ASP.NET 11.0.1 restore fails on GHSA-jhxf-6qff-p2jg).
+- Closed: [#44](https://github.com/Jamula/FamilyTree/issues/44), [#45](https://github.com/Jamula/FamilyTree/issues/45), [#105](https://github.com/Jamula/FamilyTree/issues/105), [#106](https://github.com/Jamula/FamilyTree/issues/106), [#109](https://github.com/Jamula/FamilyTree/issues/109), [#110](https://github.com/Jamula/FamilyTree/issues/110), [#114](https://github.com/Jamula/FamilyTree/issues/114), [#118](https://github.com/Jamula/FamilyTree/issues/118), [#120](https://github.com/Jamula/FamilyTree/issues/120), [#128](https://github.com/Jamula/FamilyTree/issues/128).
+
+Do not close the open product issues from this documentation change. Product version stays `0.1.0`.
 
 ## M03 · Collaboration and AI (legacy M2) & M04 · Expansion (legacy M3)
 
