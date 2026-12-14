@@ -1,6 +1,6 @@
 # Requirements-to-Issues Traceability
 
-Every P0 requirement must become an executable test before release. The following links track requirements and issue state as of 2026-12-13 (Pacific) / 2026-12-14 (UTC) against native milestone `M02 · Private Family MVP`; merged groundwork and a green synthetic harness are **not a claim of full MVP acceptance**. Product version remains `0.1.0`.
+Every P0 requirement must become an executable test before release. The following links track requirements and issue state as of 2026-12-13 17:37 Pacific / 2026-12-14 01:37 UTC against native milestone `M02 · Private Family MVP`; merged groundwork and a green synthetic harness are **not a claim of full MVP acceptance**. Product version remains `0.1.0`.
 
 See the [roadmap](roadmap.md) for canonical native GitHub milestones (`M01`–`M04`), M02 sub-milestone groupings and live evidence-backed forecasts. Stable GitHub issue links remain the source of acceptance criteria.
 
@@ -49,13 +49,13 @@ See the [roadmap](roadmap.md) for canonical native GitHub milestones (`M01`–`M
 | Parallel execution and lean PR merge gates | M02 | [#120](https://github.com/Jamula/FamilyTree/issues/120) | Lane ownership rules and verified CI/review efficiency | Closed (2026-12-06 UTC) |
 | Reusable event-driven delivery controller (shadow pilot) | M02 | [#128](https://github.com/Jamula/FamilyTree/issues/128) | Read-only shadow replay controller, metrics and adversarial tests. [PR #129](https://github.com/Jamula/FamilyTree/pull/129) merged 2026-12-06 UTC | Closed (2026-12-06 UTC) |
 
-### Live M02 issue set (2026-12-13 Pacific / 2026-12-14 UTC)
+### Live M02 issue set (2026-12-13 17:37 Pacific / 2026-12-14 01:37 UTC)
 
-Verified with `gh issue list --milestone "M02 · Private Family MVP" --state all` (10 open, 10 closed):
+Verified with `gh issue list --milestone "M02 · Private Family MVP" --state all` (9 open, 11 closed):
 
 - Open product issues: [#9](https://github.com/Jamula/FamilyTree/issues/9), [#10](https://github.com/Jamula/FamilyTree/issues/10), [#11](https://github.com/Jamula/FamilyTree/issues/11), [#12](https://github.com/Jamula/FamilyTree/issues/12), [#13](https://github.com/Jamula/FamilyTree/issues/13), [#67](https://github.com/Jamula/FamilyTree/issues/67), [#90](https://github.com/Jamula/FamilyTree/issues/90), [#126](https://github.com/Jamula/FamilyTree/issues/126).
-- Open tracking issues, not product acceptance: [#151](https://github.com/Jamula/FamilyTree/issues/151) (this roadmap and traceability refresh) and [#152](https://github.com/Jamula/FamilyTree/issues/152) (ASP.NET 11.0.1 restore fails on GHSA-jhxf-6qff-p2jg).
-- Closed: [#44](https://github.com/Jamula/FamilyTree/issues/44), [#45](https://github.com/Jamula/FamilyTree/issues/45), [#105](https://github.com/Jamula/FamilyTree/issues/105), [#106](https://github.com/Jamula/FamilyTree/issues/106), [#109](https://github.com/Jamula/FamilyTree/issues/109), [#110](https://github.com/Jamula/FamilyTree/issues/110), [#114](https://github.com/Jamula/FamilyTree/issues/114), [#118](https://github.com/Jamula/FamilyTree/issues/118), [#120](https://github.com/Jamula/FamilyTree/issues/120), [#128](https://github.com/Jamula/FamilyTree/issues/128).
+- Open tracking issue, not product acceptance: [#151](https://github.com/Jamula/FamilyTree/issues/151) (this roadmap and traceability refresh).
+- Closed: [#44](https://github.com/Jamula/FamilyTree/issues/44), [#45](https://github.com/Jamula/FamilyTree/issues/45), [#105](https://github.com/Jamula/FamilyTree/issues/105), [#106](https://github.com/Jamula/FamilyTree/issues/106), [#109](https://github.com/Jamula/FamilyTree/issues/109), [#110](https://github.com/Jamula/FamilyTree/issues/110), [#114](https://github.com/Jamula/FamilyTree/issues/114), [#118](https://github.com/Jamula/FamilyTree/issues/118), [#120](https://github.com/Jamula/FamilyTree/issues/120), [#128](https://github.com/Jamula/FamilyTree/issues/128), [#152](https://github.com/Jamula/FamilyTree/issues/152) (closed 2026-12-14 01:23 UTC when [#153](https://github.com/Jamula/FamilyTree/pull/153) merged).
 
 Do not close the open product issues from this documentation change. Product version stays `0.1.0`.
 
