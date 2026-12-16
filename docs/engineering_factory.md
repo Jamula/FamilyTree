@@ -3,7 +3,7 @@
 This document describes the portable, policy-driven, read-only shadow delivery controller under [`tools/engineering-factory/`](../tools/engineering-factory/ONBOARDING.txt).
 
 - **Product version:** `0.1.0` (frozen until private-family MVP acceptance).
-- **Mode:** Strictly read-only shadow evaluation (`mutationsExecuted === 0`). No live dispatch, review approval, merge, deployment, or credential addition is performed.
+- **Mode:** Strictly read-only shadow evaluation (`mutationsExecuted === 0`). No live dispatch, review approval, merge, deployment, MCP server, or credential addition is performed.
 - **Cost guardrail:** `$0` incremental hosting spend; zero external npm dependencies; pure Node.js `.mjs` (no Python).
 - **Zero-copy rollout alignment:** Shared live workflows belong in `Jamula/SoftwareFactory` behind full 40-character SHA pins; this package provides the isolated, independently verifiable shadow contract and replay harness for FamilyTree consumer acceptance (preserving reference head `1b871b76895f0d4943eda441a3295e843a127f58`).
 
@@ -31,6 +31,7 @@ This document describes the portable, policy-driven, read-only shadow delivery c
 - **`GITHUB_TOKEN` event suppression:** Events triggered using `GITHUB_TOKEN` generally do not trigger subsequent GitHub Actions workflows (`workflow_dispatch` and `repository_dispatch` are exceptions, and fork/external PR workflows require approval). The controller never synthesizes approvals or passing check runs.
 - **Native Copilot automations:** Native automations are repository-scoped, bounded by availability, permissions, and credit limits, and are not versioned in repository source control. None are enabled by this pilot.
 - **No cross-repo credential sharing:** Every adopting repository configures its own isolated policy and tokens independently.
+- **No ambient MCP access:** Stage 0 has no checked-in MCP server configuration. Any future opt-in requires an immutable pinned server, authenticated transport, explicit repository/tool allowlists, and the same trusted policy kill switch.
 
 Official references:
 
@@ -50,8 +51,8 @@ Synthetic example profiles in `tools/engineering-factory/example-policies.json` 
 
 ### Staged Rollout
 
-1. **Stage 0 — Synthetic shadow replay:** Run adversarial unit/replay tests and CLI dry-run with zero mutations.
-2. **Stage 1 — Owner-approved, repo-scoped read-only shadow:** Pin immutable full commit SHAs per repository on the trusted default branch (`mode: "shadow"`, `killSwitch: false` only after independent security review and green CI).
+1. **Stage 0 — Synthetic shadow replay:** Run adversarial unit/replay tests and CLI dry-run with zero mutations. Reusable callers are blocked at the caller with `if: ${{ false }}`; the replay caller has no automatic PR trigger.
+2. **Stage 1 — Owner-approved, repo-scoped read-only shadow:** Pin immutable full commit SHAs per repository on the trusted default branch (`mode: "shadow"`, `killSwitch: false` only after independent security review and green CI). Policy and authoritative runtime snapshots must both verify `maxSpendUsd: 0` and `estimatedSpendUsd: 0`.
 3. **Stage 2 — Owner-approved repo-scoped dispatch/merge adapter:** Requires separate explicit owner approval, verified included quota/budget hard stops, and exact-head security review.
 4. **Stage 3 — Independent pilot:** Validate measured metrics on one repository without global rollout.
 5. **Stage 4 — Pinned template adoption:** Independent opt-in per repository with zero shared credentials.

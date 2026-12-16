@@ -18,12 +18,12 @@ const REQUIRED_KEYS = Object.freeze([
   'owners',
   'maxActive',
   'creditLimit',
+  'maxSpendUsd',
   'riskClasses'
 ]);
 
 const OPTIONAL_KEYS = Object.freeze([
   'repositoryAllowlist',
-  'maxSpendUsd',
   'priorities'
 ]);
 
@@ -184,11 +184,9 @@ export function validatePolicy(policy) {
     }
   }
 
-  if (Object.hasOwn(policy, 'maxSpendUsd')) {
-    // Shadow pilot enforces $0 incremental spend; non-zero spend fails closed.
-    if (!Number.isFinite(policy.maxSpendUsd) || policy.maxSpendUsd !== 0) {
-      errors.push('INVALID_MAX_SPEND_USD');
-    }
+  // Every rollout remains fail-closed unless its trusted policy explicitly proves a $0 cap.
+  if (!Number.isFinite(policy.maxSpendUsd) || policy.maxSpendUsd !== 0) {
+    errors.push('INVALID_MAX_SPEND_USD');
   }
 
   if (Object.hasOwn(policy, 'priorities')) {

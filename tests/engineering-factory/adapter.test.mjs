@@ -267,6 +267,7 @@ test('createShadowEventAdapter validates events, performs fresh reads, and block
     repository: policy.repository,
     rateLimited: false,
     remainingCredits: 40,
+    estimatedSpendUsd: 0,
     activeCount: 0,
     providerReady: true,
     mainHealthy: true,

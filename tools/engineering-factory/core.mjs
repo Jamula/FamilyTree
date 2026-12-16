@@ -263,7 +263,11 @@ export function evaluate(policy, s, options = {}) {
     return blockedResult('BUDGET_OR_CONCURRENCY');
   }
 
-  if (Object.hasOwn(s, 'estimatedSpendUsd') && (!Number.isFinite(s.estimatedSpendUsd) || s.estimatedSpendUsd > 0)) {
+  if (
+    !Number.isFinite(s.estimatedSpendUsd) ||
+    s.estimatedSpendUsd !== 0 ||
+    s.estimatedSpendUsd > policy.maxSpendUsd
+  ) {
     return blockedResult('BUDGET_OR_CONCURRENCY');
   }
 
@@ -391,7 +395,10 @@ export function planDispatch(policy, items, runtimeState = {}, nowMs = 0) {
   if (
     !Number.isFinite(runtimeState.remainingCredits) ||
     runtimeState.remainingCredits <= 0 ||
-    runtimeState.remainingCredits > policy.creditLimit
+    runtimeState.remainingCredits > policy.creditLimit ||
+    !Number.isFinite(runtimeState.estimatedSpendUsd) ||
+    runtimeState.estimatedSpendUsd !== 0 ||
+    runtimeState.estimatedSpendUsd > policy.maxSpendUsd
   ) {
     return Object.freeze({ ok: false, reason: 'BUDGET_OR_CONCURRENCY', dispatches: Object.freeze([]), skipped: Object.freeze([]) });
   }
@@ -717,6 +724,7 @@ export function reconcileRepository(policy, repoSnapshot, runtimeState = {}, now
       repository: policy.repository,
       rateLimited: repoSnapshot.rateLimited,
       remainingCredits: repoSnapshot.remainingCredits,
+      estimatedSpendUsd: repoSnapshot.estimatedSpendUsd,
       activeCount: repoSnapshot.activeCount,
       providerReady: repoSnapshot.providerReady,
       mainHealthy: repoSnapshot.mainHealthy
@@ -795,6 +803,7 @@ export function reconcileRepository(policy, repoSnapshot, runtimeState = {}, now
     {
       rateLimited: repoSnapshot.rateLimited,
       remainingCredits: repoSnapshot.remainingCredits,
+      estimatedSpendUsd: repoSnapshot.estimatedSpendUsd,
       activeCount: repoSnapshot.activeCount,
       providerReady: repoSnapshot.providerReady,
       activeClaims,
