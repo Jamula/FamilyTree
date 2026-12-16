@@ -111,6 +111,12 @@ test('validatePolicy fails closed on every malformed policy field', () => {
   for (const variant of invalidVariants) {
     assert.equal(validPolicy(variant), false);
   }
+
+  const policyWithoutSpendCap = { ...policy };
+  delete policyWithoutSpendCap.maxSpendUsd;
+  const missingSpendCap = validatePolicy(policyWithoutSpendCap);
+  assert.equal(missingSpendCap.ok, false);
+  assert.deepEqual(missingSpendCap.errors, ['MISSING_KEY:maxSpendUsd']);
 });
 
 test('loadTrustedPolicy enforces provenance, fork block, and explicit allowlist', () => {
@@ -175,6 +181,7 @@ for (const [name, change, reason] of [
   ['unknown budget', { remainingCredits: null }, 'BUDGET_OR_CONCURRENCY'],
   ['exhausted budget', { remainingCredits: 0 }, 'BUDGET_OR_CONCURRENCY'],
   ['missing estimated spend', { estimatedSpendUsd: undefined }, 'BUDGET_OR_CONCURRENCY'],
+  ['negative estimated spend', { estimatedSpendUsd: -0.01 }, 'BUDGET_OR_CONCURRENCY'],
   ['non-zero estimated spend', { estimatedSpendUsd: 0.01 }, 'BUDGET_OR_CONCURRENCY'],
   ['concurrency cap reached', { activeCount: 1 }, 'BUDGET_OR_CONCURRENCY'],
   ['provider unavailable', { providerReady: false }, 'PROVIDER_UNKNOWN'],
@@ -342,6 +349,13 @@ test('planDispatch enforces fairness, concurrency, no duplicate work, and orphan
     planDispatch(policy, [], { rateLimited: false, remainingCredits: 10, estimatedSpendUsd: undefined }).reason,
     'BUDGET_OR_CONCURRENCY'
   );
+  const nonZeroSpendPlan = planDispatch(
+    policy,
+    [{ issue: 42, priority: 1, dependencies: [], stage: 'ready' }],
+    { rateLimited: false, remainingCredits: 10, estimatedSpendUsd: 0.01, providerReady: true }
+  );
+  assert.equal(nonZeroSpendPlan.reason, 'BUDGET_OR_CONCURRENCY');
+  assert.deepEqual(nonZeroSpendPlan.dispatches, []);
   assert.equal(
     planDispatch(policy, [], {
       rateLimited: false,
@@ -442,6 +456,25 @@ test('reconcileRepository executes full state machine, serialization, orphan rec
     reconcileRepository(policy, { ...baseRepoSnap, mainHealthy: false }).reason,
     'MAIN_VERIFICATION_FAILED'
   );
+
+  for (const estimatedSpendUsd of [undefined, 0.01, -0.01]) {
+    const deniedRepo = reconcileRepository(policy, {
+      ...baseRepoSnap,
+      estimatedSpendUsd,
+      items: [
+        { ...snapshot, issue: 20, pr: 220, estimatedSpendUsd: 0 },
+        { issue: 21, pr: null, priority: 1, dependencies: [] }
+      ]
+    });
+    assert.equal(deniedRepo.reason, 'SHADOW_RECONCILE_COMPLETE');
+    assert.equal(deniedRepo.decisions.some(d => d.stage === 'merge'), false);
+    assert.equal(
+      deniedRepo.decisions.find(d => d.issue === 20).reason,
+      'BUDGET_OR_CONCURRENCY'
+    );
+    assert.equal(deniedRepo.dispatchPlan.reason, 'BUDGET_OR_CONCURRENCY');
+    assert.deepEqual(deniedRepo.dispatchPlan.dispatches, []);
+  }
 
   // Dependency cycle blocks whole repo reconcile
   const cycleRes = reconcileRepository(policy, {

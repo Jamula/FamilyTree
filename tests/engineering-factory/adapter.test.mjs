@@ -285,6 +285,33 @@ test('createShadowEventAdapter validates events, performs fresh reads, and block
   assert.equal(repoResult.mutationsExecuted, 0);
   assert.equal(mutationAdapter.plannedIntents.length, 2);
 
+  // Repository-level nonzero spend overrides a PR-level zero and produces no candidate.
+  freshResponse = {
+    ...freshResponse,
+    estimatedSpendUsd: 0.01,
+    items: [
+      { ...eligibleSnapshot, estimatedSpendUsd: 0 },
+      { issue: 21, pr: null, priority: 1, dependencies: [] }
+    ]
+  };
+  const deniedSpend = await adapter.handleEvent({
+    deliveryId: 'e-repo-spend',
+    type: 'manual_reconcile',
+    repository: policy.repository,
+    workflowRef: 'main',
+    receivedAtMs: 106_000,
+    processedAtMs: 107_000
+  });
+  assert.equal(deniedSpend.state, 'reconciled');
+  assert.equal(deniedSpend.reconcile.decisions.some(d => d.stage === 'merge'), false);
+  assert.equal(
+    deniedSpend.reconcile.decisions.find(d => d.issue === eligibleSnapshot.issue).reason,
+    'BUDGET_OR_CONCURRENCY'
+  );
+  assert.equal(deniedSpend.reconcile.dispatchPlan.reason, 'BUDGET_OR_CONCURRENCY');
+  assert.deepEqual(deniedSpend.reconcile.dispatchPlan.dispatches, []);
+  assert.equal(mutationAdapter.plannedIntents.length, 2);
+
   // Missing reader fails closed
   const noReader = createShadowEventAdapter({ policy, repositoryAllowlist: [policy.repository] });
   assert.equal(
