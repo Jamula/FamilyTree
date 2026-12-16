@@ -70,6 +70,7 @@ test('example policies and repo policy are strict and disabled by default', () =
   assert.equal(validPolicy(repoPolicyOnMain), true);
   assert.equal(repoPolicyOnMain.mode, 'disabled');
   assert.equal(repoPolicyOnMain.killSwitch, true);
+  assert.equal(repoPolicyOnMain.maxSpendUsd, 0);
   assert.equal(evaluate(policy, snapshot).reason, 'SHADOW_ELIGIBLE');
 });
 
@@ -101,6 +102,7 @@ test('validatePolicy fails closed on every malformed policy field', () => {
     { ...policy, riskClasses: ['low', 'low'] },
     { ...policy, repositoryAllowlist: ['example/other'] },
     { ...policy, repositoryAllowlist: [] },
+    { ...policy, maxSpendUsd: undefined },
     { ...policy, maxSpendUsd: 1 },
     { ...policy, priorities: { min: 10, max: 5 } },
     { ...policy, priorities: { min: -1, max: 5 } }
@@ -109,6 +111,12 @@ test('validatePolicy fails closed on every malformed policy field', () => {
   for (const variant of invalidVariants) {
     assert.equal(validPolicy(variant), false);
   }
+
+  const policyWithoutSpendCap = { ...policy };
+  delete policyWithoutSpendCap.maxSpendUsd;
+  const missingSpendCap = validatePolicy(policyWithoutSpendCap);
+  assert.equal(missingSpendCap.ok, false);
+  assert.deepEqual(missingSpendCap.errors, ['MISSING_KEY:maxSpendUsd']);
 });
 
 test('loadTrustedPolicy enforces provenance, fork block, and explicit allowlist', () => {
@@ -172,6 +180,8 @@ for (const [name, change, reason] of [
   ['rate limit unknown', { rateLimited: undefined }, 'RATE_LIMIT_OR_UNKNOWN'],
   ['unknown budget', { remainingCredits: null }, 'BUDGET_OR_CONCURRENCY'],
   ['exhausted budget', { remainingCredits: 0 }, 'BUDGET_OR_CONCURRENCY'],
+  ['missing estimated spend', { estimatedSpendUsd: undefined }, 'BUDGET_OR_CONCURRENCY'],
+  ['negative estimated spend', { estimatedSpendUsd: -0.01 }, 'BUDGET_OR_CONCURRENCY'],
   ['non-zero estimated spend', { estimatedSpendUsd: 0.01 }, 'BUDGET_OR_CONCURRENCY'],
   ['concurrency cap reached', { activeCount: 1 }, 'BUDGET_OR_CONCURRENCY'],
   ['provider unavailable', { providerReady: false }, 'PROVIDER_UNKNOWN'],
@@ -331,9 +341,28 @@ test('planDispatch enforces fairness, concurrency, no duplicate work, and orphan
   assert.equal(planDispatch({ ...policy, version: 9 }, [], {}).reason, 'INVALID_POLICY');
   assert.equal(planDispatch({ ...policy, killSwitch: true }, [], {}).reason, 'STOPPED');
   assert.equal(planDispatch(policy, [], { rateLimited: true }).reason, 'RATE_LIMIT_OR_UNKNOWN');
-  assert.equal(planDispatch(policy, [], { rateLimited: false, remainingCredits: 0 }).reason, 'BUDGET_OR_CONCURRENCY');
   assert.equal(
-    planDispatch(policy, [], { rateLimited: false, remainingCredits: 10, providerReady: false }).reason,
+    planDispatch(policy, [], { rateLimited: false, remainingCredits: 0, estimatedSpendUsd: 0 }).reason,
+    'BUDGET_OR_CONCURRENCY'
+  );
+  assert.equal(
+    planDispatch(policy, [], { rateLimited: false, remainingCredits: 10, estimatedSpendUsd: undefined }).reason,
+    'BUDGET_OR_CONCURRENCY'
+  );
+  const nonZeroSpendPlan = planDispatch(
+    policy,
+    [{ issue: 42, priority: 1, dependencies: [], stage: 'ready' }],
+    { rateLimited: false, remainingCredits: 10, estimatedSpendUsd: 0.01, providerReady: true }
+  );
+  assert.equal(nonZeroSpendPlan.reason, 'BUDGET_OR_CONCURRENCY');
+  assert.deepEqual(nonZeroSpendPlan.dispatches, []);
+  assert.equal(
+    planDispatch(policy, [], {
+      rateLimited: false,
+      remainingCredits: 10,
+      estimatedSpendUsd: 0,
+      providerReady: false
+    }).reason,
     'PROVIDER_UNKNOWN'
   );
 
@@ -343,7 +372,7 @@ test('planDispatch enforces fairness, concurrency, no duplicate work, and orphan
       { issue: 1, dependencies: [{ issue: 2, accepted: false }] },
       { issue: 2, dependencies: [{ issue: 1, accepted: false }] }
     ],
-    { rateLimited: false, remainingCredits: 10, providerReady: true }
+    { rateLimited: false, remainingCredits: 10, estimatedSpendUsd: 0, providerReady: true }
   );
   assert.equal(cyclePlan.ok, false);
   assert.equal(cyclePlan.reason, 'DEPENDENCY_CYCLE');
@@ -366,6 +395,7 @@ test('planDispatch enforces fairness, concurrency, no duplicate work, and orphan
     {
       rateLimited: false,
       remainingCredits: 50,
+      estimatedSpendUsd: 0,
       providerReady: true,
       activeClaims: {
         17: { leaseExpiresAtMs: 5000, attempts: 0 },
@@ -399,6 +429,7 @@ test('reconcileRepository executes full state machine, serialization, orphan rec
     repository: policy.repository,
     rateLimited: false,
     remainingCredits: 50,
+    estimatedSpendUsd: 0,
     activeCount: 0,
     providerReady: true,
     mainHealthy: true,
@@ -425,6 +456,25 @@ test('reconcileRepository executes full state machine, serialization, orphan rec
     reconcileRepository(policy, { ...baseRepoSnap, mainHealthy: false }).reason,
     'MAIN_VERIFICATION_FAILED'
   );
+
+  for (const estimatedSpendUsd of [undefined, 0.01, -0.01]) {
+    const deniedRepo = reconcileRepository(policy, {
+      ...baseRepoSnap,
+      estimatedSpendUsd,
+      items: [
+        { ...snapshot, issue: 20, pr: 220, estimatedSpendUsd: 0 },
+        { issue: 21, pr: null, priority: 1, dependencies: [] }
+      ]
+    });
+    assert.equal(deniedRepo.reason, 'SHADOW_RECONCILE_COMPLETE');
+    assert.equal(deniedRepo.decisions.some(d => d.stage === 'merge'), false);
+    assert.equal(
+      deniedRepo.decisions.find(d => d.issue === 20).reason,
+      'BUDGET_OR_CONCURRENCY'
+    );
+    assert.equal(deniedRepo.dispatchPlan.reason, 'BUDGET_OR_CONCURRENCY');
+    assert.deepEqual(deniedRepo.dispatchPlan.dispatches, []);
+  }
 
   // Dependency cycle blocks whole repo reconcile
   const cycleRes = reconcileRepository(policy, {
@@ -508,6 +558,7 @@ test('reconcileRepository enforces authoritative dependency graph on PRs/dispatc
     repository: policy.repository,
     rateLimited: false,
     remainingCredits: 50,
+    estimatedSpendUsd: 0,
     activeCount: 0,
     providerReady: true,
     mainHealthy: true,
@@ -539,6 +590,7 @@ test('reconcileRepository enforces authoritative dependency graph on PRs/dispatc
     planDispatch(policy, [{ issue: 204, dependencies: [] }], {
       rateLimited: false,
       remainingCredits: 10,
+      estimatedSpendUsd: 0,
       providerReady: true,
       activeCount: -1
     }).reason,

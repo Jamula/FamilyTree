@@ -26,6 +26,7 @@
   ],
   "maxActive": 1,
   "creditLimit": 100,
+  "maxSpendUsd": 0,
   "riskClasses": [
     "low",
     "high"

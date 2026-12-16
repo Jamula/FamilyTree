@@ -214,6 +214,7 @@ test('CLI replay handles default array selection, single policy object, empty fi
           owners: [{ prefix: 'src/', owner: 'o' }],
           maxActive: 1,
           creditLimit: 10,
+          maxSpendUsd: 0,
           riskClasses: ['low']
         });
       }

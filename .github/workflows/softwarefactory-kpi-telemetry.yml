@@ -8,6 +8,7 @@ permissions:
   checks: read
 jobs:
   kpi-telemetry:
+    if: ${{ false }}
     uses: Jamula/SoftwareFactory/.github/workflows/reusable-kpi-telemetry.yml@e4f970140a047d2231da93d0417f4841b87ea589
     with:
       factory_ref: e4f970140a047d2231da93d0417f4841b87ea589
