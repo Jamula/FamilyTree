@@ -7,7 +7,7 @@
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="FamilyTree.RecoveryTests" />
-    <PackageReference Include="Microsoft.Data.Sqlite" Version="11.0.0" />
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="11.0.1" />
     <ProjectReference Include="../FamilyTree.Domain/FamilyTree.Domain.csproj" />
   </ItemGroup>
 </Project>
