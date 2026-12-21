@@ -20,7 +20,7 @@ public static class FictionalSvgTree
         => Render(tree, options, "/demo", true, true);
 
     internal static string Render(PersonTreeProjection? tree, TreeOptions options,
-        string path, bool fictional, bool recenterLinks = true)
+        string path, bool fictional, bool recenterLinks = true, string search = "")
     {
         ArgumentNullException.ThrowIfNull(options);
         options.Validate();
@@ -184,11 +184,17 @@ public static class FictionalSvgTree
                 "&amp;spouses=" + (options.Spouses ? "yes" : "no") +
                 "&amp;siblings=" + (options.SiblingBranches ? "yes" : "no") +
                 "&amp;social=" + (options.SocialConnections ? "yes" : "no");
+            if (search.Length != 0)
+                query += "&amp;search=" + WebUtility.HtmlEncode(Uri.EscapeDataString(search));
             if (recenterLinks)
                 html.Append("<a href='").Append(query)
-                    .Append("' tabindex='0' aria-label='Center on ").Append(escaped).Append("'>");
+                    .Append("' tabindex='0' aria-label='Center on ").Append(escaped).Append("'")
+                    .Append(node.Person.Id == tree.CenterPersonId ? " aria-current='true'" : "")
+                    .Append(">");
             else
-                html.Append("<g role='group' aria-label='").Append(escaped).Append("'>");
+                html.Append("<g role='group' aria-label='").Append(escaped).Append("'")
+                    .Append(node.Person.Id == tree.CenterPersonId ? " aria-current='true'" : "")
+                    .Append(">");
             html.Append("<rect x='").Append(x).Append("' y='").Append(y)
                 .Append("' width='").Append(NodeWidth).Append("' height='")
                 .Append(NodeHeight).Append("' rx='10' stroke='#465c93' ")

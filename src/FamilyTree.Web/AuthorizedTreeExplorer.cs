@@ -93,11 +93,12 @@ public static class AuthorizedTreeExplorer
             .Append(WebUtility.HtmlEncode(search)).Append("'></label>")
             .Append("<button type='submit'>Explore family</button></form>")
             .Append("<p>Use Tab to reach person links, or tap a link. The list below is an alternative to scrolling the diagram.</p>")
-            .Append(FictionalSvgTree.Render(graph, options, "", false))
+            .Append(FictionalSvgTree.Render(graph, options, "", false, search: search))
             .Append("<h2 id='visible-people' tabindex='-1'>Visible people</h2><table><caption>Keyboard-accessible generation list</caption>")
             .Append("<thead><tr><th scope='col'>Person</th><th scope='col'>Relative generation</th></tr></thead><tbody>");
-        foreach (var node in tree.Nodes.Where(n =>
-            n.DisplayName.Contains(search, StringComparison.OrdinalIgnoreCase)))
+        var matches = tree.Nodes.Where(n =>
+            n.DisplayName.Contains(search, StringComparison.OrdinalIgnoreCase)).ToArray();
+        foreach (var node in matches)
         {
             html.Append("<tr><td><a href='?center=")
                 .Append(node.PersonId.ToString("D"))
@@ -105,13 +106,17 @@ public static class AuthorizedTreeExplorer
                 .Append("&amp;below=").Append(options.GenerationsBelow)
                 .Append("&amp;spouses=").Append(options.Spouses ? "yes" : "no")
                 .Append("&amp;siblings=").Append(options.SiblingBranches ? "yes" : "no")
-                .Append("&amp;social=").Append(options.SocialConnections ? "yes" : "no")
-                .Append("'>Center on ").Append(WebUtility.HtmlEncode(node.DisplayName))
+                .Append("&amp;social=").Append(options.SocialConnections ? "yes" : "no");
+            if (search.Length != 0)
+                html.Append("&amp;search=").Append(WebUtility.HtmlEncode(Uri.EscapeDataString(search)));
+            html.Append("'>Center on ").Append(WebUtility.HtmlEncode(node.DisplayName))
                 .Append("</a>");
             if (node.PersonId == tree.CenterPersonId)
                 html.Append(" (current center)");
             html.Append("</td><td>").Append(node.Generation).Append("</td></tr>");
         }
+        if (matches.Length == 0)
+            html.Append("<tr><td colspan='2' role='status'>No visible people matched this search.</td></tr>");
         html.Append("</tbody></table>");
         AppendVisibleRelationships(html, tree);
         return html.Append("</main></body></html>").ToString();

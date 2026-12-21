@@ -153,6 +153,7 @@ internal static class WebPrivateEditingAndCoverageAssertions
         public Guid SocialId { get; } = Guid.NewGuid();
         public Guid SiblingId { get; } = Guid.NewGuid();
         public Guid ProposalId { get; } = Guid.NewGuid();
+        public Guid PendingPersonId { get; } = Guid.NewGuid();
         public Guid RelProposalId { get; } = Guid.NewGuid();
         public Guid ClaimId { get; } = Guid.NewGuid();
         public Guid OwnClaimId { get; } = Guid.NewGuid();
@@ -163,6 +164,9 @@ internal static class WebPrivateEditingAndCoverageAssertions
         public Guid NextRelCursor { get; } = Guid.NewGuid();
         public Guid NextApprovedCursor { get; } = Guid.NewGuid();
         public bool IncludeNextCursors { get; set; }
+        public bool IncludeOwnProposals { get; set; }
+        public bool IncludeChild { get; set; } = true;
+        public bool RemoveChildOnRelationshipReview { get; set; }
         public List<string> CallsWithQuery { get; } = [];
 
         protected override Task<HttpResponseMessage> SendAsync(
@@ -192,6 +196,11 @@ internal static class WebPrivateEditingAndCoverageAssertions
                     : Json(RegisterStatus, ""));
 
             var branch = $"/api/v1/families/{FamilyId:D}/branches/{BranchId:D}";
+            if (path == branch + "/search")
+                return Task.FromResult(Json(HttpStatusCode.OK, JsonSerializer.Serialize(new[]
+                {
+                    new AuthorizedPersonSummary(CenterId, "Synthetic Tree Center")
+                })));
             if (path.StartsWith(branch + "/tree/", StringComparison.Ordinal))
             {
                 if (TreeStatus != HttpStatusCode.OK)
@@ -199,12 +208,12 @@ internal static class WebPrivateEditingAndCoverageAssertions
                 var tree = new AuthorizedTreeProjection(CenterId,
                     [
                         new(CenterId, "Synthetic Tree Center", 0),
-                        new(ChildId, "Synthetic Tree Child", 1),
+                        .. (IncludeChild ? new[] { new AuthorizedTreeNode(ChildId, "Synthetic Tree Child", 1) } : []),
                         new(SiblingId, "Synthetic Tree Sibling", 0),
                         new(SocialId, "Synthetic Tree Friend", 0)
                     ],
                     [
-                        new(Guid.NewGuid(), CenterId, ChildId, RelationKind.Parent),
+                        .. (IncludeChild ? new[] { new AuthorizedTreeEdge(Guid.NewGuid(), CenterId, ChildId, RelationKind.Parent) } : []),
                         new(Guid.NewGuid(), CenterId, SiblingId, RelationKind.Sibling),
                         new(Guid.NewGuid(), CenterId, SocialId, RelationKind.Friend)
                     ],
@@ -225,10 +234,10 @@ internal static class WebPrivateEditingAndCoverageAssertions
                     {
                         proposalId = ProposalId,
                         branchId = BranchId,
-                        submittedBy = Guid.NewGuid(),
-                        personId = Guid.NewGuid(),
+                        submittedBy = IncludeOwnProposals ? ViewerPrincipalId : Guid.NewGuid(),
+                        personId = PendingPersonId,
                         displayName = "Synthetic Pending Relative",
-                        isLiving = true
+                        isLiving = false
                     }
                 ];
                 return Task.FromResult(Json(HttpStatusCode.OK, JsonSerializer.Serialize(new
@@ -242,7 +251,13 @@ internal static class WebPrivateEditingAndCoverageAssertions
                 path.EndsWith("/people/proposals/" + ProposalId.ToString("D") + "/undo", StringComparison.Ordinal) ||
                 path.EndsWith("/relationships/proposals/" + RelProposalId.ToString("D") + "/review", StringComparison.Ordinal) ||
                 path.EndsWith("/relationships/proposals/" + RelProposalId.ToString("D") + "/undo", StringComparison.Ordinal))
+            {
+                if (RemoveChildOnRelationshipReview &&
+                    path.EndsWith("/relationships/proposals/" + RelProposalId.ToString("D") + "/review",
+                        StringComparison.Ordinal) && ReviewStatus == HttpStatusCode.NoContent)
+                    IncludeChild = false;
                 return Task.FromResult(StatusResponse(ReviewStatus));
+            }
 
             if (path == branch + "/relationships/proposals" && request.Method == HttpMethod.Post)
                 return Task.FromResult(MutationStatus == HttpStatusCode.OK
@@ -257,7 +272,7 @@ internal static class WebPrivateEditingAndCoverageAssertions
                     new
                     {
                         proposalId = RelProposalId,
-                        submittedBy = Guid.NewGuid(),
+                        submittedBy = IncludeOwnProposals ? ViewerPrincipalId : Guid.NewGuid(),
                         provenance = new
                         {
                             relationshipId = Guid.NewGuid(),
@@ -277,7 +292,7 @@ internal static class WebPrivateEditingAndCoverageAssertions
                     new
                     {
                         proposalId = UnreadableRelProposalId,
-                        submittedBy = Guid.NewGuid(),
+                        submittedBy = IncludeOwnProposals ? ViewerPrincipalId : Guid.NewGuid(),
                         provenance = (object?)null,
                         contentUnreadable = true
                     }
@@ -452,9 +467,58 @@ internal static class WebPrivateEditingAndCoverageAssertions
             Check(reloaded.StatusCode == HttpStatusCode.OK &&
                 reloadHtml.Contains("Synthetic Tree Center", StringComparison.Ordinal) &&
                 reloadHtml.Contains("Synthetic Tree Friend", StringComparison.Ordinal) &&
-                reloadHtml.Contains("<option value='8' selected>8</option>", StringComparison.Ordinal),
+                reloadHtml.Contains("<option value='8' selected>8</option>", StringComparison.Ordinal) &&
+                reloadHtml.Contains("id='current-center' tabindex='-1' autofocus", StringComparison.Ordinal),
                 "selected center and depth/toggle state survive GET /private reload");
         }
+
+        using (var searched = await PostFormAsync(client, Merge(baseScope, new()
+        {
+            ["action"] = "search", ["query"] = "Synthetic",
+            ["above"] = "8", ["below"] = "0", ["social"] = "true"
+        }), token, antiCookie, SessionCookie + "; " + viewCookie))
+        {
+            var html = await searched.Content.ReadAsStringAsync();
+            Check(html.Contains("Authorized search results", StringComparison.Ordinal) &&
+                html.Contains("id='current-center'", StringComparison.Ordinal) &&
+                html.Contains("Synthetic Tree Friend", StringComparison.Ordinal) &&
+                html.Contains("value='Synthetic'", StringComparison.Ordinal) &&
+                !html.Contains("id='current-center' tabindex='-1' autofocus", StringComparison.Ordinal) &&
+                Regex.Matches(html, "name='query'").Count == 1,
+                "search retains the reauthorized tree and selected settings while rendering one search control");
+        }
+
+        using (var proposed = await PostFormAsync(client, Merge(baseScope, new()
+        {
+            ["action"] = "propose-person", ["displayName"] = "Synthetic New Member",
+            ["above"] = "8", ["below"] = "0", ["social"] = "true"
+        }), token, antiCookie, SessionCookie + "; " + viewCookie))
+        {
+            var html = await proposed.Content.ReadAsStringAsync();
+            Check(html.Contains("Person proposal submitted for review.", StringComparison.Ordinal) &&
+                html.Contains("id='current-center'", StringComparison.Ordinal) &&
+                html.Contains("Synthetic Tree Friend", StringComparison.Ordinal) &&
+                html.Contains("aria-atomic='true' tabindex='-1' autofocus>Person proposal submitted",
+                    StringComparison.Ordinal) &&
+                !html.Contains("id='current-center' tabindex='-1' autofocus", StringComparison.Ordinal),
+                "editing feedback retains the reauthorized tree and receives focus instead of moving to the center");
+        }
+
+        handler.RemoveChildOnRelationshipReview = true;
+        using (var reviewed = await PostFormAsync(client, Merge(baseScope, new()
+        {
+            ["action"] = "review-relationship", ["proposalId"] = handler.RelProposalId.ToString("D"),
+            ["decision"] = "approve"
+        }), token, antiCookie, SessionCookie + "; " + viewCookie))
+        {
+            var html = await reviewed.Content.ReadAsStringAsync();
+            Check(html.Contains("Relationship proposal decision recorded.", StringComparison.Ordinal) &&
+                html.Contains("id='current-center'", StringComparison.Ordinal) &&
+                !html.Contains("Synthetic Tree Child", StringComparison.Ordinal),
+                "moderation re-reads the selected tree after the API mutation rather than showing stale nodes");
+        }
+        handler.RemoveChildOnRelationshipReview = false;
+        handler.IncludeChild = true;
 
         // Cross-session replay of view cookie fails closed!
         using (var crossSession = await GetAsync(client, "/private",
@@ -544,6 +608,10 @@ internal static class WebPrivateEditingAndCoverageAssertions
             var html = await inboxResp.Content.ReadAsStringAsync();
             Check(html.Contains("Moderation inbox updated.", StringComparison.Ordinal) &&
                 html.Contains("Synthetic Pending Relative", StringComparison.Ordinal) &&
+                html.Contains(handler.PendingPersonId.ToString("D"), StringComparison.Ordinal) &&
+                html.Contains("Living status: Historical / deceased", StringComparison.Ordinal) &&
+                html.Contains($"name='proposalId' value='{handler.ProposalId:D}'><input type='hidden' name='decision'",
+                    StringComparison.Ordinal) &&
                 html.Contains("Synthetic Chronicle 1950", StringComparison.Ordinal) &&
                 html.Contains("[Godparent]", StringComparison.Ordinal) &&
                 html.Contains("(1950-01-01 to 1999-12-31)", StringComparison.Ordinal) &&
@@ -564,6 +632,20 @@ internal static class WebPrivateEditingAndCoverageAssertions
                 html.Contains("Next page of profile claims", StringComparison.Ordinal),
                 "moderation inbox renders provenance, suppresses review on unreadable rows, scopes withdraw to own claim, and renders next-page controls");
         }
+        handler.IncludeOwnProposals = true;
+        using (var ownInbox = await PostFormAsync(client, Merge(baseScope, new() { ["action"] = "load-inbox" }),
+            token, antiCookie, SessionCookie))
+        {
+            var html = await ownInbox.Content.ReadAsStringAsync();
+            Check(Regex.Matches(html, "Your proposal; independent review required.").Count == 2 &&
+                html.Contains("Requires quarantine", StringComparison.Ordinal) &&
+                !html.Contains($"name='proposalId' value='{handler.ProposalId:D}'><input type='hidden' name='decision'",
+                    StringComparison.Ordinal) &&
+                !html.Contains($"name='proposalId' value='{handler.RelProposalId:D}'><input type='hidden' name='decision'",
+                    StringComparison.Ordinal),
+                "inbox suppresses inline review actions for the viewer's own person and relationship proposals");
+        }
+        handler.IncludeOwnProposals = false;
         using (var pagedInbox = await PostFormAsync(client, Merge(baseScope, new()
         {
             ["action"] = "load-inbox",

@@ -153,6 +153,13 @@ public static class PrivateTreeRoutes
             spouses is null || siblings is null || social is null)
             return Results.BadRequest();
 
+        Task<AuthorizedTreeProjection?> RestoreTree() =>
+            RestoreWorkspaceTreeAsync(context, api, familyId, branchId,
+                above.Value, below.Value, spouses.Value, siblings.Value, social.Value);
+        var workspaceTree = action is "search" or "membership" or "propose-person" or
+            "propose-relationship" or "load-inbox" or "propose-claim" or "review-claim" or
+            "withdraw-claim" ? await RestoreTree() : null;
+
         switch (action)
         {
             case "open":
@@ -184,6 +191,7 @@ public static class PrivateTreeRoutes
                 return Results.Content(RenderWorkspace(status, antiforgeryToken,
                     familyId, branchId, query.Trim(), people, above.Value, below.Value,
                     search.Kind == PrivateTreeApiResultKind.Unavailable,
+                    tree: search.Kind == PrivateTreeApiResultKind.Success ? workspaceTree : null,
                     spouses: spouses.Value, siblings: siblings.Value, social: social.Value),
                     "text/html; charset=utf-8");
             case "tree":
@@ -239,6 +247,7 @@ public static class PrivateTreeRoutes
                 var completed = membership.Kind == PrivateTreeApiResultKind.Success;
                 return Results.Content(RenderWorkspace(status, antiforgeryToken,
                     familyId, branchId, null, null, above.Value, below.Value,
+                    tree: workspaceTree,
                     membershipMessage: completed ? "Membership action accepted." :
                         "Membership request unavailable.",
                     invitationId: membershipAction == PrivateTreeMembershipAction.Invite
@@ -349,6 +358,7 @@ public static class PrivateTreeRoutes
                     ? await api.ReviewPersonProposalAsync(context, familyId, branchId,
                         reviewPersonId, approvePerson, context.RequestAborted)
                     : new PrivateTreeApiResult<bool>(PrivateTreeApiResultKind.Unavailable, false);
+                workspaceTree = await RestoreTree();
                 return RenderActionResult(status, antiforgeryToken, familyId, branchId,
                     above.Value, below.Value, spouses.Value, siblings.Value, social.Value,
                     personReviewed.Kind == PrivateTreeApiResultKind.Success
@@ -368,6 +378,7 @@ public static class PrivateTreeRoutes
                     ? await api.UndoPersonProposalAsync(context, familyId, branchId,
                         undoPersonId, context.RequestAborted)
                     : new PrivateTreeApiResult<bool>(PrivateTreeApiResultKind.Unavailable, false);
+                workspaceTree = await RestoreTree();
                 return RenderActionResult(status, antiforgeryToken, familyId, branchId,
                     above.Value, below.Value, spouses.Value, siblings.Value, social.Value,
                     personUndone.Kind == PrivateTreeApiResultKind.Success
@@ -388,6 +399,7 @@ public static class PrivateTreeRoutes
                     ? await api.ReviewRelationshipProposalAsync(context, familyId, branchId,
                         reviewRelId, approveRel, context.RequestAborted)
                     : new PrivateTreeApiResult<bool>(PrivateTreeApiResultKind.Unavailable, false);
+                workspaceTree = await RestoreTree();
                 return RenderActionResult(status, antiforgeryToken, familyId, branchId,
                     above.Value, below.Value, spouses.Value, siblings.Value, social.Value,
                     relReviewed.Kind == PrivateTreeApiResultKind.Success
@@ -407,6 +419,7 @@ public static class PrivateTreeRoutes
                     ? await api.UndoRelationshipProposalAsync(context, familyId, branchId,
                         undoRelId, context.RequestAborted)
                     : new PrivateTreeApiResult<bool>(PrivateTreeApiResultKind.Unavailable, false);
+                workspaceTree = await RestoreTree();
                 return RenderActionResult(status, antiforgeryToken, familyId, branchId,
                     above.Value, below.Value, spouses.Value, siblings.Value, social.Value,
                     relUndone.Kind == PrivateTreeApiResultKind.Success
@@ -478,9 +491,31 @@ public static class PrivateTreeRoutes
             default:
                 return Results.BadRequest();
         }
+
+        IResult RenderActionResult(
+            PrivateTreeApiStatus currentStatus, string? requestToken,
+            Guid currentFamilyId, Guid currentBranchId, int currentAbove, int currentBelow,
+            bool currentSpouses, bool currentSiblings, bool currentSocial, string message,
+            Guid? referenceId = null, PrivateWorkspaceInbox? inbox = null) =>
+            RenderWorkspaceActionResult(currentStatus, requestToken, currentFamilyId, currentBranchId,
+                currentAbove, currentBelow, currentSpouses, currentSiblings, currentSocial, message,
+                referenceId, inbox, workspaceTree);
     }
 
-    private static IResult RenderActionResult(
+    private static async Task<AuthorizedTreeProjection?> RestoreWorkspaceTreeAsync(
+        HttpContext context, PrivateTreeApiClient api, Guid familyId, Guid branchId,
+        int above, int below, bool spouses, bool siblings, bool social)
+    {
+        if (!TryReadViewCookie(context, out var saved) ||
+            saved.FamilyId != familyId || saved.BranchId != branchId ||
+            !await api.EnsureRegisteredAsync(context, context.RequestAborted))
+            return null;
+        var tree = await api.ReadTreeAsync(context, familyId, branchId, saved.CenterId,
+            context.RequestAborted, above, below, spouses, siblings, social);
+        return tree.Kind == PrivateTreeApiResultKind.Success ? tree.Value : null;
+    }
+
+    private static IResult RenderWorkspaceActionResult(
         PrivateTreeApiStatus status,
         string? token,
         Guid familyId,
@@ -492,9 +527,10 @@ public static class PrivateTreeRoutes
         bool social,
         string message,
         Guid? referenceId = null,
-        PrivateWorkspaceInbox? inbox = null) =>
+        PrivateWorkspaceInbox? inbox = null,
+        AuthorizedTreeProjection? tree = null) =>
         Results.Content(RenderWorkspace(status, token, familyId, branchId, null, null,
-            above, below, spouses: spouses, siblings: siblings, social: social,
+            above, below, tree: tree, spouses: spouses, siblings: siblings, social: social,
             actionMessage: message, actionReferenceId: referenceId, inbox: inbox),
             "text/html; charset=utf-8");
 
@@ -650,8 +686,9 @@ public static class PrivateTreeRoutes
         AppendHidden(html, "above", above.ToString(CultureInfo.InvariantCulture));
         AppendHidden(html, "below", below.ToString(CultureInfo.InvariantCulture));
         AppendToggleValues(html, spouses, siblings, social);
-        html.Append("<label for='visible-search'>Search visible people</label>")
-            .Append("<input id='visible-search' name='query' type='search' minlength='2' maxlength='80' required value='")
+        var searchId = tree is null ? "visible-search" : "tree-search";
+        html.Append("<label for='").Append(searchId).Append("'>Search visible people</label>")
+            .Append("<input id='").Append(searchId).Append("' name='query' type='search' minlength='2' maxlength='80' required value='")
             .Append(WebUtility.HtmlEncode(unavailable ? "" : query ?? "")).Append("'>")
             .Append("<button type='submit'>Search</button></form>");
 
@@ -662,10 +699,10 @@ public static class PrivateTreeRoutes
         else if (people is not null)
         {
             if (people.Count == 0)
-                html.Append("<p role='status' aria-live='polite' aria-atomic='true'>No authorized people matched this search.</p>");
+                html.Append("<p role='status' aria-live='polite' aria-atomic='true' tabindex='-1' autofocus>No authorized people matched this search.</p>");
             else
             {
-                html.Append("<h2>Authorized search results</h2><ul>");
+                html.Append("<h2 tabindex='-1' autofocus>Authorized search results</h2><ul>");
                 foreach (var person in people)
                 {
                     html.Append("<li>").Append(WebUtility.HtmlEncode(person.DisplayName));
@@ -680,7 +717,7 @@ public static class PrivateTreeRoutes
 
         if (membershipMessage is not null)
         {
-            html.Append("<p role='status' aria-live='polite' aria-atomic='true'>")
+            html.Append("<p role='status' aria-live='polite' aria-atomic='true' tabindex='-1' autofocus>")
                 .Append(WebUtility.HtmlEncode(membershipMessage));
             if (invitationId is { } createdInvitation)
                 html.Append(" Invitation ID: <code>")
@@ -691,7 +728,7 @@ public static class PrivateTreeRoutes
 
         if (actionMessage is not null)
         {
-            html.Append("<p role='status' aria-live='polite' aria-atomic='true'>")
+            html.Append("<p role='status' aria-live='polite' aria-atomic='true' tabindex='-1' autofocus>")
                 .Append(WebUtility.HtmlEncode(actionMessage));
             if (actionReferenceId is { } refId)
                 html.Append(" Reference ID: <code>")
@@ -702,7 +739,8 @@ public static class PrivateTreeRoutes
 
         if (tree is not null)
             AppendTree(html, token, familyId, branchId, tree, above, below,
-                spouses, siblings, social);
+                spouses, siblings, social, focusCenter: query is null &&
+                    membershipMessage is null && actionMessage is null);
 
         AppendEditingControls(html, token, familyId, branchId, above, below,
             spouses, siblings, social, status.MutationCapabilities);
@@ -760,7 +798,8 @@ public static class PrivateTreeRoutes
         int below,
         bool spouses,
         bool siblings,
-        bool social)
+        bool social,
+        bool focusCenter)
     {
         var depthNodes = tree.Nodes.Where(node =>
             node.Generation >= -above && node.Generation <= below).ToArray();
@@ -874,24 +913,15 @@ public static class PrivateTreeRoutes
         var options = new TreeOptions(above, below, spouses, siblings, social);
         var centerNode = nodes.FirstOrDefault(node => node.PersonId == tree.CenterPersonId);
         if (centerNode is not null)
-            html.Append("<p id='current-center'>Current center: ")
+            html.Append("<p id='current-center' tabindex='-1'")
+                .Append(focusCenter ? " autofocus" : "")
+                .Append(">Current center: ")
                 .Append(WebUtility.HtmlEncode(centerNode.DisplayName))
                 .Append(". This diagram has no person links. Use Tab or a tap on a Center on button to recenter.</p>");
         html.Append("<a class='skip' href='#visible-people'>Skip to visible people</a>");
         html.Append(FictionalSvgTree.Render(graph, options, "/private", false,
             recenterLinks: false));
-        html.Append("<form method='post' action='/private'>");
-        AppendToken(html, token);
-        AppendHidden(html, "action", "search");
-        AppendHidden(html, "familyId", familyId.ToString("D"));
-        AppendHidden(html, "branchId", branchId.ToString("D"));
-        AppendHidden(html, "above", above.ToString(CultureInfo.InvariantCulture));
-        AppendHidden(html, "below", below.ToString(CultureInfo.InvariantCulture));
-        AppendToggleValues(html, spouses, siblings, social);
-        html.Append("<label for='tree-search'>Search visible people</label>")
-            .Append("<input id='tree-search' name='query' type='search' minlength='2' maxlength='80' required>")
-            .Append("<button type='submit'>Search</button></form>")
-            .Append("<form method='post' action='/private' aria-label='Tree depth controls'>");
+        html.Append("<form method='post' action='/private' aria-label='Tree depth controls'>");
         AppendToken(html, token);
         AppendHidden(html, "action", "tree");
         AppendHidden(html, "familyId", familyId.ToString("D"));
@@ -911,7 +941,7 @@ public static class PrivateTreeRoutes
                 .Append(WebUtility.HtmlEncode(node.DisplayName));
             if (current)
                 html.Append(" (current center)");
-            html.Append("</td><td>").Append(node.Generation.ToString(CultureInfo.InvariantCulture))
+            html.Append("</td><td>").Append(included[node.PersonId].ToString(CultureInfo.InvariantCulture))
                 .Append("</td><td>");
             AppendRecenterForm(html, token, familyId, branchId, node.PersonId,
                 above, below, spouses, siblings, social,
@@ -1159,15 +1189,20 @@ public static class PrivateTreeRoutes
                 else
                 {
                     html.Append("<table><caption>Pending person proposals</caption>")
-                        .Append("<thead><tr><th scope='col'>Name</th><th scope='col'>Proposal ID</th><th scope='col'>Decision</th></tr></thead><tbody>");
+                        .Append("<thead><tr><th scope='col'>Proposed person</th><th scope='col'>Proposal ID</th><th scope='col'>Decision</th></tr></thead><tbody>");
                     foreach (var entry in peoplePage.Entries)
                     {
-                        html.Append("<tr><td>").Append(WebUtility.HtmlEncode(entry.DisplayName))
+                        html.Append("<tr><td><strong>").Append(WebUtility.HtmlEncode(entry.DisplayName))
+                            .Append("</strong><br>New person: <code>").Append(entry.PersonId.ToString("D"))
+                            .Append("</code><br>Living status: ").Append(entry.IsLiving ? "Living" : "Historical / deceased")
                             .Append("</td><td><code>").Append(entry.ProposalId.ToString("D"))
                             .Append("</code></td><td>");
-                        AppendDecisionButtons(html, token, "review-person", "proposalId",
-                            entry.ProposalId, familyId, branchId, above, below,
-                            spouses, siblings, social);
+                        if (inbox.CurrentPrincipalId == entry.SubmittedBy)
+                            html.Append("Your proposal; independent review required.");
+                        else
+                            AppendDecisionButtons(html, token, "review-person", "proposalId",
+                                entry.ProposalId, familyId, branchId, above, below,
+                                spouses, siblings, social);
                         html.Append("</td></tr>");
                     }
                     html.Append("</tbody></table>");
@@ -1210,12 +1245,14 @@ public static class PrivateTreeRoutes
                             html.Append("Unreadable proposal content");
                         html.Append("</td><td><code>").Append(entry.ProposalId.ToString("D"))
                             .Append("</code></td><td>");
-                        if (readable)
+                        if (!readable)
+                            html.Append("Requires quarantine");
+                        else if (inbox.CurrentPrincipalId == entry.SubmittedBy)
+                            html.Append("Your proposal; independent review required.");
+                        else
                             AppendDecisionButtons(html, token, "review-relationship", "proposalId",
                                 entry.ProposalId, familyId, branchId, above, below,
                                 spouses, siblings, social);
-                        else
-                            html.Append("Requires quarantine");
                         html.Append("</td></tr>");
                     }
                     html.Append("</tbody></table>");
@@ -1271,8 +1308,8 @@ public static class PrivateTreeRoutes
     private static void AppendRelationshipProvenanceDetails(
         StringBuilder html, PrivateRelationshipProvenance provenance)
     {
-        html.Append(WebUtility.HtmlEncode(provenance.Kind))
-            .Append(" (").Append(WebUtility.HtmlEncode(provenance.Category)).Append(") ")
+        html.Append("Kind: ").Append(WebUtility.HtmlEncode(provenance.Kind))
+            .Append(" (").Append(WebUtility.HtmlEncode(provenance.Category)).Append(") From ")
             .Append("<code>").Append(provenance.FromPersonId.ToString("D"))
             .Append("</code> to <code>").Append(provenance.ToPersonId.ToString("D"))
             .Append("</code>");
@@ -1574,8 +1611,11 @@ public static class PrivateTreeRoutes
             .Append("input,select,button{font:inherit;padding:.5rem .75rem;min-height:44px;min-width:44px;box-sizing:border-box}")
             .Append("input[type='checkbox']{min-width:24px;min-height:24px}")
             .Append("a{display:inline-flex;align-items:center;min-height:44px;padding:0 .25rem}")
+            .Append("table{width:100%;border-collapse:collapse}th,td{padding:.55rem;text-align:left;border-bottom:1px solid #aaa}")
+            .Append("caption{text-align:left;margin:.5rem 0}")
             .Append("a:focus-visible,button:focus-visible,input:focus-visible,select:focus-visible")
             .Append("{outline:3px solid #185abc;outline-offset:3px}")
+            .Append("#current-center:focus{outline:3px solid #185abc;outline-offset:3px}")
             .Append(".skip{position:absolute;left:-10000px}.skip:focus{position:static}")
             .Append("</style></head><body><a class='skip' href='#main-content'>Skip to main content</a><main id='main-content' tabindex='-1'>");
         return html;
