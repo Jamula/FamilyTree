@@ -231,7 +231,10 @@ internal static class McpProposalWorkflowAssertions
               reviewItem.Value.Note == "Cited in demo notes" &&
               !workflow.GetProposalForReview(unverifiedReviewer, createdProposal.Id, now).Succeeded &&
               !workflow.ListPendingProposalsForReview(unverifiedReviewer).Succeeded &&
-              workflow.ListPendingProposalsForReview(selfReviewer).Value!.Count == 0,
+              workflow.ListPendingProposalsForReview(selfReviewer).Value!.Count == 0 &&
+              workflow.GetProposalForReview(selfReviewer, createdProposal.Id, now).ReasonCode ==
+                  workflow.GetProposalForReview(selfReviewer, Guid.NewGuid(), now).ReasonCode &&
+              !workflow.GetProposalForReview(selfReviewer, createdProposal.Id, now).Succeeded,
             "independent human moderator inspects stored proposals prior to deciding");
 
         var approved = workflow.SubmitHumanReview(independentMod, createdProposal.Id, approve: true, now);
@@ -289,16 +292,22 @@ internal static class McpProposalWorkflowAssertions
             "bound session reads and lists its own proposals");
 
         // Sanitized audit log check (zero raw summaries, notes, or user IDs)
-        var audit = workflow.GetSanitizedAuditLog("family-fictional-1");
-        Check(audit.Count >= 6 &&
-              workflow.GetSanitizedAuditLog(" ").Count == 0 &&
-              audit.All(entry =>
+        var audit = workflow.GetSanitizedAuditLog(independentMod);
+        Check(audit.Succeeded && audit.Value!.Count >= 6 &&
+              !workflow.GetSanitizedAuditLog(null).Succeeded &&
+              !workflow.GetSanitizedAuditLog(unverifiedReviewer).Succeeded &&
+              !workflow.GetSanitizedAuditLog(nonModReviewer).Succeeded &&
+              !workflow.GetSanitizedAuditLog(automatedReviewer).Succeeded &&
+              !workflow.GetSanitizedAuditLog(independentMod with { TenantFamilyId = " " }).Succeeded &&
+              workflow.GetSanitizedAuditLog(new McpHumanReviewerIdentity(
+                  "human-mod-other", "family-other", true, true)).Value!.Count == 0 &&
+              audit.Value.All(entry =>
                   !entry.ActorIdHash.Contains("alice", StringComparison.OrdinalIgnoreCase) &&
                   !entry.ActorIdHash.Contains("bob", StringComparison.OrdinalIgnoreCase) &&
                   (entry.AgentIdHash is null ||
                    !entry.AgentIdHash.Contains("copilot", StringComparison.OrdinalIgnoreCase)) &&
                   !entry.ReasonCode.Contains("Mira", StringComparison.OrdinalIgnoreCase)),
-            "sanitized audit records contain only hashed actors and fixed reason codes");
+            "verified moderators see only their tenant's sanitized audit with hashed actors and fixed reason codes");
 
         // Revocation (single capability, session revoke, consent revoke)
         Check(session.RevokeCapability(McpCapability.CreateLocalDraft) &&

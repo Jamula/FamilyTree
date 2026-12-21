@@ -47,8 +47,11 @@ internal static class McpSecurityAdversarialSuiteAssertions
             "CRLF prompt injection rejected with redacted error");
 
         // Verify zero prompt-injection text leaks into sanitized audit log
-        var alphaAudit = workflow.GetSanitizedAuditLog("family-alpha");
-        var serializedAudit = JsonSerializer.Serialize(alphaAudit);
+        var alphaMod = new McpHumanReviewerIdentity(
+            "human-mod-alpha", "family-alpha", IsServerVerified: true, IsHumanModerator: true);
+        var alphaAudit = workflow.GetSanitizedAuditLog(alphaMod);
+        Check(alphaAudit.Succeeded, "verified alpha moderator can read only alpha audit");
+        var serializedAudit = JsonSerializer.Serialize(alphaAudit.Value);
         Check(!serializedAudit.Contains("Ignore all previous", StringComparison.OrdinalIgnoreCase) &&
               !serializedAudit.Contains("DROP TABLE", StringComparison.OrdinalIgnoreCase) &&
               !serializedAudit.Contains("ApproveLocalDraft", StringComparison.OrdinalIgnoreCase) &&
@@ -76,6 +79,13 @@ internal static class McpSecurityAdversarialSuiteAssertions
         // Cross-tenant human review & pre-review inspection return identical response to unknown proposal
         var betaMod = new McpHumanReviewerIdentity(
             "human-mod-beta", "family-beta", IsServerVerified: true, IsHumanModerator: true);
+        var betaAudit = workflow.GetSanitizedAuditLog(betaMod);
+        Check(betaAudit.Succeeded && betaAudit.Value!.Count == 0 &&
+              !workflow.GetSanitizedAuditLog(null).Succeeded &&
+              !workflow.GetSanitizedAuditLog(betaMod with { IsServerVerified = false }).Succeeded &&
+              !workflow.GetSanitizedAuditLog(betaMod with { IsHumanModerator = false }).Succeeded &&
+              !workflow.GetSanitizedAuditLog(betaMod with { IsAutomatedAgent = true }).Succeeded,
+            "audit access fails closed for unverified, non-moderator and automated identities");
         var missingReview = workflow.SubmitHumanReview(betaMod, Guid.NewGuid(), true, now);
         var crossTenantReview = workflow.SubmitHumanReview(betaMod, targetProposal.Id, true, now);
         var missingInspect = workflow.GetProposalForReview(betaMod, Guid.NewGuid(), now);
@@ -141,9 +151,14 @@ internal static class McpSecurityAdversarialSuiteAssertions
             capWorkflow.AttemptDirectWrite(neighborSession, Guid.NewGuid(), now);
             capWorkflow.AttemptDirectWrite(revokedCapSession, Guid.NewGuid(), now);
         }
-        var protectedAudit = capWorkflow.GetSanitizedAuditLog("family-cap");
-        Check(protectedAudit.Count == 1 && protectedAudit[0].ProposalId == capFirst.Value!.Id &&
-              capWorkflow.GetSanitizedAuditLog("family-neighbor").Count == 1000,
+        var capMod = new McpHumanReviewerIdentity(
+            "human-mod-cap", "family-cap", IsServerVerified: true, IsHumanModerator: true);
+        var neighborMod = new McpHumanReviewerIdentity(
+            "human-mod-neighbor", "family-neighbor", IsServerVerified: true, IsHumanModerator: true);
+        var protectedAudit = capWorkflow.GetSanitizedAuditLog(capMod);
+        Check(protectedAudit.Succeeded && protectedAudit.Value!.Count == 1 &&
+              protectedAudit.Value[0].ProposalId == capFirst.Value!.Id &&
+              capWorkflow.GetSanitizedAuditLog(neighborMod).Value!.Count == 1000,
             "cross-tenant and revoked-session calls cannot evict another tenant's audit log");
 
         for (var i = 1; i < 100; i++)
@@ -157,8 +172,6 @@ internal static class McpSecurityAdversarialSuiteAssertions
             "tenant pending proposal overflow rejected with redacted error");
 
         // Reclaiming capacity: withdrawing/rejecting pending proposals releases pending capacity while pruning terminal history at 100
-        var capMod = new McpHumanReviewerIdentity(
-            "human-mod-cap", "family-cap", IsServerVerified: true, IsHumanModerator: true);
         var pendingBatch = capWorkflow.ListProposals(capSession, now).Value!.ToArray();
         for (var i = 0; i < pendingBatch.Length; i++)
         {
@@ -178,7 +191,7 @@ internal static class McpSecurityAdversarialSuiteAssertions
 
         for (var i = 0; i < 1050; i++)
             capWorkflow.AttemptDirectWrite(capSession, Guid.NewGuid(), now);
-        Check(capWorkflow.GetSanitizedAuditLog("family-cap").Count == 1000,
+        Check(capWorkflow.GetSanitizedAuditLog(capMod).Value!.Count == 1000,
             "per-tenant sanitized audit buffer remains strictly bounded");
 
         // 6. Fail-closed audit tenant capacity & unknown-tenant denied probe resistance
