@@ -45,8 +45,10 @@ if any private response is persisted on-device.
 Never place private media, user exports, or family fixtures in `wwwroot`; use
 protected, authorized server storage per the existing media boundary.
 
-Run the isolated executable service-worker assertions with Node.js (no package
-installation or live browser registration required):
+The executable C# `PwaManifestAssertions` runs the service-worker assertions
+automatically in `FamilyTree.Tests` (including stable `build-test`). Install
+Node.js 20+ on `PATH` for that test suite; no npm packages or live browser
+registration are required. The standalone Node invocation is also supported:
 
 ```sh
 node --test tests/FamilyTree.Tests/pwa-service-worker.test.cjs

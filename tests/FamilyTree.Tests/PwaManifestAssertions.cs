@@ -1,3 +1,5 @@
+using System.ComponentModel;
+using System.Diagnostics;
 using System.Net;
 using System.Text.Json;
 using FamilyTree.Web;
@@ -41,6 +43,7 @@ internal static class PwaManifestAssertions
         }
 
         RunHttpDeliveryAsync().GetAwaiter().GetResult();
+        RunServiceWorkerAssertionsAsync().GetAwaiter().GetResult();
 
         Console.WriteLine("PASS PWA manifest contract, HTTP asset delivery, and App.razor rendering");
     }
@@ -227,6 +230,81 @@ internal static class PwaManifestAssertions
                 && html.Contains("href=\"https://github.com/sponsors/cyrusjamula\" rel=\"noopener noreferrer\"", StringComparison.Ordinal)
                 && html.Contains("disabled; requires explicit owner approval", StringComparison.Ordinal),
                 "explicitly approved sponsorship policy renders recipient disclosure and external rel=noopener noreferrer link while keeping direct donations disabled");
+        }
+    }
+
+    private static async Task RunServiceWorkerAssertionsAsync()
+    {
+        var webWwwroot = FindWebWwwroot();
+        var repoRoot = Path.GetFullPath(Path.Join(webWwwroot, "..", "..", ".."));
+        var testPath = Path.Join(repoRoot, "tests", "FamilyTree.Tests", "pwa-service-worker.test.cjs");
+        Check(File.Exists(testPath), "PWA service-worker test file is missing");
+
+        var start = new ProcessStartInfo("node")
+        {
+            WorkingDirectory = repoRoot,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false
+        };
+        start.ArgumentList.Add("--test");
+        start.ArgumentList.Add("--test-reporter=tap");
+        start.ArgumentList.Add(testPath);
+
+        using var process = StartNode(start);
+        var outputTask = process.StandardOutput.ReadToEndAsync();
+        var errorTask = process.StandardError.ReadToEndAsync();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        try
+        {
+            await process.WaitForExitAsync(timeout.Token);
+        }
+        catch (OperationCanceledException)
+        {
+            process.Kill(entireProcessTree: true);
+            await process.WaitForExitAsync();
+            throw new TimeoutException($"PWA service-worker tests timed out after 30 seconds.{Environment.NewLine}{await outputTask}{await errorTask}");
+        }
+
+        var output = await outputTask;
+        var error = await errorTask;
+        Check(process.ExitCode == 0,
+            $"PWA service-worker tests failed (exit code {process.ExitCode}).{Environment.NewLine}{output}{error}");
+
+        var counts = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var line in output.Split('\n'))
+        {
+            var trimmed = line.Trim();
+            foreach (var field in new[] { "tests", "pass", "fail", "cancelled", "skipped", "todo" })
+            {
+                var prefix = $"# {field} ";
+                if (trimmed.StartsWith(prefix, StringComparison.Ordinal)
+                    && int.TryParse(trimmed.AsSpan(prefix.Length), out var count))
+                {
+                    Check(counts.TryAdd(field, count), $"PWA service-worker TAP repeats {field}");
+                }
+            }
+        }
+
+        Check(counts.TryGetValue("tests", out var tests) && tests > 0
+            && counts.TryGetValue("pass", out var passed) && passed == tests
+            && counts.TryGetValue("fail", out var failed) && failed == 0
+            && counts.TryGetValue("cancelled", out var cancelled) && cancelled == 0
+            && counts.TryGetValue("skipped", out var skipped) && skipped == 0
+            && counts.TryGetValue("todo", out var todo) && todo == 0,
+            $"PWA service-worker TAP did not report all tests passing.{Environment.NewLine}{output}{error}");
+        Console.WriteLine($"PASS PWA service-worker executable Node assertions ({tests} tests)");
+    }
+
+    private static Process StartNode(ProcessStartInfo start)
+    {
+        try
+        {
+            return Process.Start(start) ?? throw new InvalidOperationException("PWA service-worker Node process could not start.");
+        }
+        catch (Win32Exception exception)
+        {
+            throw new InvalidOperationException("PWA service-worker tests require Node.js 20+ on PATH.", exception);
         }
     }
 
