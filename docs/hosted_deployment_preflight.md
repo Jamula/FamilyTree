@@ -28,6 +28,32 @@ Self-hosted and any future hosted offering share one reviewed codebase
   owner approval of the named provider, unit price, worst-case exposure,
   enforceable hard cap, alternative, and rollback plan.
 
+### Azure F1 alpha candidate: read-only owner selection, not deployment
+
+The owner selected Azure subscription `Azure subscription 1` and authorized
+**no paid exception**. The recorded read-only preflight in [#16](https://github.com/Jamula/FamilyTree/issues/16)
+found an enabled subscription with no resource groups or Web Apps; Azure
+App Service **F1** in West US 2 was the only selected candidate that preserves
+the `$0` hosting boundary. F1 is quota-limited (shared 60 CPU minutes/day,
+1 GB memory/storage, no Always On, no paid compute overage path); it is not
+an availability/SLA production platform. No Azure resource was provisioned
+and this is not approval to deploy. There is no FamilyTree Azure IaC in this
+slice. The 1 GB limit must cover application files and SQLite; do not add
+a paid database, storage account, Key Vault, Container Registry, Log
+Analytics, or App Insights dependency without a separate explicit exception.
+
+An initial hosted slice, if separately approved, must be synthetic/auth-only,
+not a public private-family deployment. Before any such slice, the owner must
+approve stable, registered HTTPS callback URLs (including Microsoft and, when
+ready, Google), a reviewed cloud key-custody design that does not put
+credentials in source, workflows or logs, F1 persistence and recovery evidence,
+and a dedicated hosted-alpha security mode. Do not weaken the current
+Development/loopback private-API boundary via a generic flag; future wiring
+must enforce trusted HTTPS/host/proxy handling, exact public origin, CSRF,
+rate limits, persisted active grants, PII-free telemetry and indistinguishable
+authorization denials. The issue records successful Microsoft loopback auth
+evidence only; that does not authorize hosted private access.
+
 ## Freemium unit economics (zero paywall on portability)
 
 Portability is a non-negotiable user right, **never** a paid feature or exit

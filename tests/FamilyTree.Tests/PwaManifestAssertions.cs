@@ -66,13 +66,22 @@ internal static class PwaManifestAssertions
             "PWA declares FamilyTree theme color");
 
         var icons = manifest.GetProperty("icons").EnumerateArray().ToArray();
-        Check(icons.Length == 1, "PWA manifest has one declared icon");
-        Check(icons[0].GetProperty("src").GetString() == "/icons/familytree.svg",
-            "PWA icon path is stable");
-        Check(icons[0].GetProperty("sizes").GetString() == "any"
-            && icons[0].GetProperty("type").GetString() == "image/svg+xml"
-            && icons[0].GetProperty("purpose").GetString() == "any",
-            "PWA icon declares its SVG format and purpose");
+        var expectedIcons = new[]
+        {
+            ("/icons/familytree.svg", "any", "image/svg+xml"),
+            ("/icons/familytree-192.png", "192x192", "image/png"),
+            ("/icons/familytree-512.png", "512x512", "image/png")
+        };
+        Check(icons.Length == expectedIcons.Length, "PWA manifest declares SVG and standard raster install icons");
+        for (var index = 0; index < expectedIcons.Length; index++)
+        {
+            var (src, sizes, type) = expectedIcons[index];
+            Check(icons[index].GetProperty("src").GetString() == src
+                && icons[index].GetProperty("sizes").GetString() == sizes
+                && icons[index].GetProperty("type").GetString() == type
+                && icons[index].GetProperty("purpose").GetString() == "any",
+                $"PWA icon declares stable path, size, format and purpose: {src}");
+        }
     }
 
     private static async Task RunHttpDeliveryAsync()
@@ -109,22 +118,28 @@ internal static class PwaManifestAssertions
                 "SVG icon contains expected brand artwork");
         }
 
-        using (var appleTouchIconResponse = await publicClient.GetAsync("/icons/apple-touch-icon.png"))
+        foreach (var (path, size) in new[]
         {
-            Check(appleTouchIconResponse.StatusCode == HttpStatusCode.OK, "iOS PNG touch icon served with HTTP 200");
+            ("/icons/apple-touch-icon.png", 180),
+            ("/icons/familytree-192.png", 192),
+            ("/icons/familytree-512.png", 512)
+        })
+        {
+            using var appleTouchIconResponse = await publicClient.GetAsync(path);
+            Check(appleTouchIconResponse.StatusCode == HttpStatusCode.OK, $"{path} served with HTTP 200");
             Check(!appleTouchIconResponse.Headers.Contains("Set-Cookie"),
-                "iOS PNG touch icon static shell response is strictly cookie-free");
+                $"{path} static shell response is strictly cookie-free");
             Check(string.Equals(appleTouchIconResponse.Content.Headers.ContentType?.MediaType,
                 "image/png", StringComparison.OrdinalIgnoreCase),
-                "iOS PNG touch icon served with image/png media type");
+                $"{path} served with image/png media type");
             var bytes = await appleTouchIconResponse.Content.ReadAsByteArrayAsync();
             Check(bytes.Length >= 24
                 && bytes[0] == 0x89 && bytes[1] == 0x50 && bytes[2] == 0x4E && bytes[3] == 0x47
                 && bytes[4] == 0x0D && bytes[5] == 0x0A && bytes[6] == 0x1A && bytes[7] == 0x0A,
-                "iOS touch icon is a valid PNG file");
+                $"{path} is a valid PNG file");
             var width = System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(bytes.AsSpan(16, 4));
             var height = System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(bytes.AsSpan(20, 4));
-            Check(width == 180 && height == 180, "iOS touch icon is 180x180 pixels");
+            Check(width == size && height == size, $"{path} is {size}x{size} pixels");
         }
 
         using (var swResponse = await publicClient.GetAsync("/sw.js"))
@@ -136,10 +151,11 @@ internal static class PwaManifestAssertions
             Check(swMediaType is "text/javascript" or "application/javascript",
                 "sw.js served with JavaScript media type");
             var swBody = await swResponse.Content.ReadAsStringAsync();
-            Check(swBody.Contains("familytree-public-shell-v0.1.0", StringComparison.Ordinal)
+            Check(swBody.Contains("familytree-public-shell-v0.1.0-2", StringComparison.Ordinal)
                 && swBody.Contains("isCacheableRequest", StringComparison.Ordinal)
                 && swBody.Contains("response.redirected === true", StringComparison.Ordinal)
-                && swBody.Contains("purgeAllCaches", StringComparison.Ordinal),
+                && swBody.Contains("purgeAllCaches", StringComparison.Ordinal)
+                && swBody.Contains("invalidateShellCache", StringComparison.Ordinal),
                 "sw.js HTTP payload includes versioned zero-private-cache and redirect-rejection shell rules");
         }
 

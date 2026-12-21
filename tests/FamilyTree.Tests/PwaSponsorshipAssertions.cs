@@ -21,12 +21,14 @@ internal static class PwaSponsorshipAssertions
         Check(File.Exists(swPath), "audited service worker sw.js exists");
         var sw = File.ReadAllText(swPath);
 
-        Check(sw.Contains("SHELL_CACHE_NAME = 'familytree-public-shell-v0.1.0'", StringComparison.Ordinal),
-            "service worker cache name preserves 0.1.0 version freeze");
+        Check(sw.Contains("SHELL_CACHE_NAME = 'familytree-public-shell-v0.1.0-2'", StringComparison.Ordinal),
+            "service worker cache revision preserves 0.1.0 version freeze");
 
         // Strict public shell allowlist only.
         Check(sw.Contains("'/manifest.webmanifest'", StringComparison.Ordinal)
             && sw.Contains("'/icons/familytree.svg'", StringComparison.Ordinal)
+            && sw.Contains("'/icons/familytree-192.png'", StringComparison.Ordinal)
+            && sw.Contains("'/icons/familytree-512.png'", StringComparison.Ordinal)
             && sw.Contains("'/icons/apple-touch-icon.png'", StringComparison.Ordinal),
             "service worker allowlists only public manifest and icon shell assets");
 
@@ -47,7 +49,8 @@ internal static class PwaSponsorshipAssertions
             "request.credentials === 'include'",
             "request.method !== 'GET'",
             "parsedUrl.origin !== expectedOrigin",
-            "parsedUrl.search !== ''",
+            "parsedUrl.href.includes('?')",
+            "parsedUrl.href.includes('#')",
             "response.status !== 200",
             "response.redirected === true",
             "response.type !== 'basic'",
@@ -77,7 +80,9 @@ internal static class PwaSponsorshipAssertions
             "'FAMILYTREE_REVOKE_SESSION'",
             "'FAMILYTREE_SWITCH_FAMILY'",
             "isSignOutPath",
-            "purgeAllCaches"
+            "purgeAllCaches",
+            "invalidateShellCache",
+            "cacheGeneration"
         })
         {
             Check(sw.Contains(purgeSignal, StringComparison.Ordinal),

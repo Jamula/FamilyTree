@@ -17,9 +17,9 @@ and explicit owner approval.
 
 | Deliverable | Status in repo | Remaining activation gate |
 |---|---|---|
-| Standalone manifest + SVG/PNG icons | Implemented in [`manifest.webmanifest`](../src/FamilyTree.Web/wwwroot/manifest.webmanifest), [`familytree.svg`](../src/FamilyTree.Web/wwwroot/icons/familytree.svg), and [`apple-touch-icon.png`](../src/FamilyTree.Web/wwwroot/icons/apple-touch-icon.png) (180x180 raster PNG for iOS Home Screen) | Wire static-file middleware in `src/FamilyTree.Web/Program.cs` and run cross-browser install tests |
+| Standalone manifest + SVG/PNG icons | Implemented in [`manifest.webmanifest`](../src/FamilyTree.Web/wwwroot/manifest.webmanifest), [`familytree.svg`](../src/FamilyTree.Web/wwwroot/icons/familytree.svg), 192x192 and 512x512 PNG install icons derived from that SVG, and [`apple-touch-icon.png`](../src/FamilyTree.Web/wwwroot/icons/apple-touch-icon.png) (180x180 raster PNG for iOS Home Screen) | Wire static-file middleware in `src/FamilyTree.Web/Program.cs` and run cross-browser install tests; no shared Web/route edits in this slice |
 | Landing-page manifest & mobile metadata | Linked declaratively in [`App.razor`](../src/FamilyTree.Web/Components/App.razor) (`manifest`, `theme-color`, `apple-mobile-web-app-*`, accessible `viewport`, `apple-touch-icon`) | Verify live HTTPS origin delivery after static-file serving is enabled |
-| Audited zero-private-cache service worker | Implemented in [`sw.js`](../src/FamilyTree.Web/wwwroot/sw.js) with static allowlist and invariant tests | Live browser registration remains off until M02 MVP acceptance and owner approval |
+| Audited zero-private-cache service worker | Implemented in [`sw.js`](../src/FamilyTree.Web/wwwroot/sw.js) with static allowlist and executable Node tests; never registered by the app | Live browser registration remains off until M02 MVP acceptance and owner approval |
 | Mobile touch (>=44px) & WCAG 2.1 AA landing markup | Verified via automated markup and HTTP assertions in [`PwaSponsorshipAssertions.cs`](../tests/FamilyTree.Tests/PwaSponsorshipAssertions.cs) and [`PwaManifestAssertions.cs`](../tests/FamilyTree.Tests/PwaManifestAssertions.cs) | Manual assistive-technology and multi-viewport browser audit once authenticated tree UI lands |
 | Non-gating optional sponsorship boundary | Enforced in [`SponsorshipBoundary.cs`](../src/FamilyTree.Web/SponsorshipBoundary.cs) and rendered in [`App.razor`](../src/FamilyTree.Web/Components/App.razor) (all channels disabled by default) | Both GitHub Sponsors in-product links and direct donations remain disabled (`RequiresOwnerApproval = true`) until M02 MVP acceptance (`#90`), M03 alignment (`#16`), and explicit owner approval |
 
@@ -35,15 +35,28 @@ if any private response is persisted on-device.
 | Threat scenario | Attack or failure vector | Control enforced in `sw.js` | Residual risk / manual gate |
 |---|---|---|---|
 | Shared-device data leak after sign-out | Private HTML, `/api/*`, or `/private*` JSON stays in Cache Storage after a user leaves a shared device | Strict static allowlist (`['/manifest.webmanifest', '/icons/familytree.svg', '/icons/apple-touch-icon.png']`) only; dynamic HTML (`/`), `/api/*`, `/auth/*`, `/private*`, and `/demo/workbench` are network-only and never cached | Browser HTTP disk cache must also honor `Cache-Control: no-store` from private endpoints (already verified in `smoke-http.sh` and private route tests) |
-| Redirected asset cache poisoning | A followed same-origin redirect on an allowlisted shell path returns a `200` `basic` response from an API or query-bearing URL | `precachePublicShell()` and `handlePublicShellFetch()` set `redirect: 'error'`, and `isCacheableResponse()` rejects `response.redirected === true` or any `response.url` whose origin/pathname differs or contains a query string | Verify web server static-asset routes return direct `200` responses without redirect chains |
-| Stale access after membership revocation or family switch | Revoked member or switched family views previously cached records offline | `purgeAllCaches()` clears every cache entry on `FAMILYTREE_PURGE_CACHES`, `FAMILYTREE_SIGN_OUT`, `FAMILYTREE_REVOKE_SESSION`, `FAMILYTREE_SWITCH_FAMILY` same-origin messages and on sign-out fetch paths (`/auth/logout`, `/auth/signout`, `/private/signout`, `/signout`, `/logout`) | Client sign-out handler must post `FAMILYTREE_SIGN_OUT` once live SW registration is enabled |
-| Authenticated or cookie-bearing response poisoning | Response carrying `WWW-Authenticate`, `Cache-Control: private` / `no-store` / `no-cache` / `must-revalidate`, `Pragma: no-cache`, `Vary: Cookie` / `Authorization` / `*`, or `Set-Cookie` gets cached | `isCacheableResponse()` rejects non-`200`, redirected, non-`basic` (opaque/CORS/redirect), forbidden cache-directive, `WWW-Authenticate`, sensitive `Vary`, or non-allowlisted MIME responses before `cache.put()`; shell fetches force `credentials: 'omit'` | **Fetch Standard browser limitation:** browser `basic` responses strip `Set-Cookie` from Service Worker JS (`headers.has('set-cookie')` is always `false` in browsers). Therefore, primary protection is enforcing a cookie-free, non-personal static-asset HTTP contract server-side (verified in `PwaManifestAssertions.cs`) plus `credentials: 'omit'`, and ensuring reverse proxies never attach `Set-Cookie` or strip `Cache-Control: no-store` |
-| Credentialed or tokenized URL caching | Requests carrying `Cookie`, `Authorization`, `Proxy-Authorization`, `X-CSRF-TOKEN`, `credentials: 'include'`, or query strings (`?token=...`, `?q=...`) enter Cache Storage | `isCacheableRequest()` rejects non-`GET`, cross-origin, query-bearing, credentialed, or sensitive-header requests; shell fetches force `credentials: 'omit'` | Do not put secrets or personal identifiers in static asset paths |
+| Redirected asset cache poisoning | A followed same-origin redirect on an allowlisted shell path returns a `200` `basic` response from an API or query-bearing URL | `precachePublicShell()` and `handlePublicShellFetch()` set `redirect: 'error'`; `isCacheableResponse()` rejects `response.redirected === true`, a missing URL, mismatched origin/pathname, query/fragment (including empty delimiters), and incorrect MIME for that asset | Verify web server static-asset routes return direct `200` responses without redirect chains |
+| Stale access after membership revocation or family switch | Revoked member or switched family views previously cached records offline | `invalidateShellCache()` clears every cache on `FAMILYTREE_PURGE_CACHES`, `FAMILYTREE_SIGN_OUT`, `FAMILYTREE_REVOKE_SESSION`, `FAMILYTREE_SWITCH_FAMILY` same-origin messages and on sign-out fetch paths (`/auth/logout`, `/auth/signout`, `/private/signout`, `/signout`, `/logout`); it invalidates in-flight precaches/fetches and waits for an already-started cache write before deletion | Client sign-out handler must post `FAMILYTREE_SIGN_OUT` once live SW registration is enabled; private responses are never cached even if that handler is absent |
+| Authenticated or cookie-bearing response poisoning | Response carrying `WWW-Authenticate`, `Cache-Control: private` / `no-store` / `no-cache` / `must-revalidate`, `Pragma: no-cache`, `Vary: Cookie` / `Authorization` / `Proxy-Authorization` / `X-CSRF-TOKEN` / `*`, or `Set-Cookie` gets cached | `isCacheableResponse()` rejects non-`200`, redirected, non-`basic` (opaque/CORS/redirect), forbidden cache-directive, `WWW-Authenticate`, sensitive `Vary`, or non-allowlisted MIME responses before `cache.put()`; shell fetches force `credentials: 'omit'` | **Fetch Standard browser limitation:** browser `basic` responses strip `Set-Cookie` from Service Worker JS (`headers.has('set-cookie')` is always `false` in browsers). Therefore, primary protection is enforcing a cookie-free, non-personal static-asset HTTP contract server-side (verified in `PwaManifestAssertions.cs`) plus `credentials: 'omit'`, and ensuring reverse proxies never attach `Set-Cookie` or strip `Cache-Control: no-store` |
+| Credentialed or tokenized URL caching | Requests carrying `Cookie`, `Authorization`, `Proxy-Authorization`, `X-CSRF-TOKEN`, `credentials: 'include'`, query strings (`?token=...`, `?q=...`), or fragments enter Cache Storage | `isCacheableRequest()` rejects non-`GET`, cross-origin, query/fragment-bearing, explicitly credentialed, or sensitive-header requests; shell fetches force `credentials: 'omit'` and `cache: 'no-store'` | The browser normally uses `credentials: 'same-origin'` for static requests; Service Worker cannot inspect implicit cookies, so it reissues accepted public requests with `omit` rather than caching the original response. Do not put secrets or personal identifiers in static asset paths |
 | Offline mutation replay after revocation | Queued `POST`/`PUT`/`DELETE` mutations replay when connectivity returns after membership is revoked | Non-`GET` requests bypass the cache entirely; `sw.js` contains zero `BackgroundSync`, `PeriodicSync`, `IndexedDB`, `localStorage`, or `sessionStorage` usage | Maintain prohibition in security reviews for any future offline proposal |
-| Version drift / stale shell | Old cache buckets remain after app upgrades | `activate` event calls `purgeStaleCaches()` deleting every cache other than `familytree-public-shell-v0.1.0` | Bump cache key suffix whenever static shell assets change |
+| Version drift / stale shell | Old cache buckets remain after app upgrades | `activate` event calls `purgeStaleCaches()` deleting every cache other than `familytree-public-shell-v0.1.0-2` | Bump cache key suffix whenever static shell assets change; product version remains `0.1.0` |
 
 Never place private media, user exports, or family fixtures in `wwwroot`; use
 protected, authorized server storage per the existing media boundary.
+
+Run the isolated executable service-worker assertions with Node.js (no package
+installation or live browser registration required):
+
+```sh
+node --test tests/FamilyTree.Tests/pwa-service-worker.test.cjs
+```
+
+The tests execute the real worker functions and event handlers with a fake
+Cache Storage and controlled fetches. They cover rejection, MIME-to-path
+binding, precache and cache hits, cache-purge races, same-origin message
+purges, and network-only private routes. They do **not** replace installation
+or offline acceptance on a real HTTPS origin.
 
 ## Mobile touch target (>=44px) and WCAG 2.1 AA accessibility audit
 
@@ -68,9 +81,12 @@ exit gate once the full authenticated private family-tree UI is complete.
 Before enabling live browser installation in production, verify on supported
 mobile (iOS Safari, Android Chrome) and desktop (Edge, Chrome) browsers:
 
-1. `/manifest.webmanifest`, `/icons/familytree.svg`, and `/sw.js` load from the
-   intended HTTPS origin with `application/manifest+json`, `image/svg+xml`, and
-   `text/javascript` content types.
+1. `/manifest.webmanifest`, `/icons/familytree.svg`, `/icons/familytree-192.png`,
+   `/icons/familytree-512.png`, `/icons/apple-touch-icon.png`, and `/sw.js`
+   load from the intended HTTPS origin with `application/manifest+json`,
+   `image/svg+xml`, `image/png`, and `text/javascript` content types. The
+   manifest's 192x192 and 512x512 PNGs provide explicit install icon sizes;
+   the 180x180 PNG is the separate iOS Home Screen link.
 2. Installing and launching opens `/` in `standalone` display; uninstalling and
    reinstalling leave zero cached private family data.
 3. Offline navigation fails closed for `/private*`, `/api/*`, and `/auth/*`
