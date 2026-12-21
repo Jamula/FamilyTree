@@ -1,3 +1,5 @@
+using System.ComponentModel;
+using System.Diagnostics;
 using System.Net;
 using System.Text.Json;
 using FamilyTree.Web;
@@ -41,6 +43,7 @@ internal static class PwaManifestAssertions
         }
 
         RunHttpDeliveryAsync().GetAwaiter().GetResult();
+        RunServiceWorkerAssertionsAsync().GetAwaiter().GetResult();
 
         Console.WriteLine("PASS PWA manifest contract, HTTP asset delivery, and App.razor rendering");
     }
@@ -66,13 +69,22 @@ internal static class PwaManifestAssertions
             "PWA declares FamilyTree theme color");
 
         var icons = manifest.GetProperty("icons").EnumerateArray().ToArray();
-        Check(icons.Length == 1, "PWA manifest has one declared icon");
-        Check(icons[0].GetProperty("src").GetString() == "/icons/familytree.svg",
-            "PWA icon path is stable");
-        Check(icons[0].GetProperty("sizes").GetString() == "any"
-            && icons[0].GetProperty("type").GetString() == "image/svg+xml"
-            && icons[0].GetProperty("purpose").GetString() == "any",
-            "PWA icon declares its SVG format and purpose");
+        var expectedIcons = new[]
+        {
+            ("/icons/familytree.svg", "any", "image/svg+xml"),
+            ("/icons/familytree-192.png", "192x192", "image/png"),
+            ("/icons/familytree-512.png", "512x512", "image/png")
+        };
+        Check(icons.Length == expectedIcons.Length, "PWA manifest declares SVG and standard raster install icons");
+        for (var index = 0; index < expectedIcons.Length; index++)
+        {
+            var (src, sizes, type) = expectedIcons[index];
+            Check(icons[index].GetProperty("src").GetString() == src
+                && icons[index].GetProperty("sizes").GetString() == sizes
+                && icons[index].GetProperty("type").GetString() == type
+                && icons[index].GetProperty("purpose").GetString() == "any",
+                $"PWA icon declares stable path, size, format and purpose: {src}");
+        }
     }
 
     private static async Task RunHttpDeliveryAsync()
@@ -109,22 +121,28 @@ internal static class PwaManifestAssertions
                 "SVG icon contains expected brand artwork");
         }
 
-        using (var appleTouchIconResponse = await publicClient.GetAsync("/icons/apple-touch-icon.png"))
+        foreach (var (path, size) in new[]
         {
-            Check(appleTouchIconResponse.StatusCode == HttpStatusCode.OK, "iOS PNG touch icon served with HTTP 200");
+            ("/icons/apple-touch-icon.png", 180),
+            ("/icons/familytree-192.png", 192),
+            ("/icons/familytree-512.png", 512)
+        })
+        {
+            using var appleTouchIconResponse = await publicClient.GetAsync(path);
+            Check(appleTouchIconResponse.StatusCode == HttpStatusCode.OK, $"{path} served with HTTP 200");
             Check(!appleTouchIconResponse.Headers.Contains("Set-Cookie"),
-                "iOS PNG touch icon static shell response is strictly cookie-free");
+                $"{path} static shell response is strictly cookie-free");
             Check(string.Equals(appleTouchIconResponse.Content.Headers.ContentType?.MediaType,
                 "image/png", StringComparison.OrdinalIgnoreCase),
-                "iOS PNG touch icon served with image/png media type");
+                $"{path} served with image/png media type");
             var bytes = await appleTouchIconResponse.Content.ReadAsByteArrayAsync();
             Check(bytes.Length >= 24
                 && bytes[0] == 0x89 && bytes[1] == 0x50 && bytes[2] == 0x4E && bytes[3] == 0x47
                 && bytes[4] == 0x0D && bytes[5] == 0x0A && bytes[6] == 0x1A && bytes[7] == 0x0A,
-                "iOS touch icon is a valid PNG file");
+                $"{path} is a valid PNG file");
             var width = System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(bytes.AsSpan(16, 4));
             var height = System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(bytes.AsSpan(20, 4));
-            Check(width == 180 && height == 180, "iOS touch icon is 180x180 pixels");
+            Check(width == size && height == size, $"{path} is {size}x{size} pixels");
         }
 
         using (var swResponse = await publicClient.GetAsync("/sw.js"))
@@ -136,10 +154,11 @@ internal static class PwaManifestAssertions
             Check(swMediaType is "text/javascript" or "application/javascript",
                 "sw.js served with JavaScript media type");
             var swBody = await swResponse.Content.ReadAsStringAsync();
-            Check(swBody.Contains("familytree-public-shell-v0.1.0", StringComparison.Ordinal)
+            Check(swBody.Contains("familytree-public-shell-v0.1.0-2", StringComparison.Ordinal)
                 && swBody.Contains("isCacheableRequest", StringComparison.Ordinal)
                 && swBody.Contains("response.redirected === true", StringComparison.Ordinal)
-                && swBody.Contains("purgeAllCaches", StringComparison.Ordinal),
+                && swBody.Contains("purgeAllCaches", StringComparison.Ordinal)
+                && swBody.Contains("invalidateShellCache", StringComparison.Ordinal),
                 "sw.js HTTP payload includes versioned zero-private-cache and redirect-rejection shell rules");
         }
 
@@ -211,6 +230,161 @@ internal static class PwaManifestAssertions
                 && html.Contains("href=\"https://github.com/sponsors/cyrusjamula\" rel=\"noopener noreferrer\"", StringComparison.Ordinal)
                 && html.Contains("disabled; requires explicit owner approval", StringComparison.Ordinal),
                 "explicitly approved sponsorship policy renders recipient disclosure and external rel=noopener noreferrer link while keeping direct donations disabled");
+        }
+    }
+
+    private static async Task RunServiceWorkerAssertionsAsync()
+    {
+        var webWwwroot = FindWebWwwroot();
+        var repoRoot = Path.GetFullPath(Path.Join(webWwwroot, "..", "..", ".."));
+        var testPath = Path.Join(repoRoot, "tests", "FamilyTree.Tests", "pwa-service-worker.test.cjs");
+        Check(File.Exists(testPath), "PWA service-worker test file is missing");
+        var coveragePath = Path.Join(Path.GetTempPath(), $"familytree-pwa-{Guid.NewGuid():N}.lcov");
+
+        var start = new ProcessStartInfo("node")
+        {
+            WorkingDirectory = repoRoot,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false
+        };
+        start.ArgumentList.Add("--test");
+        start.ArgumentList.Add("--test-reporter=tap");
+        start.ArgumentList.Add("--test-reporter-destination=stdout");
+        start.ArgumentList.Add("--experimental-test-coverage");
+        start.ArgumentList.Add("--test-coverage-include=src/FamilyTree.Web/wwwroot/sw.js");
+        start.ArgumentList.Add("--test-coverage-lines=95");
+        start.ArgumentList.Add("--test-coverage-branches=90");
+        start.ArgumentList.Add("--test-reporter=lcov");
+        start.ArgumentList.Add($"--test-reporter-destination={coveragePath}");
+        start.ArgumentList.Add(testPath);
+
+        try
+        {
+            using var process = StartNode(start);
+            var outputTask = process.StandardOutput.ReadToEndAsync();
+            var errorTask = process.StandardError.ReadToEndAsync();
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            try
+            {
+                await process.WaitForExitAsync(timeout.Token);
+            }
+            catch (OperationCanceledException)
+            {
+                process.Kill(entireProcessTree: true);
+                await process.WaitForExitAsync();
+                throw new TimeoutException($"PWA service-worker tests timed out after 30 seconds.{Environment.NewLine}{await outputTask}{await errorTask}");
+            }
+
+            var output = await outputTask;
+            var error = await errorTask;
+            Check(process.ExitCode == 0,
+                $"PWA service-worker tests failed (exit code {process.ExitCode}).{Environment.NewLine}{output}{error}");
+
+            var counts = new Dictionary<string, int>(StringComparer.Ordinal);
+            foreach (var line in output.Split('\n'))
+            {
+                var trimmed = line.Trim();
+                foreach (var field in new[] { "tests", "pass", "fail", "cancelled", "skipped", "todo" })
+                {
+                    var prefix = $"# {field} ";
+                    if (trimmed.StartsWith(prefix, StringComparison.Ordinal)
+                        && int.TryParse(trimmed.AsSpan(prefix.Length), out var count))
+                    {
+                        Check(counts.TryAdd(field, count), $"PWA service-worker TAP repeats {field}");
+                    }
+                }
+            }
+
+            Check(counts.TryGetValue("tests", out var tests) && tests > 0
+                && counts.TryGetValue("pass", out var passed) && passed == tests
+                && counts.TryGetValue("fail", out var failed) && failed == 0
+                && counts.TryGetValue("cancelled", out var cancelled) && cancelled == 0
+                && counts.TryGetValue("skipped", out var skipped) && skipped == 0
+                && counts.TryGetValue("todo", out var todo) && todo == 0,
+                $"PWA service-worker TAP did not report all tests passing.{Environment.NewLine}{output}{error}");
+            var (lines, coveredLines, branches, coveredBranches) = ReadServiceWorkerCoverage(coveragePath, repoRoot);
+            Console.WriteLine($"PASS PWA service-worker executable Node assertions ({tests} tests; {coveredLines}/{lines} lines, {coveredBranches}/{branches} branches)");
+        }
+        finally
+        {
+            if (File.Exists(coveragePath))
+            {
+                File.Delete(coveragePath);
+            }
+        }
+    }
+
+    private static (int Lines, int CoveredLines, int Branches, int CoveredBranches) ReadServiceWorkerCoverage(string coveragePath, string repoRoot)
+    {
+        Check(File.Exists(coveragePath), "PWA service-worker LCOV coverage report is missing");
+        var records = File.ReadAllText(coveragePath).Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        var expected = Path.Join(repoRoot, "src", "FamilyTree.Web", "wwwroot", "sw.js");
+        var summaries = new Dictionary<string, int>(StringComparer.Ordinal);
+        var lines = new Dictionary<int, int>();
+        var branches = new Dictionary<string, int>(StringComparer.Ordinal);
+        var sources = 0;
+        var ended = 0;
+        foreach (var raw in records)
+        {
+            var line = raw.Trim();
+            if (line.StartsWith("SF:", StringComparison.Ordinal))
+            {
+                var source = line[3..].Replace('\\', '/');
+                var relative = source.StartsWith(repoRoot.Replace('\\', '/'), StringComparison.Ordinal)
+                    ? Path.GetRelativePath(repoRoot, source).Replace('\\', '/') : source;
+                Check(relative == Path.GetRelativePath(repoRoot, expected).Replace('\\', '/'),
+                    "PWA service-worker LCOV contains an unexpected source");
+                sources++;
+            }
+            else if (line.StartsWith("DA:", StringComparison.Ordinal))
+            {
+                var parts = line[3..].Split(',');
+                Check(parts.Length >= 2 && int.TryParse(parts[0], out var number) && int.TryParse(parts[1], out var hits)
+                    && number > 0 && hits >= 0 && lines.TryAdd(number, hits),
+                    "PWA service-worker LCOV contains invalid or duplicate line coverage");
+            }
+            else if (line.StartsWith("BRDA:", StringComparison.Ordinal))
+            {
+                var parts = line[5..].Split(',');
+                Check(parts.Length >= 4 && int.TryParse(parts[0], out var number) && int.TryParse(parts[1], out var block)
+                    && int.TryParse(parts[2], out var branch) && number > 0 && block >= 0 && branch >= 0
+                    && (parts[3] == "-" || int.TryParse(parts[3], out _) && int.Parse(parts[3]) >= 0)
+                    && branches.TryAdd($"{number}:{block}:{branch}", parts[3] == "-" ? 0 : int.Parse(parts[3])),
+                    "PWA service-worker LCOV contains invalid or duplicate branch coverage");
+            }
+            else if (line == "end_of_record")
+            {
+                ended++;
+            }
+            else
+            {
+                var parts = line.Split(':');
+                if (parts.Length == 2 && parts[0] is "LF" or "LH" or "BRF" or "BRH")
+                {
+                    Check(int.TryParse(parts[1], out var count) && count >= 0 && summaries.TryAdd(parts[0], count),
+                        "PWA service-worker LCOV contains invalid or duplicate coverage summaries");
+                }
+            }
+        }
+        Check(sources == 1 && ended == 1 && summaries.Count == 4 && lines.Count > 0 && branches.Count > 0
+            && summaries["LF"] == lines.Count && summaries["LH"] == lines.Values.Count(hits => hits > 0)
+            && summaries["BRF"] == branches.Count && summaries["BRH"] == branches.Values.Count(hits => hits > 0),
+            "PWA service-worker LCOV is incomplete or contradicts its measured lines/branches");
+        Check(summaries["LH"] * 100 >= summaries["LF"] * 95 && summaries["BRH"] * 100 >= summaries["BRF"] * 90,
+            "PWA service-worker LCOV must meet >=95% lines and >=90% branches");
+        return (summaries["LF"], summaries["LH"], summaries["BRF"], summaries["BRH"]);
+    }
+
+    private static Process StartNode(ProcessStartInfo start)
+    {
+        try
+        {
+            return Process.Start(start) ?? throw new InvalidOperationException("PWA service-worker Node process could not start.");
+        }
+        catch (Win32Exception exception)
+        {
+            throw new InvalidOperationException("PWA service-worker tests require Node.js 20+ on PATH.", exception);
         }
     }
 

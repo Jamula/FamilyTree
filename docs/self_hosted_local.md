@@ -34,6 +34,24 @@ Every container in `compose.yaml` enforces:
 > The earlier stateless smoke files (`Dockerfile.api`, `Dockerfile.web`,
 > `compose.local.yaml`) remain available for minimal empty-state checks.
 
+## What local verification does and does not prove
+
+- `docker compose config --quiet` validates Compose structure; it does not
+  establish that images build, services start, or backups restore.
+- `docker compose build` verifies the local image build when Docker and the
+  .NET image registry are reachable. `docker compose up -d` and the health
+  probes below are separate runtime checks.
+- The encrypted backup commands require an actual synthetic database in the
+  named data volume and an external key. The separate local private API setup
+  is not enabled by this Compose configuration; do not change it to serve
+  real family records. Restores must target the isolated restore volume.
+- The Web image does not currently wire static-file middleware in
+  `src/FamilyTree.Web/Program.cs`. The PWA manifest and service-worker assets
+  exist but are not production-served or browser-registered by this stack;
+  see [pwa_mobile_sponsorship_readiness.md](pwa_mobile_sponsorship_readiness.md)
+  for static asset delivery and manual HTTPS/browser gates. Do not claim
+  installability from a passing container health check.
+
 ## Start and verify locally
 
 ```sh
