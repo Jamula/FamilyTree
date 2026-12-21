@@ -2,6 +2,8 @@
 
 const assert = require('node:assert/strict');
 const test = require('node:test');
+const vm = require('node:vm');
+const fs = require('node:fs');
 const sw = require('../../src/FamilyTree.Web/wwwroot/sw.js');
 
 const origin = 'https://familytree.example';
@@ -38,11 +40,24 @@ function deferred() {
   return { promise, resolve };
 }
 
-function storage() {
+function locks() {
+  let queue = Promise.resolve();
+  return {
+    request(_name, operation) {
+      const result = queue.then(operation);
+      queue = result.then(() => undefined, () => undefined);
+      return result;
+    },
+  };
+}
+
+function storage(sharedLocks = locks()) {
   const buckets = new Map();
   const puts = [];
   const hook = {};
   const open = async (key) => {
+    if (hook.openStarted) hook.openStarted.resolve();
+    if (hook.openGate) await hook.openGate.promise;
     if (!buckets.has(key)) {
       const entries = new Map();
       buckets.set(key, {
@@ -60,9 +75,37 @@ function storage() {
     return buckets.get(key);
   };
   return {
-    hook, puts, open,
+    hook, puts, open, locks: sharedLocks,
     async keys() { return [...buckets.keys()]; },
     async delete(key) { return buckets.delete(key); },
+  };
+}
+
+function worker(caches, options = {}) {
+  const handlers = new Map();
+  const self = {
+    location: { origin }, caches,
+    registration: options.registration || {},
+    fetch: options.fetch || (async (req) => response(new URL(req.url).pathname)),
+    skipWaiting: options.skipWaiting || (async () => {}),
+    clients: { claim: options.claim || (async () => {}) },
+    addEventListener(name, handler) { handlers.set(name, handler); },
+  };
+  const module = { exports: {} };
+  const filename = require.resolve('../../src/FamilyTree.Web/wwwroot/sw.js');
+  const code = fs.readFileSync(filename, 'utf8');
+  vm.runInNewContext(code, { self, navigator: options.navigator === undefined ? { locks: caches.locks } : options.navigator, module, Request, URL, Headers,
+    setTimeout, clearTimeout, console }, { filename });
+  return { handlers, worker: module.exports };
+}
+
+function event(requestValue, data, eventOrigin, source = null) {
+  const promises = [];
+  return {
+    request: requestValue, data, origin: eventOrigin, source,
+    waitUntil(value) { promises.push(value); },
+    respondWith(value) { this.response = value; },
+    promises,
   };
 }
 
@@ -86,6 +129,11 @@ test('only public shell assets with no credentials or query are cacheable', () =
   assert.equal(sw.isCacheableRequest(new Request(`https://other.example${manifest}`), origin), false);
   assert.equal(sw.isCacheableRequest({ method: 'GET', url: 'http://[' }, origin), false);
   assert.equal(sw.isCacheableRequest(null, origin), false);
+  assert.equal(sw.isCacheableRequest({ method: 'POST' }, origin), false);
+  assert.equal(sw.isBlockedPath('/%E0%A4%A'), false);
+  assert.equal(sw.isBlockedPath(null), true);
+  assert.equal(sw.hasSensitiveRequestHeaders(null), false);
+  assert.equal(sw.hasSensitiveRequestHeaders({ get: () => '' }), false);
   for (const header of ['authorization', 'proxy-authorization', 'cookie', 'x-csrf-token']) {
     assert.equal(sw.isCacheableRequest(request(manifest, { headers: { [header]: 'synthetic' } }), origin), false, header);
   }
@@ -116,6 +164,8 @@ test('response guards reject redirects, mismatched origins and wrong asset MIME 
   assert.equal(sw.isCacheableResponse(response(manifest, { headers: { vary: 'Accept-Encoding', 'cache-control': 'public, max-age=60' } }), origin, manifest), true);
   assert.equal(sw.isCacheableResponse(response(manifest), origin, '/private'), false);
   assert.equal(sw.isCacheableResponse(null, origin, manifest), false);
+  assert.equal(sw.isCacheableResponse({ status: 200, ok: true, type: 'basic', url: `${origin}${manifest}` },
+    origin, manifest), false);
 });
 
 test('precache stores only approved static assets and forces cookie-free, redirect-rejecting fetches', async () => {
@@ -175,6 +225,7 @@ test('unsafe requests are network-only even when the helper is called directly',
 
 test('network responses rejected by the privacy policy are returned but not cached', async () => {
   const caches = storage();
+  await caches.open(sw.SHELL_CACHE_NAME);
   const unsafe = response(svg, { headers: { vary: 'Cookie' } });
   const result = await sw.handlePublicShellFetch(request(svg), caches, async () => unsafe, origin);
   assert.equal(result, unsafe);
@@ -225,6 +276,7 @@ test('revocation also invalidates an in-flight precache install', async () => {
 
 test('purge waits for an already-started cache write, then deletes every cache', async () => {
   const caches = storage();
+  await caches.open(sw.SHELL_CACHE_NAME);
   caches.hook.putStarted = deferred();
   caches.hook.putGate = deferred();
   const inFlight = sw.handlePublicShellFetch(request(svg), caches, async () => response(svg), origin);
@@ -246,6 +298,200 @@ test('stale cache removal preserves only the current shell cache', async () => {
   assert.deepEqual(await caches.keys(), [sw.SHELL_CACHE_NAME]);
 });
 
+test('a rejected cache write reaches its caller and does not poison a later invalidation', async () => {
+  const caches = storage();
+  const bucket = await caches.open(sw.SHELL_CACHE_NAME);
+  await caches.open('other');
+  const failure = new Error('synthetic cache rejection');
+  bucket.put = async () => { throw failure; };
+  await assert.rejects(sw.handlePublicShellFetch(request(svg), caches, async () => response(svg), origin),
+    (error) => error === failure);
+  await sw.invalidateShellCache(caches);
+  assert.deepEqual(await caches.keys(), []);
+});
+
+test('a stalled cache body times out, releases the mutation lock, and cleans a late write', async () => {
+  const caches = storage();
+  const bucket = await caches.open(sw.SHELL_CACHE_NAME);
+  let cancelled = false;
+  const fakeResponse = response(svg);
+  fakeResponse.clone = () => ({ body: { locked: false, cancel: async () => { cancelled = true; } } });
+  const late = deferred();
+  bucket.put = async (path) => {
+    await late.promise;
+    bucket.entries.set(path, fakeResponse);
+  };
+  const isolated = worker(caches);
+  const failed = isolated.worker.putShellAsset(caches, bucket, svg, fakeResponse, 0, 10);
+  await assert.rejects(failed, /timed out/);
+  assert.equal(cancelled, true);
+  await isolated.worker.invalidateShellCache(caches);
+  assert.deepEqual(await caches.keys(), []);
+  late.resolve();
+  await new Promise((done) => setImmediate(done));
+  assert.equal(await bucket.match(svg), undefined);
+});
+
+test('installation and sign-out share a cross-worker lock, including a pending cache open', async () => {
+  const shared = locks();
+  const caches = storage(shared);
+  const active = worker(caches);
+  const installer = worker(caches, { registration: { active: {} } });
+  await caches.open('familytree-public-shell-older');
+  caches.hook.openStarted = deferred();
+  caches.hook.openGate = deferred();
+  const install = event();
+  installer.handlers.get('install')(install);
+  await caches.hook.openStarted.promise;
+  const signout = event(null, { type: 'FAMILYTREE_SIGN_OUT' }, origin);
+  active.handlers.get('message')(signout);
+  await new Promise((done) => setImmediate(done));
+  assert.deepEqual(await caches.keys(), ['familytree-public-shell-older']);
+  caches.hook.openGate.resolve();
+  await Promise.all([...install.promises, ...signout.promises]);
+  assert.deepEqual(await caches.keys(), []);
+});
+
+test('an updating worker never recreates a purged cache or lets a late asset repopulate it', async () => {
+  const shared = locks();
+  const caches = storage(shared);
+  const active = worker(caches);
+  const installer = worker(caches, { registration: { active: {} } });
+  await installer.worker.precachePublicShell(caches, async () => { assert.fail('must not fetch'); }, origin, true);
+  assert.deepEqual(await caches.keys(), []);
+  await caches.open(sw.SHELL_CACHE_NAME);
+  const started = deferred();
+  const gate = deferred();
+  const fetch = async (req) => {
+    const path = new URL(req.url).pathname;
+    if (path === manifest) {
+      started.resolve();
+      await gate.promise;
+    }
+    return response(path);
+  };
+  const install = installer.worker.precachePublicShell(caches, fetch, origin, true);
+  await started.promise;
+  const signout = event(null, { type: 'FAMILYTREE_SIGN_OUT' }, origin);
+  active.handlers.get('message')(signout);
+  await Promise.all(signout.promises);
+  gate.resolve();
+  await install;
+  assert.deepEqual(await caches.keys(), []);
+  assert.deepEqual(caches.puts, []);
+});
+
+test('install waits for precaching and activation waits for pending writes before claiming clients', async () => {
+  const caches = storage();
+  await caches.open('familytree-public-shell-older');
+  const calls = [];
+  const started = deferred();
+  const gate = deferred();
+  const installing = worker(caches, {
+    fetch: async (req) => {
+      const path = new URL(req.url).pathname;
+      if (path === apple) { started.resolve(); await gate.promise; }
+      return response(path);
+    },
+    skipWaiting: async () => { calls.push('skip'); },
+    claim: async () => { calls.push('claim'); },
+  });
+  const install = event();
+  installing.handlers.get('install')(install);
+  await started.promise;
+  assert.deepEqual(calls, []);
+  gate.resolve();
+  await Promise.all(install.promises);
+  assert.deepEqual(calls, ['skip']);
+  assert.deepEqual(caches.puts, sw.PUBLIC_SHELL_ASSETS);
+
+  const writeStarted = deferred();
+  const writeGate = deferred();
+  caches.hook.putStarted = writeStarted;
+  caches.hook.putGate = writeGate;
+  const inFlight = installing.worker.putShellAsset(caches, await caches.open(sw.SHELL_CACHE_NAME), svg, response(svg), 0);
+  await writeStarted.promise;
+  const activation = event();
+  installing.handlers.get('activate')(activation);
+  await new Promise((done) => setImmediate(done));
+  assert.deepEqual(calls, ['skip']);
+  assert.deepEqual(await caches.keys(), ['familytree-public-shell-older', sw.SHELL_CACHE_NAME]);
+  writeGate.resolve();
+  await Promise.all([inFlight, ...activation.promises]);
+  assert.deepEqual(calls, ['skip', 'claim']);
+  assert.deepEqual(await caches.keys(), [sw.SHELL_CACHE_NAME]);
+});
+
+test('without Web Locks, cache writes fail closed while sign-out still purges', async () => {
+  const caches = storage();
+  caches.locks = null;
+  const active = worker(caches);
+  await active.worker.precachePublicShell(caches, async () => { assert.fail('no uncoordinated writes'); }, origin);
+  await caches.open('old');
+  const signout = event(null, { type: 'FAMILYTREE_SIGN_OUT' }, origin);
+  active.handlers.get('message')(signout);
+  await Promise.all(signout.promises);
+  assert.deepEqual(await caches.keys(), []);
+});
+
+test('cross-worker lock discovery and absent cache fall back safely', async () => {
+  const caches = storage();
+  const native = locks();
+  const noNavigator = worker(caches, { navigator: null });
+  assert.equal(noNavigator.worker.shellLocks({}), undefined);
+  const withNavigator = worker(caches, { navigator: { locks: native } });
+  assert.equal(withNavigator.worker.shellLocks({}), native);
+  assert.equal(withNavigator.worker.shellLocks({ locks: {} }), undefined);
+  assert.equal(withNavigator.worker.shellLocks({ locks: null }), undefined);
+  assert.equal(withNavigator.worker.shellLocks({}), native);
+  const noLockManager = worker(caches, { navigator: {} });
+  assert.equal(noLockManager.worker.shellLocks({}), undefined);
+  const requested = [];
+  const result = await sw.handlePublicShellFetch(request(svg), caches, async (req) => {
+    requested.push(req);
+    return response(svg);
+  }, origin);
+  assert.equal(result.url, `${origin}${svg}`);
+  assert.equal(requested[0].credentials, 'omit');
+  assert.deepEqual(caches.puts, []);
+});
+
+test('timed out locked bodies are not cancelled and cache failures are not mistaken for timeouts', async () => {
+  const caches = storage();
+  const bucket = await caches.open(sw.SHELL_CACHE_NAME);
+  const isolated = worker(caches);
+  const fake = response(svg);
+  fake.clone = () => ({ body: { locked: true, cancel: async () => { assert.fail('locked body'); } } });
+  const late = deferred();
+  bucket.put = async () => { await late.promise; };
+  await assert.rejects(isolated.worker.putShellAsset(caches, bucket, svg, fake, 0, 10), /timed out/);
+  late.resolve();
+  await new Promise((done) => setImmediate(done));
+  const failure = new Error('synthetic immediate rejection');
+  bucket.put = () => { throw failure; };
+  await assert.rejects(isolated.worker.putShellAsset(caches, bucket, svg, fake, 0), (error) => error === failure);
+});
+
+test('browser message origin fallbacks and malformed input are handled without cache mutations', async () => {
+  const caches = storage();
+  const active = worker(caches);
+  const valid = event(null, { type: 'FAMILYTREE_PURGE_CACHES' }, '', { url: `${origin}/page` });
+  active.handlers.get('message')(valid);
+  await Promise.all(valid.promises);
+  const bad = event(null, { type: 'FAMILYTREE_SIGN_OUT' }, '', { url: 'http://[' });
+  active.handlers.get('message')(bad);
+  assert.deepEqual(bad.promises, []);
+  const missing = event(null, {}, '', {});
+  active.handlers.get('message')(missing);
+  assert.deepEqual(missing.promises, []);
+  const other = event(null, null, origin);
+  active.handlers.get('message')(other);
+  assert.deepEqual(other.promises, []);
+  const malformed = event({ url: 'http://[' });
+  active.handlers.get('fetch')(malformed);
+  assert.deepEqual(malformed.promises, []);
+});
+
 test('browser events purge sign-out paths and same-origin transitions but leave private fetches network-only', async () => {
   const handlers = new Map();
   const caches = storage();
@@ -262,15 +508,6 @@ test('browser events purge sign-out paths and same-origin transitions but leave 
   delete require.cache[workerPath];
   try {
     require(workerPath);
-    function event(requestValue, data, eventOrigin) {
-      const promises = [];
-      return {
-        request: requestValue, data, origin: eventOrigin, source: null,
-        waitUntil(value) { promises.push(value); },
-        respondWith(value) { this.response = value; },
-        promises,
-      };
-    }
     const foreign = event(null, { type: 'FAMILYTREE_SIGN_OUT' }, 'https://foreign.example');
     handlers.get('message')(foreign);
     assert.equal(foreign.promises.length, 0);
@@ -296,6 +533,7 @@ test('browser events purge sign-out paths and same-origin transitions but leave 
       assert.equal(privateFetch.response, undefined, path);
       assert.equal(privateFetch.promises.length, 0, path);
     }
+    await caches.open(sw.SHELL_CACHE_NAME);
     const publicFetch = event(request(svg));
     handlers.get('fetch')(publicFetch);
     assert.equal((await publicFetch.response).url, `${origin}${svg}`);

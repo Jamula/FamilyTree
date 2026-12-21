@@ -239,6 +239,7 @@ internal static class PwaManifestAssertions
         var repoRoot = Path.GetFullPath(Path.Join(webWwwroot, "..", "..", ".."));
         var testPath = Path.Join(repoRoot, "tests", "FamilyTree.Tests", "pwa-service-worker.test.cjs");
         Check(File.Exists(testPath), "PWA service-worker test file is missing");
+        var coveragePath = Path.Join(Path.GetTempPath(), $"familytree-pwa-{Guid.NewGuid():N}.lcov");
 
         var start = new ProcessStartInfo("node")
         {
@@ -249,51 +250,130 @@ internal static class PwaManifestAssertions
         };
         start.ArgumentList.Add("--test");
         start.ArgumentList.Add("--test-reporter=tap");
+        start.ArgumentList.Add("--test-reporter-destination=stdout");
+        start.ArgumentList.Add("--experimental-test-coverage");
+        start.ArgumentList.Add("--test-coverage-include=src/FamilyTree.Web/wwwroot/sw.js");
+        start.ArgumentList.Add("--test-coverage-lines=95");
+        start.ArgumentList.Add("--test-coverage-branches=90");
+        start.ArgumentList.Add("--test-reporter=lcov");
+        start.ArgumentList.Add($"--test-reporter-destination={coveragePath}");
         start.ArgumentList.Add(testPath);
 
-        using var process = StartNode(start);
-        var outputTask = process.StandardOutput.ReadToEndAsync();
-        var errorTask = process.StandardError.ReadToEndAsync();
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         try
         {
-            await process.WaitForExitAsync(timeout.Token);
-        }
-        catch (OperationCanceledException)
-        {
-            process.Kill(entireProcessTree: true);
-            await process.WaitForExitAsync();
-            throw new TimeoutException($"PWA service-worker tests timed out after 30 seconds.{Environment.NewLine}{await outputTask}{await errorTask}");
-        }
-
-        var output = await outputTask;
-        var error = await errorTask;
-        Check(process.ExitCode == 0,
-            $"PWA service-worker tests failed (exit code {process.ExitCode}).{Environment.NewLine}{output}{error}");
-
-        var counts = new Dictionary<string, int>(StringComparer.Ordinal);
-        foreach (var line in output.Split('\n'))
-        {
-            var trimmed = line.Trim();
-            foreach (var field in new[] { "tests", "pass", "fail", "cancelled", "skipped", "todo" })
+            using var process = StartNode(start);
+            var outputTask = process.StandardOutput.ReadToEndAsync();
+            var errorTask = process.StandardError.ReadToEndAsync();
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            try
             {
-                var prefix = $"# {field} ";
-                if (trimmed.StartsWith(prefix, StringComparison.Ordinal)
-                    && int.TryParse(trimmed.AsSpan(prefix.Length), out var count))
+                await process.WaitForExitAsync(timeout.Token);
+            }
+            catch (OperationCanceledException)
+            {
+                process.Kill(entireProcessTree: true);
+                await process.WaitForExitAsync();
+                throw new TimeoutException($"PWA service-worker tests timed out after 30 seconds.{Environment.NewLine}{await outputTask}{await errorTask}");
+            }
+
+            var output = await outputTask;
+            var error = await errorTask;
+            Check(process.ExitCode == 0,
+                $"PWA service-worker tests failed (exit code {process.ExitCode}).{Environment.NewLine}{output}{error}");
+
+            var counts = new Dictionary<string, int>(StringComparer.Ordinal);
+            foreach (var line in output.Split('\n'))
+            {
+                var trimmed = line.Trim();
+                foreach (var field in new[] { "tests", "pass", "fail", "cancelled", "skipped", "todo" })
                 {
-                    Check(counts.TryAdd(field, count), $"PWA service-worker TAP repeats {field}");
+                    var prefix = $"# {field} ";
+                    if (trimmed.StartsWith(prefix, StringComparison.Ordinal)
+                        && int.TryParse(trimmed.AsSpan(prefix.Length), out var count))
+                    {
+                        Check(counts.TryAdd(field, count), $"PWA service-worker TAP repeats {field}");
+                    }
+                }
+            }
+
+            Check(counts.TryGetValue("tests", out var tests) && tests > 0
+                && counts.TryGetValue("pass", out var passed) && passed == tests
+                && counts.TryGetValue("fail", out var failed) && failed == 0
+                && counts.TryGetValue("cancelled", out var cancelled) && cancelled == 0
+                && counts.TryGetValue("skipped", out var skipped) && skipped == 0
+                && counts.TryGetValue("todo", out var todo) && todo == 0,
+                $"PWA service-worker TAP did not report all tests passing.{Environment.NewLine}{output}{error}");
+            var (lines, coveredLines, branches, coveredBranches) = ReadServiceWorkerCoverage(coveragePath, repoRoot);
+            Console.WriteLine($"PASS PWA service-worker executable Node assertions ({tests} tests; {coveredLines}/{lines} lines, {coveredBranches}/{branches} branches)");
+        }
+        finally
+        {
+            if (File.Exists(coveragePath))
+            {
+                File.Delete(coveragePath);
+            }
+        }
+    }
+
+    private static (int Lines, int CoveredLines, int Branches, int CoveredBranches) ReadServiceWorkerCoverage(string coveragePath, string repoRoot)
+    {
+        Check(File.Exists(coveragePath), "PWA service-worker LCOV coverage report is missing");
+        var records = File.ReadAllText(coveragePath).Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        var expected = Path.Join(repoRoot, "src", "FamilyTree.Web", "wwwroot", "sw.js");
+        var summaries = new Dictionary<string, int>(StringComparer.Ordinal);
+        var lines = new Dictionary<int, int>();
+        var branches = new Dictionary<string, int>(StringComparer.Ordinal);
+        var sources = 0;
+        var ended = 0;
+        foreach (var raw in records)
+        {
+            var line = raw.Trim();
+            if (line.StartsWith("SF:", StringComparison.Ordinal))
+            {
+                var source = line[3..].Replace('\\', '/');
+                var relative = source.StartsWith(repoRoot.Replace('\\', '/'), StringComparison.Ordinal)
+                    ? Path.GetRelativePath(repoRoot, source).Replace('\\', '/') : source;
+                Check(relative == Path.GetRelativePath(repoRoot, expected).Replace('\\', '/'),
+                    "PWA service-worker LCOV contains an unexpected source");
+                sources++;
+            }
+            else if (line.StartsWith("DA:", StringComparison.Ordinal))
+            {
+                var parts = line[3..].Split(',');
+                Check(parts.Length >= 2 && int.TryParse(parts[0], out var number) && int.TryParse(parts[1], out var hits)
+                    && number > 0 && hits >= 0 && lines.TryAdd(number, hits),
+                    "PWA service-worker LCOV contains invalid or duplicate line coverage");
+            }
+            else if (line.StartsWith("BRDA:", StringComparison.Ordinal))
+            {
+                var parts = line[5..].Split(',');
+                Check(parts.Length >= 4 && int.TryParse(parts[0], out var number) && int.TryParse(parts[1], out var block)
+                    && int.TryParse(parts[2], out var branch) && number > 0 && block >= 0 && branch >= 0
+                    && (parts[3] == "-" || int.TryParse(parts[3], out _) && int.Parse(parts[3]) >= 0)
+                    && branches.TryAdd($"{number}:{block}:{branch}", parts[3] == "-" ? 0 : int.Parse(parts[3])),
+                    "PWA service-worker LCOV contains invalid or duplicate branch coverage");
+            }
+            else if (line == "end_of_record")
+            {
+                ended++;
+            }
+            else
+            {
+                var parts = line.Split(':');
+                if (parts.Length == 2 && parts[0] is "LF" or "LH" or "BRF" or "BRH")
+                {
+                    Check(int.TryParse(parts[1], out var count) && count >= 0 && summaries.TryAdd(parts[0], count),
+                        "PWA service-worker LCOV contains invalid or duplicate coverage summaries");
                 }
             }
         }
-
-        Check(counts.TryGetValue("tests", out var tests) && tests > 0
-            && counts.TryGetValue("pass", out var passed) && passed == tests
-            && counts.TryGetValue("fail", out var failed) && failed == 0
-            && counts.TryGetValue("cancelled", out var cancelled) && cancelled == 0
-            && counts.TryGetValue("skipped", out var skipped) && skipped == 0
-            && counts.TryGetValue("todo", out var todo) && todo == 0,
-            $"PWA service-worker TAP did not report all tests passing.{Environment.NewLine}{output}{error}");
-        Console.WriteLine($"PASS PWA service-worker executable Node assertions ({tests} tests)");
+        Check(sources == 1 && ended == 1 && summaries.Count == 4 && lines.Count > 0 && branches.Count > 0
+            && summaries["LF"] == lines.Count && summaries["LH"] == lines.Values.Count(hits => hits > 0)
+            && summaries["BRF"] == branches.Count && summaries["BRH"] == branches.Values.Count(hits => hits > 0),
+            "PWA service-worker LCOV is incomplete or contradicts its measured lines/branches");
+        Check(summaries["LH"] * 100 >= summaries["LF"] * 95 && summaries["BRH"] * 100 >= summaries["BRF"] * 90,
+            "PWA service-worker LCOV must meet >=95% lines and >=90% branches");
+        return (summaries["LF"], summaries["LH"], summaries["BRF"], summaries["BRH"]);
     }
 
     private static Process StartNode(ProcessStartInfo start)
