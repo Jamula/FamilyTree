@@ -32,11 +32,76 @@ Modules (pure Node.js .mjs, zero external npm dependencies, zero Python):
       "unknown" whenever verified measurements are absent, plus shadow event
       response (< 2 min target) vs hourly polling benchmark.
   - tools/engineering-factory/cli.mjs
-      Runnable CLI dry-run supporting validate-policy, synthetic replay, and
-      strictly read-only live metadata inspection with zero mutations.
+      Runnable CLI supporting offline readiness, validate-policy, synthetic
+      replay, and strictly read-only live metadata inspection with zero mutations.
 
 Run tests with coverage (>=95% line and >=90% branch target):
   node --test --experimental-test-coverage tests/engineering-factory/*.test.mjs
+
+Run offline FamilyTree consumer readiness (no network, mutations, or new dependencies):
+  node tools/engineering-factory/cli.mjs readiness
+  node tools/engineering-factory/cli.mjs readiness --policy .github/softwarefactory-policy.json --workflows .github/workflows
+
+Readiness checks checked-in consumer wiring statically. Exit 0 means the
+expected disabled, pinned, zero-spend, read-only state (ok=true, ready=false,
+mutationsExecuted=0); unsafe/missing wiring or invalid policy returns nonzero.
+The JSON also reports command="readiness", repository="Jamula/FamilyTree",
+policy (mode, kill switch, spend cap, checks and coverage), workflows (each
+reports enabled=false and pinned=true), and blockers. The checked-in policy is
+disabled (mode=disabled, killSwitch=true, maxSpendUsd=0), with build-test
+(appId=15368) and coverage targets of 95 lines / 90 branches. The four callers
+remain full-SHA-pinned, job-gated (if: ${{ false }}), and manual-only
+(workflow_dispatch); no automatic PR trigger:
+  - softwarefactory-shadow-replay: no enablement input
+  - softwarefactory-automode-enqueue: enabled=false
+  - softwarefactory-kpi-telemetry: enabled=false; share_with_software_factory=false
+  - softwarefactory-board-pages: enabled=false
+
+Readiness is not permission or a live-settings audit. Repository ruleset
+27853141 was observed with 0 approvals and no Merge Queue; it was not modified.
+The org API returned 404; do not infer live org Copilot settings from the
+profile. The profile repository has no checked-in global Copilot instructions;
+native org settings require admin:org and are not supported in local clients.
+Open org guidelines PR https://github.com/Jamula/.github/pull/2 is proposed
+documentation, not proof of live settings: ruleset 16162572 describes
+default-branch PRs, zero required approvals, resolved threads, squash-only,
+linear history, no force-push/deletion, Copilot review on pushes not drafts,
+and generic/provider secret scanning. It describes native coverage 98% / zero
+drop when configured; status checks and Merge Queue are repository-specific.
+FamilyTree retains stricter source 95/90 and exact-head independent APPROVED
+review. Org release guidance is unmerged; publishing a Release is not
+deployment. FamilyTree remains version 0.1.0 until MVP acceptance.
+Org billing reported six $0 organization budgets with prevention enabled:
+ai_credits, sandbox, actions, codespaces, packages, git_lfs. No repository
+budget or explicit Copilot Premium Requests budget was present. These do not
+prove FamilyTree attribution, intended App identity, credentials or owner go.
+Blockers and owners:
+  - CONSUMER_DISABLED / Jamula/FamilyTree owner: Keep wiring disabled; explicit
+    owner approval, exact-head independent security approval, and upstream M01
+    plus Spellbook sequencing are required before any enablement.
+  - UPSTREAM_M01 / Jamula/SoftwareFactory owner: Wait for upstream M01 readiness
+    and an independently reviewed, full-SHA-pinned consumer contract; see
+    https://github.com/Jamula/SoftwareFactory/issues/36.
+  - SPELLBOOK_SEQUENCE / Jamula/Spellbook owner / owner coordinating rollout:
+    Do not bypass Spellbook sequencing; confirm the owner-approved rollout order
+    before enabling.
+  - ORG_SETTINGS_UNVERIFIED / Jamula organization owner/admin: Do not infer
+    live org Copilot settings from the profile; org API returned 404; an
+    authorized admin must verify settings if they are required.
+  - PROVIDER_AUTHORIZATION_UNVERIFIED / Jamula/FamilyTree owner / org admin:
+    Verify isolated credentials, FamilyTree-scoped authorization, and included
+    quota/provider hard stops; $0 org budgets do not prove FamilyTree
+    attribution or owner go.
+
+People prioritize and approve agent operations; trace via issues, PRs and tests.
+Preserve user/provider choice, low costs, and private/synthetic-only data with
+no credentials. No settings, credentials, dispatch, merge, or deploy mutations;
+no upstream or Spellbook edits. Tracking:
+  https://github.com/Jamula/FamilyTree/issues/128
+  https://github.com/Jamula/FamilyTree/issues/120
+  https://github.com/Jamula/FamilyTree/pull/130
+  https://github.com/Jamula/FamilyTree/pull/156
+  https://github.com/Jamula/SoftwareFactory/issues/36
 
 Run CLI shadow dry-run against synthetic replay fixture:
   node tools/engineering-factory/cli.mjs validate-policy --policy tools/engineering-factory/example-policies.json

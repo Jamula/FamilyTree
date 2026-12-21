@@ -1,4 +1,4 @@
-# Engineering Factory Shadow Delivery Controller (Issue #128)
+# Engineering Factory Shadow Delivery Controller ([#128](https://github.com/Jamula/FamilyTree/issues/128))
 
 This document describes the portable, policy-driven, read-only shadow delivery controller under [`tools/engineering-factory/`](../tools/engineering-factory/ONBOARDING.txt).
 
@@ -6,6 +6,78 @@ This document describes the portable, policy-driven, read-only shadow delivery c
 - **Mode:** Strictly read-only shadow evaluation (`mutationsExecuted === 0`). No live dispatch, review approval, merge, deployment, MCP server, or credential addition is performed.
 - **Cost guardrail:** `$0` incremental hosting spend; zero external npm dependencies; pure Node.js `.mjs` (no Python).
 - **Zero-copy rollout alignment:** Shared live workflows belong in `Jamula/SoftwareFactory` behind full 40-character SHA pins; this package provides the isolated, independently verifiable shadow contract and replay harness for FamilyTree consumer acceptance (preserving reference head `1b871b76895f0d4943eda441a3295e843a127f58`).
+
+## FamilyTree Consumer Readiness
+
+Run `node tools/engineering-factory/cli.mjs readiness` from the repository root.
+It statically validates checked-in consumer wiring offline, with no network,
+mutations, or dependency additions. Use `--policy <path>` and
+`--workflows <directory>` to inspect alternate local inputs; the checked-in
+defaults are [`.github/softwarefactory-policy.json`](../.github/softwarefactory-policy.json)
+and [`.github/workflows/`](../.github/workflows/).
+
+Exit `0` means the expected disabled, pinned, zero-spend, read-only state is
+intact, **not** that rollout is approved: `ok: true`, `ready: false`, and
+`mutationsExecuted: 0`. Unsafe or missing wiring and invalid policy return
+nonzero. The JSON includes `command: "readiness"`,
+`repository: "Jamula/FamilyTree"`, `policy` (disabled mode, kill switch, spend
+cap, checks and coverage), `workflows` (each has `enabled: false` and
+`pinned: true`), and `blockers`. The checked-in policy has `mode: "disabled"`,
+`killSwitch: true`, `maxSpendUsd: 0`, `build-test` (app ID `15368`), and
+coverage targets `95` lines / `90` branches. The four callers remain
+full-SHA-pinned, `if: ${{ false }}`, and manual-only (`workflow_dispatch`):
+
+| Caller | Checked-in state |
+|---|---|
+| `softwarefactory-shadow-replay` | No automatic PR trigger; no enablement input |
+| `softwarefactory-automode-enqueue` | `enabled: false` |
+| `softwarefactory-kpi-telemetry` | `enabled: false`; `share_with_software_factory: false` |
+| `softwarefactory-board-pages` | `enabled: false` |
+
+Readiness is an offline wiring check, not permission or a live-settings audit.
+Repository ruleset `27853141` was observed with **0 approvals** and **no Merge
+Queue**; it was not modified. The organization API returned `404`; do not infer
+live organization Copilot settings from the profile or treat `404` as proof
+that settings are disabled. The profile repository has no checked-in global
+Copilot instructions; GitHub's native organization settings require
+`admin:org` to inspect and are not supported in local clients. An authorized
+organization admin must verify settings if required. The open organization
+[guidelines PR Jamula/.github#2](https://github.com/Jamula/.github/pull/2) is
+proposed documentation, not proof of live settings: it describes ruleset
+`16162572` (default-branch PRs, zero required approvals, resolved threads,
+squash-only, linear history, no force-push/deletion, automatic Copilot review
+on pushes but not drafts, and generic/provider secret scanning). It describes
+native coverage `98%` / zero drop when configured; required status checks and
+Merge Queue are repository-specific. FamilyTree's stricter source `95/90`
+gates and exact-head independent `APPROVED` review requirement still apply.
+The organization's release guidance is also unmerged; publishing a Release is
+not deployment. FamilyTree's product version remains `0.1.0` until owner
+acceptance of the private-family MVP.
+
+The organization billing API reported six organization-scoped budgets at `$0`
+with prevention enabled (`ai_credits`, `sandbox`, `actions`, `codespaces`,
+`packages`, `git_lfs`). No repository-scoped budget or explicit Copilot Premium
+Requests budget was present in that response. This does not establish
+FamilyTree-attributed included capacity, the intended App identity, isolated
+credentials, or owner authorization; do not infer go from $0 budgets.
+
+| Blocker | Owner | Action |
+|---|---|---|
+| `CONSUMER_DISABLED` | Jamula/FamilyTree owner | Keep wiring disabled; explicit owner approval, exact-head independent security approval, and upstream M01 plus Spellbook sequencing are required before any enablement. |
+| `UPSTREAM_M01` | Jamula/SoftwareFactory owner | Wait for upstream M01 readiness and an independently reviewed, full-SHA-pinned consumer contract; see [Jamula/SoftwareFactory#36](https://github.com/Jamula/SoftwareFactory/issues/36). |
+| `SPELLBOOK_SEQUENCE` | Jamula/Spellbook owner / owner coordinating rollout | Do not bypass Spellbook sequencing; confirm the owner-approved rollout order before enabling. |
+| `ORG_SETTINGS_UNVERIFIED` | Jamula organization owner/admin | Do not infer live org Copilot settings from the profile; org API returned 404; an authorized admin must verify settings if they are required. |
+| `PROVIDER_AUTHORIZATION_UNVERIFIED` | Jamula/FamilyTree owner / organization admin | Verify isolated credentials, FamilyTree-scoped authorization, and included quota/provider hard stops; $0 org budgets do not prove FamilyTree attribution or owner go. |
+
+People prioritize and approve agent operations; trace decisions through issues,
+PRs and tests. Preserve user/provider choice, low costs, and private or
+synthetic-only data with no credentials. This command does not mutate settings
+or credentials, dispatch, merge, or deploy, and does not edit upstream or
+Spellbook. Tracking: [#128](https://github.com/Jamula/FamilyTree/issues/128),
+[#120](https://github.com/Jamula/FamilyTree/issues/120),
+[#130](https://github.com/Jamula/FamilyTree/pull/130),
+[#156](https://github.com/Jamula/FamilyTree/pull/156), and
+[Jamula/SoftwareFactory#36](https://github.com/Jamula/SoftwareFactory/issues/36).
 
 ## Architecture
 
@@ -15,7 +87,7 @@ This document describes the portable, policy-driven, read-only shadow delivery c
 | `tools/engineering-factory/core.mjs` | Pure snapshot evaluator (`evaluate`), dependency graph/cycle detector (`analyzeDependencies`), fair dependency-aware dispatch planner (`planDispatch`), and deterministic reconcile state machine (`discover -> ready -> active -> review -> eligible -> merge -> verify_main -> unblock_next`). |
 | `tools/engineering-factory/adapter.mjs` | Metadata-only read-only shadow event adapter (`createShadowEventAdapter`), burst/delivery deduplicator (`EventDeduplicator`), serialized per-repo runner (`SerializedRepoGate`), GET-only paginated GitHub metadata reader (`createGitHubMetadataReader`), and stubbed `ShadowMutationAdapter`. |
 | `tools/engineering-factory/metrics.mjs` | Delivery metrics calculator (`computeDeliveryMetrics`) reporting `unknown` whenever verified inputs are absent, plus shadow-vs-hourly benchmark (`benchmarkShadowVsHourly`). |
-| `tools/engineering-factory/cli.mjs` | Runnable CLI for `validate-policy`, synthetic `replay`, and strictly read-only `read-only-live` metadata evaluation. |
+| `tools/engineering-factory/cli.mjs` | Runnable CLI for offline `readiness`, `validate-policy`, synthetic `replay`, and strictly read-only `read-only-live` metadata evaluation. |
 
 ## Security Boundaries and Fail-Closed Rules
 
@@ -61,6 +133,8 @@ Synthetic example profiles in `tools/engineering-factory/example-policies.json` 
 
 ```bash
 node --test --experimental-test-coverage tests/engineering-factory/*.test.mjs
+node tools/engineering-factory/cli.mjs readiness
+node tools/engineering-factory/cli.mjs readiness --policy .github/softwarefactory-policy.json --workflows .github/workflows
 node tools/engineering-factory/cli.mjs validate-policy --policy tools/engineering-factory/example-policies.json
 node tools/engineering-factory/cli.mjs replay --policy tools/engineering-factory/example-policies.json --fixture tools/engineering-factory/replay-fixture.json --repo example/family-tree --activate-shadow
 ```
