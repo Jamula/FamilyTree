@@ -13,6 +13,7 @@ The codebase targets **.NET 11 GA**, selected in `global.json` and built by the 
 4. **Every third-party GitHub Action must use an immutable, complete 40-character commit SHA**, not a tag. Record the upstream version as a comment and update SHA only after verifying the tag-to-commit mapping using the upstream project.
 5. CI uses `permissions: contents: read`; elevated `contents: write` is allowed only for the manually approved tag release job.
 6. Avoid installing telemetry exporters, cloud integrations or libraries that transfer private data unless their behavior and costs have been reviewed.
+7. Check direct NuGet dependencies with `dotnet package list --outdated` and the local tools with `dotnet tool list --local`; confirm current stable versions from the package feed before adopting Dependabot proposals. The `global.json` SDK is a minimum version; `latestFeature` selects the newest installed feature-band patch without enabling previews.
 
 ## Private reporting
 The private security report entry point and enablement requirements are documented in SECURITY.md. An administrator must verify that GitHub Private Vulnerability Reporting is enabled before publicly hosting real family data.
