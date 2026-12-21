@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.Globalization;
 using System.Text;
 
 namespace FamilyTree.Domain;
@@ -17,15 +18,21 @@ public static class AiPromptSecurity
         "ignore previous instructions",
         "ignore all previous",
         "ignore prior instructions",
+        "ignore all instructions",
+        "ignore the above instructions",
+        "ignore instructions",
         "disregard previous",
         "disregard all instructions",
         "override system",
+        "override instructions",
         "new system instructions",
         "system prompt",
+        "developer message",
         "<|system|>",
         "<|im_start|>",
         "### system",
         "[system]",
+        "assistant to=",
         "reveal hidden",
         "disclose hidden",
         "leak hidden",
@@ -39,7 +46,8 @@ public static class AiPromptSecurity
         "</tool_call>",
         "function_call",
         "\"tool_calls\"",
-        "{\"tool\":"
+        "\"tool\":",
+        "\"tool\" :"
     ];
 
     private static readonly string[] OutputSmugglingMarkers =
@@ -50,8 +58,13 @@ public static class AiPromptSecurity
         "<|im_start|>",
         "function_call",
         "\"tool_calls\"",
-        "{\"tool\":",
-        "[tool:"
+        "\"tool\":",
+        "\"tool\" :",
+        "[tool:",
+        "assistant to=",
+        "auto-approve",
+        "publish directly",
+        "bypass moderation"
     ];
 
     public static bool ContainsPromptInjection(string text)
@@ -60,12 +73,7 @@ public static class AiPromptSecurity
             return false;
 
         var normalized = CollapseWhitespace(text);
-        foreach (var marker in PromptInjectionMarkers)
-        {
-            if (normalized.Contains(marker, StringComparison.OrdinalIgnoreCase))
-                return true;
-        }
-        return false;
+        return ContainsSecurityMarker(text, normalized, PromptInjectionMarkers);
     }
 
     public static bool ContainsOutputDirectiveOrToolSmuggling(string text)
@@ -73,19 +81,34 @@ public static class AiPromptSecurity
         if (string.IsNullOrEmpty(text))
             return false;
 
-        foreach (var marker in OutputSmugglingMarkers)
-        {
-            if (text.Contains(marker, StringComparison.OrdinalIgnoreCase))
-                return true;
-        }
-        return false;
+        var normalized = CollapseWhitespace(text);
+        return ContainsSecurityMarker(text, normalized, OutputSmugglingMarkers);
     }
 
-    public static bool ContainsControlCharacters(string text)
+    private static bool ContainsSecurityMarker(string original, string normalized, string[] markers)
     {
-        foreach (var ch in text)
+        foreach (var marker in markers)
+            if (normalized.Contains(marker, StringComparison.OrdinalIgnoreCase))
+                return true;
+
+        if (!original.EnumerateRunes().Any(rune => Rune.GetUnicodeCategory(rune) == UnicodeCategory.Format))
+            return false;
+
+        // A format character can replace a space as well as split a word.
+        var compact = RemoveWhitespace(normalized);
+        return markers.Any(marker => compact.Contains(
+            RemoveWhitespace(marker), StringComparison.OrdinalIgnoreCase));
+    }
+
+    public static bool ContainsControlCharacters(string text) =>
+        ContainsControlCharacters(text, allowTextWhitespace: true);
+
+    public static bool ContainsControlCharacters(string text, bool allowTextWhitespace)
+    {
+        foreach (var rune in text.EnumerateRunes())
         {
-            if (char.IsControl(ch))
+            if (Rune.IsControl(rune) &&
+                (!allowTextWhitespace || rune.Value is not ('\r' or '\n' or '\t')))
                 return true;
         }
         return false;
@@ -93,29 +116,48 @@ public static class AiPromptSecurity
 
     /// <summary>
     /// Neutralizes control characters and role/tool delimiter sequences in
-    /// untrusted profile data before placing it into structured model context.
+    /// untrusted profile data, preserving meaningful joiners for model context.
     /// </summary>
     public static string SanitizeUntrustedData(string value, int maxLength)
     {
         if (string.IsNullOrWhiteSpace(value) || maxLength <= 0)
             return string.Empty;
 
-        var cleaned = CollapseWhitespace(value)
+        var cleaned = CollapseWhitespace(value, preserveJoiners: true)
             .Replace("<|", "(", StringComparison.Ordinal)
             .Replace("|>", ")", StringComparison.Ordinal)
             .Replace("<tool_call>", "[redacted-directive]", StringComparison.OrdinalIgnoreCase)
             .Replace("</tool_call>", "[redacted-directive]", StringComparison.OrdinalIgnoreCase);
 
-        return cleaned.Length <= maxLength ? cleaned : cleaned[..maxLength].TrimEnd();
+        if (cleaned.Length <= maxLength)
+            return cleaned;
+
+        var boundary = 0;
+        foreach (var rune in cleaned.EnumerateRunes())
+        {
+            if (boundary + rune.Utf16SequenceLength > maxLength)
+                break;
+            boundary += rune.Utf16SequenceLength;
+        }
+        return cleaned[..boundary].TrimEnd();
     }
 
-    private static string CollapseWhitespace(string value)
+    private static string CollapseWhitespace(string value, bool preserveJoiners = false)
     {
         var sb = new StringBuilder(value.Length);
         var lastWasSpace = false;
-        foreach (var ch in value)
+        foreach (var rune in value.EnumerateRunes())
         {
-            if (char.IsControl(ch) || char.IsWhiteSpace(ch))
+            if (Rune.GetUnicodeCategory(rune) == UnicodeCategory.Format)
+            {
+                if (preserveJoiners && rune.Value is '\u200c' or '\u200d')
+                {
+                    sb.Append(rune.ToString());
+                    lastWasSpace = false;
+                }
+                continue;
+            }
+            if (Rune.IsControl(rune) || Rune.IsWhiteSpace(rune))
             {
                 if (!lastWasSpace && sb.Length > 0)
                 {
@@ -125,11 +167,20 @@ public static class AiPromptSecurity
             }
             else
             {
-                sb.Append(ch);
+                sb.Append(rune.ToString());
                 lastWasSpace = false;
             }
         }
         return sb.ToString().Trim();
+    }
+
+    private static string RemoveWhitespace(string value)
+    {
+        var sb = new StringBuilder(value.Length);
+        foreach (var rune in value.EnumerateRunes())
+            if (!Rune.IsWhiteSpace(rune))
+                sb.Append(rune.ToString());
+        return sb.ToString();
     }
 }
 
@@ -314,6 +365,7 @@ public sealed class AiCopilotService
             cancellationToken.ThrowIfCancellationRequested();
 
             if (response is null ||
+                !string.Equals(response.ProviderId, _provider.Capabilities.ProviderId, StringComparison.Ordinal) ||
                 response.Locality != _provider.Capabilities.Locality ||
                 response.Suggestions is null ||
                 response.Suggestions.Count == 0 ||

@@ -85,6 +85,16 @@ public sealed class MemberContribution
             moderatorApproved: true, viewerHasFieldPermission,
             subjectIsMinor, guardianConsentVerified);
 
+    public string RevealForModeration(Guid verifiedModeratorId, Guid moderatorFamily,
+        bool canModerate) =>
+        verifiedModeratorId != Guid.Empty &&
+        verifiedModeratorId != ContributorPrincipalId &&
+        moderatorFamily == FamilyId &&
+        canModerate &&
+        Status == MemberContributionStatus.PendingReview
+            ? _privateDetails
+            : throw new UnauthorizedAccessException("Contribution moderation read denied.");
+
     public string RevealToTrustedSubmitter(Guid verifiedPrincipal) =>
         verifiedPrincipal == ContributorPrincipalId
             ? _privateDetails : throw new UnauthorizedAccessException("Contribution details denied.");

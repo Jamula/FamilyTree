@@ -34,7 +34,7 @@ public static class SyntheticProviderGate
         ArgumentNullException.ThrowIfNull(provider);
         ArgumentNullException.ThrowIfNull(input);
         if (!explicitOptIn || !permissionChecked ||
-            input.FictionalContext is null ||
+            string.IsNullOrWhiteSpace(input.FictionalContext) ||
             string.IsNullOrWhiteSpace(input.Prompt) ||
             input.FictionalContext.Length > 8000 || input.Prompt.Length > 1000)
             return null;

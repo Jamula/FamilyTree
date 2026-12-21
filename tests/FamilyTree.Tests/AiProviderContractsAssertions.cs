@@ -16,6 +16,10 @@ internal static class AiProviderContractsAssertions
                 new SyntheticSuggestionInput(null!, null!), true, true)
                 .GetAwaiter().GetResult() is null && provider.Calls == 0,
                 "null fields are denied without invoking provider");
+        Check(SyntheticProviderGate.TrySuggestAsync(provider,
+                new SyntheticSuggestionInput(" \t ", "fictional"), true, true)
+                .GetAwaiter().GetResult() is null && provider.Calls == 0,
+                "blank synthetic context is denied without invoking provider");
         Check(SyntheticProviderGate.TrySuggestAsync(provider,input,true,true).GetAwaiter()
                 .GetResult()?.DraftText == "pending fictional suggestion" &&
                 provider.Calls == 1, "provider-neutral allowed draft");
