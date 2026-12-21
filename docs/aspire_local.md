@@ -13,6 +13,8 @@ AppHost coordinates:
 - Web on localhost port 5182, public landing page and `/health`.
 - Aspire local Dashboard for resource status, traces and metrics.
 
+The AppHost probes `/health` explicitly through each resource's named `http` endpoint; the API's separate `https` endpoint remains available but is not used for readiness. This keeps the default orchestration probes on loopback HTTP without requiring an HTTPS certificate for service health.
+
 Only **synthetic** requests are permitted; no production family data or secrets. Private genealogy API endpoints deliberately respond HTTP 501 until membership and branch privacy are fully implemented.
 
 ## Observability
@@ -43,7 +45,7 @@ dotnet run --project tests/FamilyTree.Tests/FamilyTree.Tests.csproj --no-build -
 bash scripts/smoke-http.sh
 bash scripts/smoke-aspire.sh
 ```
-`scripts/smoke-aspire.sh` starts the real Debug AppHost, verifies API (`http://127.0.0.1:5181/health`) and Web (`http://127.0.0.1:5182/health`) respond healthy, verifies `/api/v1/capabilities` reports `"publicFamilyRecords":false`, and verifies `/api/v1/people` fails closed with HTTP `501`.
+`scripts/smoke-aspire.sh` starts the real Debug AppHost, verifies API (`http://127.0.0.1:5181/health`) and Web (`http://127.0.0.1:5182/health`) respond healthy, verifies `/api/v1/capabilities` reports `"publicFamilyRecords":false`, and verifies `/api/v1/people` fails closed with HTTP `501`. Windows Git Bash needs `python3` on `PATH`; the script retries temporary-log cleanup if Windows still holds Aspire process handles.
 
 **Distinction:** `scripts/smoke-aspire.sh` is a **CI process smoke only**. It does **not** open or inspect the interactive Aspire Dashboard UI, verify dashboard metric graphs, or prove cross-service trace correlation. A passing CI process smoke is not local dashboard inspection evidence.
 

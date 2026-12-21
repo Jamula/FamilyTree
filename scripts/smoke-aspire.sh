@@ -6,7 +6,13 @@ TMP="$(mktemp -d)"
 PID=""
 cleanup() {
   [[ -z "$PID" ]] || { pkill -TERM -P "$PID" 2>/dev/null || true; kill "$PID" 2>/dev/null || true; }
-  rm -rf "$TMP"
+  # Windows Git Bash can keep Aspire's redirected log handles open briefly.
+  for attempt in 1 2 3 4 5 6 7 8; do
+    if rm -rf "$TMP" 2>/dev/null; then return 0; fi
+    sleep 1
+  done
+  echo "WARN: Aspire temporary files remain in use; left at $TMP" >&2
+  return 0
 }
 trap cleanup EXIT
 

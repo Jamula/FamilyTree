@@ -272,9 +272,9 @@ public sealed class McpProposalWorkflow
     }
 
     /// <summary>
-    /// Allows an authorized same-tenant human moderator to inspect the stored
-    /// proposal details before making a review decision. Returns identical
-    /// redacted denials for nonexistent and cross-tenant proposals.
+    /// Allows an authorized independent same-tenant human moderator to inspect
+    /// stored proposal details. Unknown, cross-tenant, and self-proposed drafts
+    /// return identical redacted denials.
     /// </summary>
     public McpOperationResult<McpManagedProposal> GetProposalForReview(
         McpHumanReviewerIdentity? reviewer,
@@ -288,7 +288,8 @@ public sealed class McpProposalWorkflow
         {
             if (!_proposals.TryGetValue(proposalId, out var proposal) ||
                 !string.Equals(proposal.TenantFamilyId, reviewer!.TenantFamilyId,
-                    StringComparison.Ordinal))
+                    StringComparison.Ordinal) ||
+                IsSelfReviewer(reviewer.ReviewerUserId, proposal))
             {
                 AppendAuditLocked(nowUtc, "ReviewReadDenied", reviewer!.TenantFamilyId,
                     reviewer.ReviewerUserId, null, null, null,
@@ -389,15 +390,20 @@ public sealed class McpProposalWorkflow
         }
     }
 
-    public IReadOnlyList<McpAuditEntry> GetSanitizedAuditLog(string tenantFamilyId)
+    /// <summary>Derives the audit tenant from a verified human moderator, never from a caller-supplied tenant.</summary>
+    public McpOperationResult<IReadOnlyList<McpAuditEntry>> GetSanitizedAuditLog(
+        McpHumanReviewerIdentity? reviewer)
     {
-        if (!McpIdentityBinder.IsValidIdentifier(tenantFamilyId))
-            return Array.Empty<McpAuditEntry>();
+        if (!IsAuthorizedHumanReviewer(reviewer))
+            return Deny<IReadOnlyList<McpAuditEntry>>("reviewer_unauthorized");
 
         lock (_gate)
-            return _auditByTenant.TryGetValue(tenantFamilyId, out var queue)
+        {
+            var entries = _auditByTenant.TryGetValue(reviewer!.TenantFamilyId, out var queue)
                 ? queue.ToArray()
                 : Array.Empty<McpAuditEntry>();
+            return Ok<IReadOnlyList<McpAuditEntry>>(entries, "ok");
+        }
     }
 
     private static bool IsAuthorizedHumanReviewer(McpHumanReviewerIdentity? reviewer) =>
