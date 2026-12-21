@@ -73,7 +73,11 @@ public static class ApiApplication
                     authorization = "local-loopback-oidc-cookie",
                     publicFamilyRecords = false,
                     privateApi = true,
-                    membershipActions = new[] { "invite", "accept", "approve", "revoke" },
+                    membershipActions = new[]
+                    {
+                        "invite", "accept", "decline-invitation", "approve", "decline-member",
+                        "pause", "resume", "leave", "revoke"
+                    },
                     mutationCapabilities = new[]
                     {
                         "scoped-person-propose",

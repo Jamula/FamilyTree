@@ -371,7 +371,8 @@ internal static class PrivateApiMutationsAndClaimsAssertions
                     !json.GetProperty("publicFamilyRecords").GetBoolean() &&
                     json.GetProperty("privateApi").GetBoolean() &&
                     json.GetProperty("authorization").GetString() == "local-loopback-oidc-cookie" &&
-                    membershipActions.SetEquals(["invite", "accept", "approve", "revoke"]) &&
+                    membershipActions.SetEquals(["invite", "accept", "decline-invitation", "approve",
+                        "decline-member", "pause", "resume", "leave", "revoke"]) &&
                     mutationCapabilities.Contains("scoped-person-propose") &&
                     mutationCapabilities.Contains("scoped-relationship-undo") &&
                     mutationCapabilities.Contains("scoped-relationship-visibility") &&

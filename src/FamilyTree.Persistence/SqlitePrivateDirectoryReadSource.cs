@@ -63,8 +63,17 @@ public sealed partial class SqliteFamilyStore
         RequireMember(connection, transaction, familyId, administratorId, administrator: true);
         var members = new List<MemberSummary>();
         using (var command = Cmd(connection, transaction, """
-            SELECT principal_id,state,administrator FROM memberships
-            WHERE family_id=$family ORDER BY principal_id LIMIT 100;
+            SELECT m.principal_id,
+              CASE WHEN m.state='Pending' AND
+                (SELECT a.action FROM audit a WHERE a.family_id=m.family_id
+                   AND a.subject_id=m.principal_id AND a.action IN
+                     ('member-paused','member-approved','member-resumed','member-revoked',
+                      'member-declined','member-left')
+                 ORDER BY a.seq DESC LIMIT 1)='member-paused'
+                THEN 'Paused' ELSE m.state END,
+              m.administrator
+            FROM memberships m
+            WHERE m.family_id=$family ORDER BY m.principal_id LIMIT 100;
             """, ("$family", familyId.ToString("D"))))
         using (var reader = command.ExecuteReader())
             while (reader.Read())
