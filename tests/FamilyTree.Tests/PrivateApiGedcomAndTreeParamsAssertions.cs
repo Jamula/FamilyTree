@@ -38,6 +38,7 @@ internal static class PrivateApiGedcomAndTreeParamsAssertions
         // loader-lock deadlocks; RunAsync() is invoked after startup completes.
         AssertUnitHelpersAndDisabledSingletons();
         AssertSnapshotReaderAndScopedGedcomEdgeBranches();
+        AssertLegacyGedcomRelationshipVisibility();
     }
 
     internal static async Task RunAsync()
@@ -333,6 +334,123 @@ internal static class PrivateApiGedcomAndTreeParamsAssertions
         }
     }
 
+    private static void AssertLegacyGedcomRelationshipVisibility()
+    {
+        var directory = Path.Join(Path.GetTempPath(), "familytree-legacy-gedcom-grants-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        var database = Path.Join(directory, "family.sqlite");
+        var backup = Path.Join(directory, "backup.ftbak");
+        var restored = Path.Join(directory, "restored.sqlite");
+        var key = RandomNumberGenerator.GetBytes(32);
+        var backupKey = RandomNumberGenerator.GetBytes(32);
+        try
+        {
+            using var store = new SqliteFamilyStore(database, key);
+            var family = Guid.NewGuid();
+            var branch = Guid.NewGuid();
+            var otherBranch = Guid.NewGuid();
+            var admin = Guid.NewGuid();
+            var recipient = Guid.NewGuid();
+            store.CreateFictionalFamily(family, admin);
+            var now = DateTimeOffset.UtcNow;
+            var invitation = store.IssueInvitation(family, admin, recipient, now.AddDays(1), now);
+            store.AcceptInvitation(family, recipient, invitation, now);
+            store.ApproveMember(family, admin, recipient);
+            var actor = admin;
+            using var provider = new SqliteReviewedGedcomImportProvider(database, key, () => actor);
+            provider.GrantBranchAuthority(family, branch, recipient, true, false);
+            provider.GrantBranchAuthority(family, branch, admin, false, true);
+            actor = recipient;
+            var source = Encoding.UTF8.GetBytes("""
+                0 HEAD
+                1 GEDC
+                2 VERS 7.0
+                0 @I1@ INDI
+                1 NAME Fictional /Parent/
+                1 FAMS @F1@
+                0 @I2@ INDI
+                1 NAME Fictional /Child/
+                1 FAMC @F1@
+                2 PEDI FOSTER
+                0 @F1@ FAM
+                1 HUSB @I1@
+                1 CHIL @I2@
+                0 TRLR
+                """);
+            var proposal = provider.StageAsync(family, branch, source).GetAwaiter().GetResult();
+            actor = admin;
+            var material = provider.ReadForReviewAsync(proposal).GetAwaiter().GetResult();
+            var plan = JsonSerializer.Deserialize<GedcomImportCommitPlan>(material.CanonicalPayload,
+                new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
+            provider.ApproveAsync(proposal, material.PayloadBinding).GetAwaiter().GetResult();
+            var parent = plan.PeopleToAdd.Single(p => p.SourcePointer == "@I1@").PersonId;
+            var child = plan.PeopleToAdd.Single(p => p.SourcePointer == "@I2@").PersonId;
+            var relationship = plan.RelationshipsToAdd.Single().RelationshipId;
+            var grants = new SqliteGraphGrantStore(database);
+            foreach (var person in new[] { parent, child })
+            {
+                grants.GrantPerson(family, branch, admin, recipient, person);
+                grants.GrantDisplayName(family, branch, admin, recipient, person);
+            }
+            Check(store.LoadAuthorizedTreeSnapshot(recipient, family, branch, parent, new TreeOptions())!.Relationships.Count == 0,
+                "legacy GEDCOM person-only tree hides edges without a visibility table");
+            Expect<UnauthorizedAccessException>(() => store.GrantLegacyGedcomRelationshipVisibility(family, branch,
+                recipient, recipient, relationship), "legacy GEDCOM visibility grant requires active administrator");
+            Expect<UnauthorizedAccessException>(() => store.GrantLegacyGedcomRelationshipVisibility(family, otherBranch,
+                admin, recipient, relationship), "legacy GEDCOM visibility grant rejects wrong branch");
+            Expect<UnauthorizedAccessException>(() => store.GrantLegacyGedcomRelationshipVisibility(family, branch,
+                admin, recipient, Guid.NewGuid()), "legacy GEDCOM visibility grant rejects unknown relationship");
+            grants.RevokeDisplayName(family, branch, admin, recipient, child);
+            Expect<UnauthorizedAccessException>(() => store.GrantLegacyGedcomRelationshipVisibility(family, branch,
+                admin, recipient, relationship), "legacy GEDCOM visibility grant requires both visible endpoints");
+            grants.GrantDisplayName(family, branch, admin, recipient, child);
+            store.GrantLegacyGedcomRelationshipVisibility(family, branch, admin, recipient, relationship);
+            store.GrantLegacyGedcomRelationshipVisibility(family, branch, admin, recipient, relationship);
+            Check(store.LoadAuthorizedTreeSnapshot(recipient, family, branch, parent, new TreeOptions())!.Relationships.Count == 1,
+                "legacy GEDCOM explicit relationship grant reveals edge");
+            var request = store.LoadAuthorizedGedcomExportRequest(recipient, family, branch)!;
+            var export = GedcomAuthorizedExporter.ExportAuthorizedAsync(request).GetAwaiter().GetResult();
+            Check(export.GedcomText.Contains("PEDI FOSTER", StringComparison.Ordinal),
+                "legacy GEDCOM explicit relationship grant reveals pedigree");
+            SqliteRecovery.CreateBackup(database, backup, backupKey);
+            SqliteRecovery.Restore(backup, restored, backupKey);
+            using (var restoredStore = new SqliteFamilyStore(restored, key))
+                Check(restoredStore.LoadAuthorizedTreeSnapshot(recipient, family, branch, parent, new TreeOptions())!.Relationships.Count == 1,
+                    "legacy GEDCOM relationship visibility survives backup and restore");
+            grants.RevokePerson(family, branch, admin, recipient, child);
+            Check(store.LoadAuthorizedTreeSnapshot(recipient, family, branch, parent, new TreeOptions())!.Relationships.Count == 0,
+                "legacy GEDCOM revoked endpoint hides previously granted edge");
+            grants.GrantPerson(family, branch, admin, recipient, child);
+            grants.GrantDisplayName(family, branch, admin, recipient, child);
+            Check(store.LoadAuthorizedTreeSnapshot(recipient, family, branch, parent, new TreeOptions())!.Relationships.Count == 1,
+                "legacy GEDCOM edge reappears only after both endpoint grants return");
+            store.RevokeLegacyGedcomRelationshipVisibility(family, branch, admin, recipient, relationship);
+            store.RevokeLegacyGedcomRelationshipVisibility(family, branch, admin, recipient, relationship);
+            Check(store.LoadAuthorizedTreeSnapshot(recipient, family, branch, parent, new TreeOptions())!.Relationships.Count == 0,
+                "legacy GEDCOM relationship revocation is idempotent and hides edge");
+            store.GrantLegacyGedcomRelationshipVisibility(family, branch, admin, recipient, relationship);
+            store.RevokeMember(family, admin, recipient);
+            Check(store.LoadAuthorizedTreeSnapshot(recipient, family, branch, parent, new TreeOptions()) is null,
+                "legacy GEDCOM membership revocation hides graph");
+            invitation = store.IssueInvitation(family, admin, recipient, now.AddDays(1), now);
+            store.AcceptInvitation(family, recipient, invitation, now);
+            store.ApproveMember(family, admin, recipient);
+            foreach (var person in new[] { parent, child })
+            {
+                grants.GrantPerson(family, branch, admin, recipient, person);
+                grants.GrantDisplayName(family, branch, admin, recipient, person);
+            }
+            Check(store.LoadAuthorizedTreeSnapshot(recipient, family, branch, parent, new TreeOptions())!.Relationships.Count == 0,
+                "legacy GEDCOM membership revocation clears relationship grant permanently");
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(key);
+            CryptographicOperations.ZeroMemory(backupKey);
+            if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true);
+        }
+    }
+
     private static async Task AssertDefaultOffGedcomAndVisibilityRoutesAsync()
     {
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions
@@ -372,6 +490,8 @@ internal static class PrivateApiGedcomAndTreeParamsAssertions
                 (HttpMethod.Delete, $"/api/v1/families/{f:D}/branches/{b:D}/people/{id:D}/visibility/{id:D}"),
                 (HttpMethod.Post, $"/api/v1/families/{f:D}/branches/{b:D}/gedcom/authority"),
                 (HttpMethod.Delete, $"/api/v1/families/{f:D}/branches/{b:D}/gedcom/authority/{id:D}"),
+                (HttpMethod.Post, $"/api/v1/families/{f:D}/branches/{b:D}/gedcom/relationships/{id:D}/visibility"),
+                (HttpMethod.Delete, $"/api/v1/families/{f:D}/branches/{b:D}/gedcom/relationships/{id:D}/visibility/{id:D}"),
                 (HttpMethod.Post, $"/api/v1/families/{f:D}/branches/{b:D}/gedcom/import/preview"),
                 (HttpMethod.Post, $"/api/v1/families/{f:D}/branches/{b:D}/gedcom/import/proposals"),
                 (HttpMethod.Get, $"/api/v1/families/{f:D}/branches/{b:D}/gedcom/import/proposals/{id:D}"),
@@ -860,7 +980,8 @@ internal static class PrivateApiGedcomAndTreeParamsAssertions
                             .GetProperty("proposalId").GetGuid();
                     }
                     string binding2;
-                    Guid[] importedIds;
+                    Guid[] importedIds, importedRelationshipIds;
+                    Guid[] fosterRelationshipIds;
                     using (var read2 = await SendGetAsync(client, $"{gedcomBranchPath}/gedcom/import/proposals/{approveProposalId:D}", ownerCookie))
                     {
                         var json = await read2.Content.ReadFromJsonAsync<JsonElement>();
@@ -868,6 +989,10 @@ internal static class PrivateApiGedcomAndTreeParamsAssertions
                         var planDoc = JsonDocument.Parse(json.GetProperty("canonicalPayload").GetString()!).RootElement;
                         importedIds = planDoc.GetProperty("peopleToAdd").EnumerateArray()
                             .Select(x => x.GetProperty("personId").GetGuid()).ToArray();
+                        var plannedRelationships = planDoc.GetProperty("relationshipsToAdd").EnumerateArray().ToArray();
+                        importedRelationshipIds = plannedRelationships.Select(x => x.GetProperty("relationshipId").GetGuid()).ToArray();
+                        fosterRelationshipIds = plannedRelationships.Where(x => x.GetProperty("label").GetString() == "Foster")
+                            .Select(x => x.GetProperty("relationshipId").GetGuid()).ToArray();
                     }
                     Check(await SendWriteStatusAsync(client, origin, HttpMethod.Post, $"{gedcomBranchPath}/gedcom/import/proposals/{approveProposalId:D}/review",
                         ownerCsrf, ownerCookie, JsonContent.Create(new { approve = true, payloadBinding = binding2 }))
@@ -878,7 +1003,34 @@ internal static class PrivateApiGedcomAndTreeParamsAssertions
                             ownerCsrf, ownerCookie, JsonContent.Create(new { recipientPrincipalId = authorId, displayName = true }))
                             == HttpStatusCode.NoContent, "grant visibility to imported people on branch 1");
 
-                    // Verify approved GEDCOM relationships appear in branch 1 tree and preserve FOSTER pedigree in export
+                    using (var hiddenTree = await SendGetAsync(client,
+                        $"{gedcomBranchPath}/tree/{existingVisible.Id:D}?above=4&below=4&spouses=true&siblings=true&social=false",
+                        authorCookie))
+                    {
+                        var tree = (await hiddenTree.Content.ReadFromJsonAsync<AuthorizedTreeProjection>())!;
+                        Check(hiddenTree.StatusCode == HttpStatusCode.OK && tree.Nodes.Count == 1 && tree.Edges.Count == 0,
+                            "legacy GEDCOM person visibility alone reveals no edges");
+                    }
+                    using (var hiddenExport = await SendGetAsync(client, $"{gedcomBranchPath}/gedcom/export", authorCookie))
+                    {
+                        var text = (await hiddenExport.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("gedcomText").GetString()!;
+                        Check(hiddenExport.StatusCode == HttpStatusCode.OK &&
+                            text.Contains("Fictional Cedar Existing", StringComparison.Ordinal) &&
+                            text.Contains("Fictional Cedar Partner", StringComparison.Ordinal) &&
+                            text.Contains("Fictional Cedar FosterChild", StringComparison.Ordinal) &&
+                            !text.Contains(" FAM", StringComparison.Ordinal) && !text.Contains("PEDI", StringComparison.Ordinal),
+                            "legacy GEDCOM person visibility alone reveals no families or pedigrees");
+                    }
+                    await AssertEmptyNotFoundAsync(await SendWriteAsync(client, origin, HttpMethod.Post,
+                        $"{gedcomBranchPath}/gedcom/relationships/{fosterRelationshipIds[0]:D}/visibility",
+                        authorCsrf, authorCookie, JsonContent.Create(new { recipientPrincipalId = authorId })),
+                        "non-admin legacy GEDCOM relationship grant denied");
+                    foreach (var relationshipId in importedRelationshipIds)
+                        Check(await SendWriteStatusAsync(client, origin, HttpMethod.Post,
+                            $"{gedcomBranchPath}/gedcom/relationships/{relationshipId:D}/visibility",
+                            ownerCsrf, ownerCookie, JsonContent.Create(new { recipientPrincipalId = authorId }))
+                            == HttpStatusCode.NoContent, "explicit legacy GEDCOM relationship visibility granted");
+
                     using (var gedcomTree = await SendGetAsync(client,
                         $"{gedcomBranchPath}/tree/{existingVisible.Id:D}?above=4&below=4&spouses=true&siblings=true&social=false",
                         authorCookie))
@@ -899,6 +1051,19 @@ internal static class PrivateApiGedcomAndTreeParamsAssertions
                             text.Contains("Fictional Cedar FosterChild", StringComparison.Ordinal) &&
                             text.Contains("2 PEDI FOSTER", StringComparison.Ordinal),
                             "GEDCOM-imported family exports authorized people, links, and non-birth FOSTER pedigree");
+                    }
+
+                    foreach (var relationshipId in fosterRelationshipIds)
+                        Check(await SendWriteStatusAsync(client, origin, HttpMethod.Delete,
+                            $"{gedcomBranchPath}/gedcom/relationships/{relationshipId:D}/visibility/{authorId:D}",
+                            ownerCsrf, ownerCookie) == HttpStatusCode.NoContent,
+                            "explicit legacy GEDCOM relationship visibility revoked");
+                    using (var revokedExport = await SendGetAsync(client, $"{gedcomBranchPath}/gedcom/export", authorCookie))
+                    {
+                        var text = (await revokedExport.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("gedcomText").GetString()!;
+                        Check(revokedExport.StatusCode == HttpStatusCode.OK &&
+                            !text.Contains("PEDI FOSTER", StringComparison.Ordinal),
+                            "legacy GEDCOM revoked relationship no longer exposes pedigree");
                     }
 
                     // Cross-branch isolation regression: granting the same people on Branch B2 must NOT leak Branch B1 GEDCOM links!

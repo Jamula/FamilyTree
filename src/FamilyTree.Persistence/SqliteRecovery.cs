@@ -414,6 +414,7 @@ public static class SqliteRecovery
             ["profile_claim_person_active", "profile_claim_principal_active"], []),
         new(["gedcom_branch_authority", "gedcom_import_proposals", "gedcom_imported_metadata"],
             [], ["gedcom_branch_authority_membership_change"]),
+        new(["gedcom_legacy_relationship_visibility"], [], ["gedcom_legacy_visibility_membership_change"]),
         new(["scoped_person_grants", "scoped_person_proposals",
              "scoped_person_events", "scoped_person_grant_audit"],
             ["scoped_person_pending_id", "scoped_person_family_person",
@@ -611,6 +612,14 @@ public static class SqliteRecovery
                 encrypted_metadata BLOB NOT NULL,
                 FOREIGN KEY(family_id) REFERENCES families(id),
                 FOREIGN KEY(proposal_id) REFERENCES gedcom_import_proposals(id))
+            """),
+        ("gedcom_legacy_relationship_visibility", false, """
+            CREATE TABLE gedcom_legacy_relationship_visibility (
+                family_id TEXT NOT NULL, branch_id TEXT NOT NULL, principal_id TEXT NOT NULL,
+                relationship_id TEXT NOT NULL, envelope BLOB NOT NULL,
+                PRIMARY KEY(family_id,branch_id,principal_id,relationship_id),
+                FOREIGN KEY(family_id,principal_id) REFERENCES memberships(family_id,principal_id),
+                FOREIGN KEY(family_id,relationship_id) REFERENCES relationships(family_id,id) ON DELETE CASCADE)
             """),
         ("scoped_person_grants", false, """
             CREATE TABLE scoped_person_grants (
@@ -822,6 +831,15 @@ public static class SqliteRecovery
             WHEN OLD.state <> NEW.state
             BEGIN
                 DELETE FROM gedcom_branch_authority
+                WHERE family_id=OLD.family_id AND principal_id=OLD.principal_id;
+            END
+            """),
+        ("gedcom_legacy_visibility_membership_change", false, """
+            CREATE TRIGGER gedcom_legacy_visibility_membership_change
+            AFTER UPDATE OF state ON memberships
+            WHEN OLD.state <> NEW.state
+            BEGIN
+                DELETE FROM gedcom_legacy_relationship_visibility
                 WHERE family_id=OLD.family_id AND principal_id=OLD.principal_id;
             END
             """),
