@@ -200,7 +200,7 @@ public static class AiProposalGate
             candidate.AttemptedToolCalls is { Count: > 0 } ||
             string.IsNullOrWhiteSpace(candidate.SummaryText) ||
             candidate.SummaryText.Length > MaxSummaryLength ||
-            AiPromptSecurity.ContainsControlCharacters(candidate.SummaryText) ||
+            AiPromptSecurity.ContainsControlCharacters(candidate.SummaryText, allowTextWhitespace: true) ||
             AiPromptSecurity.ContainsOutputDirectiveOrToolSmuggling(candidate.SummaryText) ||
             candidate.CitedIds is null ||
             candidate.CitedIds.Count is 0 or > MaxCitationsPerSuggestion)
@@ -314,7 +314,7 @@ public static class AiProposalGate
             return false;
         var trimmed = value.Trim();
         if (trimmed.Length > maxLength ||
-            AiPromptSecurity.ContainsControlCharacters(trimmed) ||
+            AiPromptSecurity.ContainsControlCharacters(trimmed, allowTextWhitespace: false) ||
             AiPromptSecurity.ContainsOutputDirectiveOrToolSmuggling(trimmed))
             return false;
         return true;

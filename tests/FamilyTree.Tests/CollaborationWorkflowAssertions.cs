@@ -63,14 +63,14 @@ internal static class CollaborationWorkflowAssertions
             "broad gratitude requires viewer branch authorization");
         Check(!GratitudePrivacyGate.CanDisplayGratitudeBroadly(true, true, true, true, true),
             "revoked gratitude cannot display broadly");
-        Expect<ArgumentNullException>(() => GratitudePrivacyGate.CanRead(null!, false, false, false, false, false, false, false),
+        Expect<ArgumentNullException>(() => GratitudePrivacyGate.CanRead(null!, false, false, false, false, false, false, false, revoked: false),
             "null gratitude rejected");
         var adminGratitude = new Gratitude(Guid.NewGuid(), contributor, subject, "admin note", Visibility.AdministratorsOnly);
-        Check(GratitudePrivacyGate.CanRead(adminGratitude, false, false, true, false, false, false, false) &&
-            !GratitudePrivacyGate.CanRead(adminGratitude, false, false, false, true, true, true, true),
+        Check(GratitudePrivacyGate.CanRead(adminGratitude, false, false, true, false, false, false, false, revoked: false) &&
+            !GratitudePrivacyGate.CanRead(adminGratitude, false, false, false, true, true, true, true, revoked: false),
             "admin-only gratitude requires admin authorization");
         var unknownVis = adminGratitude with { Visibility = (Visibility)99 };
-        Check(!GratitudePrivacyGate.CanRead(unknownVis, true, true, true, true, true, true, true),
+        Check(!GratitudePrivacyGate.CanRead(unknownVis, true, true, true, true, true, true, true, revoked: false),
             "unknown visibility fails closed");
 
         var draft = PrivateFeedback.CreateCannedDraft(FeedbackTopic.Accessibility);

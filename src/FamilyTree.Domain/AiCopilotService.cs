@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.Globalization;
 using System.Text;
 
 namespace FamilyTree.Domain;
@@ -45,7 +46,7 @@ public static class AiPromptSecurity
         "</tool_call>",
         "function_call",
         "\"tool_calls\"",
-        "{\"tool\":",
+        "\"tool\":",
         "\"tool\" :"
     ];
 
@@ -57,7 +58,7 @@ public static class AiPromptSecurity
         "<|im_start|>",
         "function_call",
         "\"tool_calls\"",
-        "{\"tool\":",
+        "\"tool\":",
         "\"tool\" :",
         "[tool:",
         "assistant to=",
@@ -90,20 +91,24 @@ public static class AiPromptSecurity
             if (normalized.Contains(marker, StringComparison.OrdinalIgnoreCase))
                 return true;
 
-        if (!original.Any(ch => char.GetUnicodeCategory(ch) == System.Globalization.UnicodeCategory.Format))
+        if (!original.EnumerateRunes().Any(rune => Rune.GetUnicodeCategory(rune) == UnicodeCategory.Format))
             return false;
 
         // A format character can replace a space as well as split a word.
-        var compact = string.Concat(normalized.Where(ch => !char.IsWhiteSpace(ch)));
+        var compact = RemoveWhitespace(normalized);
         return markers.Any(marker => compact.Contains(
-            string.Concat(marker.Where(ch => !char.IsWhiteSpace(ch))), StringComparison.OrdinalIgnoreCase));
+            RemoveWhitespace(marker), StringComparison.OrdinalIgnoreCase));
     }
 
-    public static bool ContainsControlCharacters(string text)
+    public static bool ContainsControlCharacters(string text) =>
+        ContainsControlCharacters(text, allowTextWhitespace: true);
+
+    public static bool ContainsControlCharacters(string text, bool allowTextWhitespace)
     {
-        foreach (var ch in text)
+        foreach (var rune in text.EnumerateRunes())
         {
-            if (char.IsControl(ch))
+            if (Rune.IsControl(rune) &&
+                (!allowTextWhitespace || rune.Value is not ('\r' or '\n' or '\t')))
                 return true;
         }
         return false;
@@ -111,31 +116,48 @@ public static class AiPromptSecurity
 
     /// <summary>
     /// Neutralizes control characters and role/tool delimiter sequences in
-    /// untrusted profile data before placing it into structured model context.
+    /// untrusted profile data, preserving meaningful joiners for model context.
     /// </summary>
     public static string SanitizeUntrustedData(string value, int maxLength)
     {
         if (string.IsNullOrWhiteSpace(value) || maxLength <= 0)
             return string.Empty;
 
-        var cleaned = CollapseWhitespace(value)
+        var cleaned = CollapseWhitespace(value, preserveJoiners: true)
             .Replace("<|", "(", StringComparison.Ordinal)
             .Replace("|>", ")", StringComparison.Ordinal)
             .Replace("<tool_call>", "[redacted-directive]", StringComparison.OrdinalIgnoreCase)
             .Replace("</tool_call>", "[redacted-directive]", StringComparison.OrdinalIgnoreCase);
 
-        return cleaned.Length <= maxLength ? cleaned : cleaned[..maxLength].TrimEnd();
+        if (cleaned.Length <= maxLength)
+            return cleaned;
+
+        var boundary = 0;
+        foreach (var rune in cleaned.EnumerateRunes())
+        {
+            if (boundary + rune.Utf16SequenceLength > maxLength)
+                break;
+            boundary += rune.Utf16SequenceLength;
+        }
+        return cleaned[..boundary].TrimEnd();
     }
 
-    private static string CollapseWhitespace(string value)
+    private static string CollapseWhitespace(string value, bool preserveJoiners = false)
     {
         var sb = new StringBuilder(value.Length);
         var lastWasSpace = false;
-        foreach (var ch in value)
+        foreach (var rune in value.EnumerateRunes())
         {
-            if (char.GetUnicodeCategory(ch) == System.Globalization.UnicodeCategory.Format)
+            if (Rune.GetUnicodeCategory(rune) == UnicodeCategory.Format)
+            {
+                if (preserveJoiners && rune.Value is '\u200c' or '\u200d')
+                {
+                    sb.Append(rune.ToString());
+                    lastWasSpace = false;
+                }
                 continue;
-            if (char.IsControl(ch) || char.IsWhiteSpace(ch))
+            }
+            if (Rune.IsControl(rune) || Rune.IsWhiteSpace(rune))
             {
                 if (!lastWasSpace && sb.Length > 0)
                 {
@@ -145,11 +167,20 @@ public static class AiPromptSecurity
             }
             else
             {
-                sb.Append(ch);
+                sb.Append(rune.ToString());
                 lastWasSpace = false;
             }
         }
         return sb.ToString().Trim();
+    }
+
+    private static string RemoveWhitespace(string value)
+    {
+        var sb = new StringBuilder(value.Length);
+        foreach (var rune in value.EnumerateRunes())
+            if (!Rune.IsWhiteSpace(rune))
+                sb.Append(rune.ToString());
+        return sb.ToString();
     }
 }
 

@@ -9,7 +9,7 @@ public static class GratitudePrivacyGate
     public static bool CanRead(Gratitude gratitude, bool senderClaimVerified,
         bool recipientClaimVerified, bool administratorAuthorized,
         bool branchMemberAuthorized, bool senderConsent, bool recipientConsent,
-        bool moderated, bool revoked = false)
+        bool moderated, bool revoked)
     {
         ArgumentNullException.ThrowIfNull(gratitude);
         return gratitude.Visibility switch

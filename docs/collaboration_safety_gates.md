@@ -12,8 +12,7 @@
   Broader branch display requires both consents and independent moderation.
   Revoking broader access denies branch-member reads but leaves sender and
   recipient private access intact. A caller must supply revocation state from
-  trusted server-side workflow state; the optional flag defaults to false for
-  existing synthetic callers.
+  trusted server-side workflow state explicitly; there is no default.
 - `PrivateFeedback` is local intake/triage: it prepares canned public drafts
   from a fixed topic vocabulary only, after independent moderation and explicit
   submitter consent. It never submits a GitHub issue or includes private prose,
