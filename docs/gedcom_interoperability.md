@@ -21,6 +21,19 @@ References:
 7. GEDZIP support is a later phase; never ingest archives without zip-slip, decompression bomb, virus scanning and media permissions testing.
 8. Test against independent tools (e.g., Gramps and webtrees) using a **synthetic** corpus.
 
+## Legacy import relationship visibility
+
+An approved legacy GEDCOM import does not grant relationship visibility. Both
+endpoints must have branch-scoped person and display-name visibility for the
+recipient before an active administrator can grant an individual relationship.
+The dedicated private API routes are
+`POST /api/v1/families/{familyId}/branches/{branchId}/gedcom/relationships/{relationshipId}/visibility`
+and `DELETE` on the same path followed by `/{recipientId}`. The grant is
+branch- and principal-specific; revoking either endpoint, membership, or the
+relationship grant removes it from tree and GEDCOM export. Pedigree is omitted
+when no corresponding relationship remains visible. The separate scoped-mode
+relationship visibility workflow is unchanged.
+
 ## Import and export test inventory
 | ID | Fixture / scenario | Expected property | Status |
 |---|---|---|---|
@@ -35,4 +48,4 @@ References:
 | G09 | Malformed pointers, invalid UTF-8, deep nesting, oversized inputs, cancellation | Explicit bounded failure without echoing raw content | Verified (adversarial suite) |
 | G10 | Media (`OBJE`) and external file paths / URLs | No unsafe file reading or network fetches; omitted with warning | Verified (`GedcomInteroperability` + `GedcomAuthorizedExporter`) |
 
-**Current scope:** Complete bounded GEDCOM 7.0 & 5.5.1 preview, deterministic duplicate/conflict reconciliation, moderation-gated transactional SQLite import (`SqliteReviewedGedcomImportProvider`), authorized export + versioned JSON sidecar (`GedcomAuthorizedExporter`), and synthetic round-trip/adversarial test suite are implemented. Live private HTTP route wiring (dedicated lane after #117 and #13), external tool conformance (Gramps/webtrees/`GedValidate`), GEDZIP ingestion, and full #90 E2E acceptance remain open before closing #13. See [GEDCOM library evaluation](gedcom_library_evaluation.md).
+**Current scope:** Complete bounded GEDCOM 7.0 & 5.5.1 preview, deterministic duplicate/conflict reconciliation, moderation-gated transactional SQLite import (`SqliteReviewedGedcomImportProvider`), authorized export + versioned JSON sidecar (`GedcomAuthorizedExporter`), and synthetic round-trip/adversarial tests are implemented. Live private GEDCOM routes and recovery-safe, explicit legacy relationship grants are implemented. Independent `GedValidate` conformance on the three synthetic 7.0 fixtures is recorded in #13; GEDZIP ingestion is deferred and full #90 owner E2E acceptance remains open. See [GEDCOM library evaluation](gedcom_library_evaluation.md).

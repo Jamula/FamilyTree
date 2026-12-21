@@ -20,6 +20,8 @@ internal static class PrivateApiGedcomEndpoints
     internal sealed record GedcomAuthorityRequest(
         Guid RecipientPrincipalId, bool CanSubmit, bool CanReview);
 
+    internal sealed record GedcomRelationshipVisibilityRequest(Guid RecipientPrincipalId);
+
     internal sealed record GedcomPreviewRequest(string? GedcomText);
 
     internal sealed record GedcomResolutionInput(
@@ -92,6 +94,34 @@ internal static class PrivateApiGedcomEndpoints
                             FamilyTelemetry.RecordAuthorizationDecision(false, timer.Elapsed);
                             throw;
                         }
+                    })).WithMetadata(PrivateApiBoundary.EnabledPrivateEndpoint.Instance);
+
+        app.MapPost($"{gedcomPath}/relationships/{{relationshipId:guid}}/visibility",
+            async (Guid familyId, Guid branchId, Guid relationshipId, HttpContext context,
+                VerifiedFamilyMembership membership, SqliteFamilyStore families,
+                IAntiforgery antiforgery) =>
+                await PrivateApiEndpoints.ExecuteRegisteredWriteAsync(
+                    context, providers, membership, antiforgery, async principalId =>
+                    {
+                        var request = await PrivateApiEndpoints
+                            .TryReadJsonAsync<GedcomRelationshipVisibilityRequest>(context);
+                        if (request is null || request.RecipientPrincipalId == Guid.Empty)
+                            return Results.StatusCode(StatusCodes.Status404NotFound);
+                        families.GrantLegacyGedcomRelationshipVisibility(familyId, branchId,
+                            principalId, request.RecipientPrincipalId, relationshipId);
+                        return Results.NoContent();
+                    })).WithMetadata(PrivateApiBoundary.EnabledPrivateEndpoint.Instance);
+
+        app.MapDelete($"{gedcomPath}/relationships/{{relationshipId:guid}}/visibility/{{recipientId:guid}}",
+            async (Guid familyId, Guid branchId, Guid relationshipId, Guid recipientId,
+                HttpContext context, VerifiedFamilyMembership membership, SqliteFamilyStore families,
+                IAntiforgery antiforgery) =>
+                await PrivateApiEndpoints.ExecuteRegisteredWriteAsync(
+                    context, providers, membership, antiforgery, principalId =>
+                    {
+                        families.RevokeLegacyGedcomRelationshipVisibility(familyId, branchId,
+                            principalId, recipientId, relationshipId);
+                        return Task.FromResult(Results.NoContent());
                     })).WithMetadata(PrivateApiBoundary.EnabledPrivateEndpoint.Instance);
 
         app.MapPost($"{gedcomPath}/import/preview",

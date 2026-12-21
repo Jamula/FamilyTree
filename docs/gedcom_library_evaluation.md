@@ -83,16 +83,10 @@ fail-closed .NET 11 interoperability engine**:
   `GedcomLegacyCompatibility`, `GedcomSyntheticSlice`,
   `GedcomAuthorizedPersonSlice`) remain intact for backwards regression safety.
 - **Not yet claimed by this library/domain/persistence lane:**
-  1. Live private HTTP `/api/v1` GEDCOM import/export route wiring (tracked in
-     a dedicated integration lane after #117 and #13 merge; private routes stay
-     501 until authorized end-to-end).
-  2. Offline validation of exported synthetic fixtures with external tools
-     (`ArmidaleSoftware/gedcom7` `GedValidate`, Gramps, and webtrees).
-  3. Coordinated `SqliteRecovery.cs` schema-whitelist update for the GEDCOM
-     tables and `gedcom_branch_authority_membership_change` revocation trigger
-     (alongside #117's scoped-mode tables/triggers), plus backup/restore tests
-     after staging and approval.
-  4. GEDZIP archive ingestion (deferred pending zip-slip, decompression-bomb,
+  1. Independent `GedValidate` conformance for the three 7.0 synthetic fixtures
+     is recorded in #13. Optional additional Gramps/webtrees validation is
+     separate from that completed check.
+  2. GEDZIP archive ingestion (deferred pending zip-slip, decompression-bomb,
      and media permission gates).
-  5. Full #90 private-family MVP end-to-end acceptance.
+  3. Full #90 private-family MVP end-to-end owner acceptance.
 

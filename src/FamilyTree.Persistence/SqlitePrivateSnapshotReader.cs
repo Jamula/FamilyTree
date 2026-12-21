@@ -215,7 +215,7 @@ public sealed partial class SqliteFamilyStore
         }
         else
         {
-            foreach (var link in ReadBranchGedcomLegacyLinksInTx(con, tx, family, branch, pedigreeByRelId, cancellationToken)
+            foreach (var link in ReadBranchGedcomLegacyLinksInTx(con, tx, family, branch, viewer, pedigreeByRelId, cancellationToken)
                 .Where(l => authorizedPersonIds.Contains(l.FromPersonId) &&
                             authorizedPersonIds.Contains(l.ToPersonId)))
             {
@@ -236,6 +236,57 @@ public sealed partial class SqliteFamilyStore
         return new GedcomAuthorizedExportRequest(
             viewer, family, branch, visiblePeople, exportLinks, [],
             [branchGrant], new FieldPrivacyPolicy(family, fieldGrants));
+    }
+
+    public void GrantLegacyGedcomRelationshipVisibility(Guid family, Guid branch, Guid administrator,
+        Guid recipient, Guid relationship)
+    {
+        RequireIds(family, branch, administrator, recipient, relationship);
+        using var con = Open();
+        using var tx = con.BeginTransaction(deferred: false);
+        RequireMember(con, tx, family, administrator, administrator: true);
+        RequireMember(con, tx, family, recipient, administrator: false);
+        EnsureLegacyGedcomRelationshipVisibility(con, tx);
+        if (IsScopedFamilyCore(con, tx, family) ||
+            !LoadBranchGedcomPedigreesInTx(con, tx, family, branch).ContainsKey(relationship))
+            throw new UnauthorizedAccessException("Access denied.");
+        using (var cmd = Cmd(con, tx, """
+            SELECT from_id, to_id FROM relationships WHERE family_id=$f AND id=$r;
+            """, ("$f", family.ToString("D")), ("$r", relationship.ToString("D"))))
+        using (var reader = cmd.ExecuteReader())
+        {
+            if (!reader.Read() || !Guid.TryParseExact(reader.GetString(0), "D", out var from) ||
+                !Guid.TryParseExact(reader.GetString(1), "D", out var to) ||
+                !HasVisibleEndpoints(con, tx, family, branch, recipient, from, to))
+                throw new UnauthorizedAccessException("Access denied.");
+        }
+        var envelope = Encrypt(family, relationship, "gedcom-legacy-relationship-visibility-v1",
+            LegacyGedcomVisibilityContext(branch, recipient));
+        Exec(con, tx, """
+            INSERT INTO gedcom_legacy_relationship_visibility
+                (family_id,branch_id,principal_id,relationship_id,envelope)
+            VALUES($f,$b,$p,$r,$e)
+            ON CONFLICT(family_id,branch_id,principal_id,relationship_id)
+            DO UPDATE SET envelope=excluded.envelope;
+            """, ("$f", family.ToString("D")), ("$b", branch.ToString("D")),
+            ("$p", recipient.ToString("D")), ("$r", relationship.ToString("D")), ("$e", envelope));
+        tx.Commit();
+    }
+
+    public void RevokeLegacyGedcomRelationshipVisibility(Guid family, Guid branch, Guid administrator,
+        Guid recipient, Guid relationship)
+    {
+        RequireIds(family, branch, administrator, recipient, relationship);
+        using var con = Open();
+        using var tx = con.BeginTransaction(deferred: false);
+        RequireMember(con, tx, family, administrator, administrator: true);
+        if (HasLegacyGedcomRelationshipVisibility(con, tx))
+            Exec(con, tx, """
+                DELETE FROM gedcom_legacy_relationship_visibility
+                WHERE family_id=$f AND branch_id=$b AND principal_id=$p AND relationship_id=$r;
+                """, ("$f", family.ToString("D")), ("$b", branch.ToString("D")),
+                ("$p", recipient.ToString("D")), ("$r", relationship.ToString("D")));
+        tx.Commit();
     }
 
     public Guid StageScopedGedcomImport(
@@ -529,7 +580,7 @@ public sealed partial class SqliteFamilyStore
         }
 
         var pedigrees = LoadBranchGedcomPedigreesInTx(con, tx, family, branch);
-        return ReadBranchGedcomLegacyLinksInTx(con, tx, family, branch, pedigrees, cancellationToken);
+        return ReadBranchGedcomLegacyLinksInTx(con, tx, family, branch, viewer, pedigrees, cancellationToken);
     }
 
     private List<RelationshipProvenance> ReadVisibleScopedPublicationsInTx(
@@ -561,23 +612,44 @@ public sealed partial class SqliteFamilyStore
     }
 
     private List<Relationship> ReadBranchGedcomLegacyLinksInTx(
-        SqliteConnection con, SqliteTransaction tx, Guid family, Guid branch,
+        SqliteConnection con, SqliteTransaction tx, Guid family, Guid branch, Guid viewer,
         Dictionary<Guid, GedcomPedigree> branchGedcomRelIds, CancellationToken cancellationToken)
     {
-        if (branchGedcomRelIds.Count == 0)
+        if (branchGedcomRelIds.Count == 0 || !HasLegacyGedcomRelationshipVisibility(con, tx))
             return [];
 
         var result = new List<Relationship>();
         using var cmd = Cmd(con, tx, """
-            SELECT id, from_id, to_id, kind, encrypted_label, proposal_id, submitter
-            FROM relationships WHERE family_id=$f ORDER BY id;
-            """, ("$f", family.ToString("D")));
+            SELECT r.id, r.from_id, r.to_id, r.kind, r.encrypted_label, r.proposal_id, r.submitter, v.envelope
+            FROM relationships AS r
+            JOIN gedcom_legacy_relationship_visibility AS v
+              ON v.family_id=r.family_id AND v.relationship_id=r.id
+            WHERE r.family_id=$f AND v.branch_id=$b AND v.principal_id=$p
+              AND EXISTS (
+                SELECT 1 FROM person_visibility AS pv
+                JOIN person_display_name_visibility AS pd
+                  ON pd.family_id=pv.family_id AND pd.branch_id=pv.branch_id
+                 AND pd.principal_id=pv.principal_id AND pd.person_id=pv.person_id
+                WHERE pv.family_id=r.family_id AND pv.branch_id=v.branch_id
+                  AND pv.principal_id=v.principal_id AND pv.person_id=r.from_id)
+              AND EXISTS (
+                SELECT 1 FROM person_visibility AS pv
+                JOIN person_display_name_visibility AS pd
+                  ON pd.family_id=pv.family_id AND pd.branch_id=pv.branch_id
+                 AND pd.principal_id=pv.principal_id AND pd.person_id=pv.person_id
+                WHERE pv.family_id=r.family_id AND pv.branch_id=v.branch_id
+                  AND pv.principal_id=v.principal_id AND pv.person_id=r.to_id)
+            ORDER BY r.id;
+            """, ("$f", family.ToString("D")), ("$b", branch.ToString("D")), ("$p", viewer.ToString("D")));
         using var reader = cmd.ExecuteReader();
         while (reader.Read() && result.Count < MaxSnapshotRelationships)
         {
             cancellationToken.ThrowIfCancellationRequested();
             var idText = reader.GetString(0);
             if (!Guid.TryParseExact(idText, "D", out var id) || !branchGedcomRelIds.ContainsKey(id))
+                continue;
+            if (Decrypt(family, id, reader.GetFieldValue<byte[]>(7), LegacyGedcomVisibilityContext(branch, viewer)) !=
+                "gedcom-legacy-relationship-visibility-v1")
                 continue;
             result.Add(MaterializeRelationship(family,
                 Guid.Parse(reader.GetString(5)), Guid.Parse(reader.GetString(6)),
@@ -586,6 +658,32 @@ public sealed partial class SqliteFamilyStore
         }
         return result;
     }
+
+    private static bool HasLegacyGedcomRelationshipVisibility(SqliteConnection con, SqliteTransaction tx) =>
+        Scalar<long>(con, tx, """
+            SELECT COUNT(*) FROM sqlite_master
+            WHERE type='table' AND name='gedcom_legacy_relationship_visibility';
+            """) == 1;
+
+    private static void EnsureLegacyGedcomRelationshipVisibility(SqliteConnection con, SqliteTransaction tx) =>
+        Exec(con, tx, """
+            CREATE TABLE IF NOT EXISTS gedcom_legacy_relationship_visibility (
+                family_id TEXT NOT NULL, branch_id TEXT NOT NULL, principal_id TEXT NOT NULL,
+                relationship_id TEXT NOT NULL, envelope BLOB NOT NULL,
+                PRIMARY KEY(family_id,branch_id,principal_id,relationship_id),
+                FOREIGN KEY(family_id,principal_id) REFERENCES memberships(family_id,principal_id),
+                FOREIGN KEY(family_id,relationship_id) REFERENCES relationships(family_id,id) ON DELETE CASCADE);
+            CREATE TRIGGER IF NOT EXISTS gedcom_legacy_visibility_membership_change
+            AFTER UPDATE OF state ON memberships
+            WHEN OLD.state <> NEW.state
+            BEGIN
+                DELETE FROM gedcom_legacy_relationship_visibility
+                WHERE family_id=OLD.family_id AND principal_id=OLD.principal_id;
+            END;
+            """);
+
+    private static byte[] LegacyGedcomVisibilityContext(Guid branch, Guid viewer) =>
+        [.."familytree.gedcom-legacy-relationship-visibility.v1"u8.ToArray(), ..branch.ToByteArray(), ..viewer.ToByteArray()];
 
     private Dictionary<Guid, GedcomPedigree> LoadBranchGedcomPedigreesInTx(
         SqliteConnection con, SqliteTransaction tx, Guid family, Guid branch)

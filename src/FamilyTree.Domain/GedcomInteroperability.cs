@@ -80,6 +80,10 @@ public static class GedcomInteroperability
     private static readonly Regex PointerRegex = new(
         @"^@[A-Za-z0-9_-]{1,40}@$",
         RegexOptions.CultureInvariant | RegexOptions.Compiled);
+    private static readonly HashSet<string> ReferenceRecordTags = new(StringComparer.Ordinal)
+    {
+        "INDI", "FAM", "SOUR", "OBJE", "SUBM", "REPO", "SNOTE", "NOTE"
+    };
 
     internal static readonly HashSet<string> IndividualEventTags = new(StringComparer.Ordinal)
     {
@@ -210,6 +214,7 @@ public static class GedcomInteroperability
         var families = new List<FamilyState>();
         var sources = new List<SourceState>();
         var declaredRecords = new Dictionary<string, string>(StringComparer.Ordinal);
+        var references = new List<(string Pointer, string? Kind)>();
         var warnings = new HashSet<string>(StringComparer.Ordinal);
 
         var previousLevel = 0;
@@ -232,6 +237,13 @@ public static class GedcomInteroperability
         AssociationState? currentAssociation = null;
         FamilyChildState? currentFamc = null;
         bool inSourceTitle = false;
+
+        void AddReference(string pointer, string? kind)
+        {
+            if (references.Count >= MaxLines)
+                throw new FormatException("Reference limit exceeded.");
+            references.Add((pointer, kind));
+        }
 
         void FlushCitation()
         {
@@ -336,6 +348,8 @@ public static class GedcomInteroperability
             if (level == 0)
             {
                 FlushRecord();
+                if (tag == "SUBN" && detectedVersion != GedcomVersion.Gedcom551)
+                    throw new FormatException("Unsupported level-zero record.");
                 if (i == 0)
                 {
                     if (tag != "HEAD" || id.Length > 0 || value.Length > 0)
@@ -359,7 +373,7 @@ public static class GedcomInteroperability
                     if (recordTag == "HEAD" && (versionCount != 1 || detectedVersion is null))
                         throw new FormatException("Missing or conflicting GEDCOM version.");
                     recordTag = tag;
-                    if (tag is "INDI" or "FAM" or "SOUR" or "OBJE" or "SUBM" or "REPO" or "SNOTE")
+                    if (ReferenceRecordTags.Contains(tag) && tag != "NOTE" || tag == "SUBN")
                     {
                         if (id.Length == 0 || value.Length > 0)
                             throw new FormatException("Malformed level-zero record.");
@@ -409,6 +423,12 @@ public static class GedcomInteroperability
                 if (level == 1)
                 {
                     headerSection = tag;
+                    if (tag is "SUBM" or "SUBN")
+                    {
+                        if (!IsPointer(value))
+                            throw new FormatException("Malformed reference pointer.");
+                        AddReference(value, tag);
+                    }
                     if (tag == "CHAR")
                     {
                         if (++charCount > 1 || value != "UTF-8")
@@ -435,6 +455,60 @@ public static class GedcomInteroperability
             }
 
             var parsedVersion = detectedVersion!.Value;
+
+            if (level > 0 && recordTag != "HEAD" && value.StartsWith('@') &&
+                !value.StartsWith("@@", StringComparison.Ordinal) &&
+                !value.StartsWith("@#", StringComparison.Ordinal) &&
+                tag is not ("OBJE" or "SNOTE" or "REPO" or "SUBM" or "SUBN" or "ALIA" or "ANCI" or "DESI" or "NOTE"))
+            {
+                if (IsPointer(value))
+                    AddReference(value, null);
+                else
+                    throw new FormatException("Malformed reference pointer.");
+            }
+
+            if (tag is "OBJE" or "SNOTE" or "REPO" or "SUBM" or "SUBN" or "ALIA" or "ANCI" or "DESI")
+            {
+                var optionalMedia = tag == "OBJE" && parsedVersion == GedcomVersion.Gedcom551 &&
+                    value.Length == 0;
+                if (!optionalMedia && !IsPointer(value))
+                    throw new FormatException("Malformed reference pointer.");
+                if (optionalMedia)
+                {
+                    if (recordTag is "INDI" or "FAM" && level == 1)
+                        warnings.Add(MediaOmittedWarning);
+                    previousLevel = level;
+                    continue;
+                }
+                if (tag == "REPO" && (recordTag != "SOUR" || level != 1))
+                    throw new FormatException("Invalid repository reference.");
+                else if (tag is "ALIA" or "ANCI" or "DESI" &&
+                    (recordTag != "INDI" || level != 1))
+                    throw new FormatException("Invalid individual reference.");
+                else if (tag == "SUBM" && (recordTag is not ("INDI" or "FAM" or "SUBN") || level != 1))
+                    throw new FormatException("Invalid submitter reference.");
+                else if (tag == "SUBN")
+                    throw new FormatException("Invalid submission reference.");
+                AddReference(value, tag switch
+                {
+                    "OBJE" => "OBJE",
+                    "SNOTE" => "SNOTE",
+                    "REPO" => "REPO",
+                    "SUBM" => "SUBM",
+                    "SUBN" => "SUBN",
+                    _ => "INDI"
+                });
+            }
+            else if (tag == "NOTE" && value.StartsWith('@') &&
+                !value.StartsWith("@@", StringComparison.Ordinal) &&
+                !value.StartsWith("@#", StringComparison.Ordinal))
+            {
+                if (!IsPointer(value))
+                    throw new FormatException("Malformed reference pointer.");
+                if (recordTag == "HEAD" || parsedVersion == GedcomVersion.Gedcom70)
+                    throw new FormatException("Shared notes require SNOTE in GEDCOM 7.");
+                AddReference(value, "NOTE");
+            }
 
             if (recordTag == "OBJE")
             {
@@ -518,7 +592,16 @@ public static class GedcomInteroperability
                 throw new FormatException("GEDCOM 5.5.1 input must explicitly declare CHAR UTF-8.");
             warnings.Add(LegacyWarning);
         }
+        else if (references.Any(r => r.Kind == "SUBN"))
+            throw new FormatException("Invalid submission reference.");
 
+        foreach (var (pointer, kind) in references)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (!declaredRecords.TryGetValue(pointer, out var targetKind) ||
+                (kind is not null && !string.Equals(kind, targetKind, StringComparison.Ordinal)))
+                throw new FormatException("Unresolved or incorrect reference pointer.");
+        }
         var builtDocument = ValidateAndBuildDocument(finalVersion, people, families, sources, declaredRecords, ct);
         return (builtDocument, warnings.OrderBy(w => w, StringComparer.Ordinal).ToArray());
     }
@@ -545,20 +628,24 @@ public static class GedcomInteroperability
             }
             else if (tag == "FAMS")
             {
-                if (!IsPointer(value))
-                    throw new FormatException("Malformed FAMS pointer.");
+                if (!IsPointer(value) || person.FamsLinks.Count >= MaxLinksPerFamily)
+                    throw new FormatException("Malformed or excessive FAMS pointer.");
                 person.FamsLinks.Add(value);
             }
             else if (tag == "FAMC")
             {
-                if (!IsPointer(value))
-                    throw new FormatException("Malformed FAMC pointer.");
+                if (!IsPointer(value) || person.FamcLinks.Count >= MaxLinksPerFamily)
+                    throw new FormatException("Malformed or excessive FAMC pointer.");
+                if (currentFamc is not null)
+                    throw new FormatException("Malformed FAMC structure.");
                 currentFamc = new FamilyChildState(value);
             }
             else if (tag == "ASSO")
             {
-                if (!IsPointer(value))
-                    throw new FormatException("Malformed ASSO pointer.");
+                if (!IsPointer(value) || person.Associations.Count >= MaxLinksPerFamily)
+                    throw new FormatException("Malformed or excessive ASSO pointer.");
+                if (currentAssociation is not null)
+                    throw new FormatException("Malformed association structure.");
                 currentAssociation = new AssociationState(value);
             }
             else if (tag == "SOUR")
@@ -592,6 +679,9 @@ public static class GedcomInteroperability
 
         if (currentFamc is not null && level == 2 && tag == "PEDI")
         {
+            if (currentFamc.HasPedigree)
+                throw new FormatException("Duplicate pedigree value.");
+            currentFamc.HasPedigree = true;
             currentFamc.Pedigree = ParsePedigree(value);
             return;
         }
@@ -600,13 +690,13 @@ public static class GedcomInteroperability
         {
             if (level == 2 && (tag == "ROLE" || (version == GedcomVersion.Gedcom551 && tag == "RELA")))
             {
-                if (!IsSafeText(value, 100))
+                if (currentAssociation.Role is not null || !IsSafeText(value, 100))
                     throw new FormatException("Malformed association role.");
                 currentAssociation.Role = value.Trim().ToUpperInvariant();
             }
             else if ((level == 3 || level == 2) && tag == "PHRASE")
             {
-                if (!IsSafeText(value, 200))
+                if (currentAssociation.Phrase is not null || !IsSafeText(value, 200))
                     throw new FormatException("Malformed association phrase.");
                 currentAssociation.Phrase = value.Trim();
             }
@@ -1073,6 +1163,7 @@ public static class GedcomInteroperability
     {
         public string FamilyPointer { get; } = familyPointer;
         public GedcomPedigree Pedigree { get; set; } = GedcomPedigree.Birth;
+        public bool HasPedigree { get; set; }
     }
 }
 

@@ -16,6 +16,7 @@ internal static class GedcomCompleteAssertions
         RunAuthorizedExportAndSidecarTests();
         RunModerationPersistenceTests();
         RunAdversarialAndBoundaryTests();
+        RunReferenceAndEncodingBoundaryTests();
         Console.WriteLine("PASS complete GEDCOM 7/5.5.1 interoperability, reconciliation, moderation persistence, authorized export + sidecar, and adversarial suite");
     }
 
@@ -1205,6 +1206,110 @@ internal static class GedcomCompleteAssertions
             "export cancellation");
 
         RunAdditionalBranchCoverageTests(validBase);
+    }
+
+    private static void RunReferenceAndEncodingBoundaryTests()
+    {
+        const string header = "0 HEAD\n1 GEDC\n2 VERS 7.0\n";
+        const string people = "0 @I1@ INDI\n1 NAME Rowan /Cedar/\n0 @I2@ INDI\n1 NAME Sage /Cedar/\n";
+        const string trailer = "0 TRLR\n";
+        const string media = "0 @M1@ OBJE\n1 FILE https://fictional.invalid/media.jpg\n";
+        var baseText = header + people + trailer;
+        var records = "0 @S1@ SOUR\n1 TITL Synthetic Ledger\n" + media +
+            "0 @R1@ REPO\n0 @U1@ SUBM\n0 @N1@ SNOTE\n";
+
+        string Add(string tag, string value) =>
+            header + people.Replace("1 NAME Rowan /Cedar/\n", $"1 NAME Rowan /Cedar/\n1 {tag} {value}\n",
+                StringComparison.Ordinal) + records + trailer;
+
+        foreach (var (tag, target) in new[] { ("OBJE", "@M1@"), ("SNOTE", "@N1@"), ("ALIA", "@I2@") })
+        {
+            var valid = GedcomInteroperability.PreviewText(Add(tag, target));
+            Check(valid.Valid && (tag != "OBJE" || valid.Warnings.Contains(GedcomInteroperability.MediaOmittedWarning)),
+                $"GEDCOM known reference accepted: {tag}");
+            foreach (var bad in new[] { "@MISSING@", "@S1@" })
+            {
+                var invalid = GedcomInteroperability.PreviewText(Add(tag, bad));
+                Check(!invalid.Valid && invalid.Document is null &&
+                    invalid.Errors.All(e => !e.Contains("MISSING", StringComparison.Ordinal) &&
+                        !e.Contains("@S1@", StringComparison.Ordinal)),
+                    $"GEDCOM dangling or wrong-type reference rejected without echo: {tag} {bad}");
+            }
+        }
+        Check(!GedcomInteroperability.PreviewText(Add("OBJE", "not-a-pointer")).Valid,
+            "GEDCOM 7 malformed media reference rejected");
+        Check(!GedcomInteroperability.PreviewText(Add("OBJE", "@M1@@")).Valid,
+            "GEDCOM malformed media reference syntax rejected");
+        Check(!GedcomInteroperability.PreviewText(Add("NOTE", "@I2@")).Valid,
+            "GEDCOM 7 shared NOTE reference requires SNOTE");
+        Check(!GedcomInteroperability.PreviewText(Add("NOTE", "@unclosed")).Valid,
+            "GEDCOM malformed NOTE reference rejected");
+        Check(GedcomInteroperability.PreviewText(Add("NOTE", "@@literal")).Valid,
+            "GEDCOM escaped literal NOTE accepted");
+
+        var headerRefs = header.Replace("2 VERS 7.0\n", "2 VERS 7.0\n1 SUBM @U1@\n", StringComparison.Ordinal) +
+            people + records + trailer;
+        Check(GedcomInteroperability.PreviewText(headerRefs).Valid, "GEDCOM header submitter reference accepted");
+        foreach (var bad in new[] { "@MISSING@", "@I1@" })
+            Check(!GedcomInteroperability.PreviewText(headerRefs.Replace("1 SUBM @U1@", $"1 SUBM {bad}",
+                StringComparison.Ordinal)).Valid,
+                "GEDCOM header submitter dangling or wrong type rejected");
+
+        var sourceRepo = header + people + records.Replace("1 TITL Synthetic Ledger\n",
+            "1 TITL Synthetic Ledger\n1 REPO @R1@\n", StringComparison.Ordinal) + trailer;
+        Check(GedcomInteroperability.PreviewText(sourceRepo).Valid, "GEDCOM source repository reference accepted");
+        Check(!GedcomInteroperability.PreviewText(sourceRepo.Replace("@R1@", "@I1@", StringComparison.Ordinal)).Valid,
+            "GEDCOM source repository wrong type rejected");
+
+        var legacy = baseText.Replace("2 VERS 7.0\n", "2 VERS 5.5.1\n1 CHAR UTF-8\n1 SUBN @N2@\n",
+            StringComparison.Ordinal);
+        var legacyRecords = "0 @N2@ SUBN\n1 SUBM @U1@\n0 @U1@ SUBM\n0 @N1@ NOTE\n";
+        Check(GedcomInteroperability.PreviewText(legacy.Replace(trailer, legacyRecords + trailer,
+            StringComparison.Ordinal)).Valid, "GEDCOM 5.5.1 submission and submitter references accepted");
+        Check(!GedcomInteroperability.PreviewText(legacy.Replace(trailer, "0 @U1@ SUBM\n" + trailer,
+            StringComparison.Ordinal)).Valid, "GEDCOM 5.5.1 dangling submission rejected");
+        Check(!GedcomInteroperability.PreviewText(baseText.Replace(trailer, "0 @N2@ SUBN\n" + trailer,
+            StringComparison.Ordinal)).Valid, "GEDCOM 7 legacy submission record rejected");
+        Check(GedcomInteroperability.PreviewText(legacy.Replace("1 SUBN @N2@\n", "", StringComparison.Ordinal)
+            .Replace("1 NAME Rowan /Cedar/\n", "1 NAME Rowan /Cedar/\n1 NOTE @N1@\n", StringComparison.Ordinal)
+            .Replace(trailer, legacyRecords + trailer, StringComparison.Ordinal)).Valid,
+            "GEDCOM 5.5.1 shared NOTE reference accepted");
+
+        var duplicatePedigree = header + people.Replace("1 NAME Rowan /Cedar/\n",
+            "1 NAME Rowan /Cedar/\n1 FAMC @F1@\n2 PEDI BIRTH\n2 PEDI FOSTER\n", StringComparison.Ordinal) +
+            "0 @F1@ FAM\n1 CHIL @I1@\n" + trailer;
+        Check(!GedcomInteroperability.PreviewText(duplicatePedigree).Valid,
+            "GEDCOM duplicate pedigree rejected");
+        var duplicateAssociationRole = Add("ASSO", "@I2@").Replace("1 ASSO @I2@\n",
+            "1 ASSO @I2@\n2 ROLE FRIEND\n2 ROLE NEIGHBOR\n", StringComparison.Ordinal);
+        Check(!GedcomInteroperability.PreviewText(duplicateAssociationRole).Valid,
+            "GEDCOM duplicate association role rejected");
+        var duplicatePhrase = Add("ASSO", "@I2@").Replace("1 ASSO @I2@\n",
+            "1 ASSO @I2@\n2 ROLE FRIEND\n3 PHRASE One\n3 PHRASE Two\n", StringComparison.Ordinal);
+        Check(!GedcomInteroperability.PreviewText(duplicatePhrase).Valid,
+            "GEDCOM duplicate association phrase rejected");
+
+        var associations = string.Concat(Enumerable.Range(1, GedcomInteroperability.MaxLinksPerFamily)
+            .Select(_ => "1 ASSO @I2@\n"));
+        var atAssociationLimit = header + people.Replace("1 NAME Rowan /Cedar/\n",
+            "1 NAME Rowan /Cedar/\n" + associations, StringComparison.Ordinal) + trailer;
+        Check(GedcomInteroperability.PreviewText(atAssociationLimit).Valid,
+            "GEDCOM association limit accepts exactly 256");
+        Check(!GedcomInteroperability.PreviewText(atAssociationLimit.Replace("1 ASSO @I2@\n",
+            "1 ASSO @I2@\n1 ASSO @I2@\n", StringComparison.Ordinal)).Valid,
+            "GEDCOM association limit rejects 257");
+
+        var unicode = baseText.Replace("Rowan", "R\u00f6wan", StringComparison.Ordinal);
+        Check(GedcomInteroperability.PreviewText(unicode).Document!.People[0].DisplayName == "R\u00f6wan Cedar",
+            "GEDCOM Unicode UTF-8 person accepted");
+        var utf16 = Encoding.Unicode.GetBytes(baseText);
+        Check(!GedcomInteroperability.Preview(utf16).Valid, "GEDCOM UTF-16 BOM rejected");
+        Check(!GedcomInteroperability.Preview([0xEF, 0xBB, 0xBF, 0xC3, 0x28]).Valid,
+            "GEDCOM invalid UTF-8 after BOM rejected");
+        var multibyteAtLimit = header + "0 @I1@ INDI\n1 NAME " + new string('\u00e9', 120) + "\n" + trailer;
+        var multibyte = GedcomInteroperability.PreviewText(multibyteAtLimit);
+        Check(multibyte.Valid && multibyte.Document!.People[0].DisplayName == new string('\u00e9', 120),
+            "GEDCOM multibyte UTF-8 names remain bounded without truncation");
     }
 
     private static void RunAdditionalBranchCoverageTests(string validBase)
