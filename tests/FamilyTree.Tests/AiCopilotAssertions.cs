@@ -26,6 +26,101 @@ internal static class AiCopilotAssertions
         await AssertLocalAndHostedProviderSuggestionsAndModerationOnlyAsync(fixture);
         await AssertAdversarialPromptInjectionAndSmugglingAsync(fixture);
         await AssertProposalGateBoundaryEdgesAsync(fixture);
+        await AssertServiceBranchOutcomesAsync(fixture);
+    }
+
+    private static async Task AssertServiceBranchOutcomesAsync(SyntheticFixture f)
+    {
+        Check(!AiPromptSecurity.ContainsControlCharacters(string.Empty) &&
+              !AiPromptSecurity.ContainsControlCharacters("ordinary") &&
+              AiPromptSecurity.ContainsControlCharacters("\t"),
+            "empty, ordinary and control-only strings must retain distinct outcomes");
+        Check(AiPromptSecurity.SanitizeUntrustedData(null!, 10) == string.Empty &&
+              AiPromptSecurity.SanitizeUntrustedData("text", -1) == string.Empty &&
+              AiPromptSecurity.SanitizeUntrustedData(" \t\u200b ", 10) == string.Empty &&
+              AiPromptSecurity.SanitizeUntrustedData(" \tfirst\n\nsecond\t ", 50) == "first second" &&
+              AiPromptSecurity.SanitizeUntrustedData("a\u200bb", 50) == "ab" &&
+              AiPromptSecurity.SanitizeUntrustedData("a b c", 3) == "a b",
+            "sanitization must normalize whitespace and format characters and reject invalid bounds");
+
+        var provider = new DelegateLocalProvider(_ => Task.FromResult(
+            f.BuildValidBiographyResponse("local-delegate", AiProviderLocality.Local)));
+        var service = new AiCopilotService(provider, f.LocalPolicy);
+        var nullOptions = await service.SuggestAsync(f.BiographyRequest with { TreeOptions = null },
+            f.Profiles, f.Relationships, f.Provenances, f.BranchGrants, f.FieldPolicy);
+        Check(nullOptions.Status == AiCopilotOutcomeStatus.Staged && nullOptions.Proposals.Count == 1,
+            "omitted tree options must use defaults and stage only a pending proposal");
+
+        var invalid = new[]
+        {
+            f.BiographyRequest with { ViewerPrincipalId = Guid.Empty },
+            f.BiographyRequest with { FamilyId = Guid.Empty },
+            f.BiographyRequest with { BranchId = Guid.Empty },
+            f.BiographyRequest with { SubjectPersonId = Guid.Empty },
+            f.BiographyRequest with { RequestedKind = (AiSuggestionKind)99 },
+            f.BiographyRequest with { UserPrompt = null! },
+            f.BiographyRequest with { UserPrompt = new string('x', AiCopilotService.MaxUserPromptLength + 1) }
+        };
+        foreach (var request in invalid)
+        {
+            var denied = await service.SuggestAsync(request, f.Profiles, f.Relationships,
+                f.Provenances, f.BranchGrants, f.FieldPolicy);
+            Check(denied.Status == AiCopilotOutcomeStatus.RejectedInvalidInput && denied.Proposals.Count == 0,
+                "every invalid input must fail closed without a staged proposal");
+        }
+
+        var empty = await service.SuggestAsync(f.BiographyRequest, f.Profiles, f.Relationships,
+            f.Provenances, Array.Empty<BranchVisibilityGrant>(), f.FieldPolicy);
+        Check(empty.Status == AiCopilotOutcomeStatus.DeniedByAuthorization && empty.Proposals.Count == 0,
+            "empty trusted grants must not authorize a subject");
+
+        var emptyFields = new FieldPrivacyPolicy(f.FamilyA, new[]
+        {
+            new FamilyFieldGrant(f.ViewerId, f.FamilyA, f.Alice.Id, MembershipState.Active,
+                new HashSet<ProfileField> { ProfileField.DisplayName })
+        });
+        var isolatedGrant = new[]
+        {
+            new BranchVisibilityGrant(f.ViewerId, f.FamilyA, f.BranchA, MembershipState.Active,
+                new HashSet<Guid> { f.Alice.Id }, new HashSet<Guid>())
+        };
+        var withoutFieldsOrLinks = await service.SuggestAsync(f.BiographyRequest, f.Profiles,
+            f.Relationships, f.Provenances, isolatedGrant, emptyFields);
+        Check(withoutFieldsOrLinks.Status == AiCopilotOutcomeStatus.Staged &&
+              withoutFieldsOrLinks.Proposals.Count == 1 &&
+              withoutFieldsOrLinks.Proposals[0].Citations.Count == 1,
+            "empty authorized fields and relationships must still stage a single cited subject draft");
+
+        var fatalProvider = new DelegateLocalProvider((_, _) =>
+            Task.FromException<AiModelResponse>(new AccessViolationException("synthetic")));
+        await ExpectThrowsAsync<AccessViolationException>(() => new AiCopilotService(fatalProvider, f.LocalPolicy)
+            .SuggestAsync(f.BiographyRequest, f.Profiles, f.Relationships, f.Provenances, f.BranchGrants, f.FieldPolicy),
+            "fatal provider errors must not be swallowed by the opaque provider-failure boundary");
+
+        var canceledProvider = new DelegateLocalProvider((_, _) =>
+            Task.FromCanceled<AiModelResponse>(new CancellationToken(true)));
+        var providerCancellation = await new AiCopilotService(canceledProvider, f.LocalPolicy)
+            .SuggestAsync(f.BiographyRequest, f.Profiles, f.Relationships, f.Provenances, f.BranchGrants, f.FieldPolicy);
+        Check(providerCancellation.Status == AiCopilotOutcomeStatus.TimedOut && providerCancellation.Proposals.Count == 0,
+            "provider cancellation without caller cancellation must never stage drafts");
+
+        var aliceCite = AiCopilotRetrieval.FormatPersonCitationId(f.Alice.Id);
+        var valid = f.ValidBioCandidate(aliceCite);
+        var batchProvider = new DelegateLocalProvider(_ => Task.FromResult(new AiModelResponse(
+            "local-delegate", AiProviderLocality.Local, new[] { valid, valid })));
+        var batch = await new AiCopilotService(batchProvider, f.LocalPolicy).SuggestAsync(
+            f.BiographyRequest, f.Profiles, f.Relationships, f.Provenances, f.BranchGrants, f.FieldPolicy);
+        Check(batch.Status == AiCopilotOutcomeStatus.Staged && batch.Proposals.Count == 2 &&
+              batch.Proposals.All(p => p.ReviewState == ChangeReviewState.Pending),
+            "multiple valid candidates must all remain pending moderation proposals");
+
+        var malformedBatchProvider = new DelegateLocalProvider(_ => Task.FromResult(new AiModelResponse(
+            "local-delegate", AiProviderLocality.Local, new[] { valid, null! })));
+        var malformedBatch = await new AiCopilotService(malformedBatchProvider, f.LocalPolicy).SuggestAsync(
+            f.BiographyRequest, f.Profiles, f.Relationships, f.Provenances, f.BranchGrants, f.FieldPolicy);
+        Check(malformedBatch.Status == AiCopilotOutcomeStatus.RejectedProviderOutput &&
+              malformedBatch.Proposals.Count == 0,
+            "a null candidate after a valid candidate must reject the entire batch");
     }
 
     private static async Task AssertDefaultDisabledAndPolicyGatesAsync(SyntheticFixture f)
