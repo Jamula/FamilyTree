@@ -51,10 +51,44 @@ public sealed class VerifiedFamilyMembership(
         _families.AcceptInvitation(familyId, principal, invitationId, DateTimeOffset.UtcNow);
     }
 
+    public async Task DeclineInvitationAsync(HttpContext context, Guid familyId, Guid invitationId)
+    {
+        var principal = await RequirePrincipalAsync(context);
+        _families.DeclineInvitation(familyId, principal, invitationId, DateTimeOffset.UtcNow);
+    }
+
     public async Task ApproveMemberAsync(HttpContext context, Guid familyId, Guid memberId)
     {
         var principal = await RequirePrincipalAsync(context);
         _families.ApproveMember(familyId, principal, memberId);
+    }
+
+    public async Task DeclineMemberAsync(HttpContext context, Guid familyId, Guid memberId)
+    {
+        var principal = await RequirePrincipalAsync(context);
+        _families.DeclineMember(familyId, principal, memberId);
+    }
+
+    public async Task PauseMemberAsync(HttpContext context, Guid familyId, Guid memberId)
+    {
+        var principal = await RequirePrincipalAsync(context);
+        _families.PauseMember(familyId, principal, memberId);
+    }
+
+    public async Task ResumeMemberAsync(HttpContext context, Guid familyId, Guid memberId)
+    {
+        var principal = await RequirePrincipalAsync(context);
+        if (principal != memberId)
+            throw new UnauthorizedAccessException("Self-resumption required.");
+        _families.ResumeMember(familyId, principal);
+    }
+
+    public async Task LeaveMemberAsync(HttpContext context, Guid familyId, Guid memberId)
+    {
+        var principal = await RequirePrincipalAsync(context);
+        if (principal != memberId)
+            throw new UnauthorizedAccessException("Self-withdrawal required.");
+        _families.LeaveMember(familyId, principal);
     }
 
     public async Task RevokeMemberAsync(HttpContext context, Guid familyId, Guid memberId)

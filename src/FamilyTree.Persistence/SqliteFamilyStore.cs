@@ -223,7 +223,7 @@ public sealed partial class SqliteFamilyStore : IDisposable
         if (administratorId == intendedPrincipalId || expiry <= now)
             throw new ArgumentException("Invalid intended recipient or expiry.");
         using var con = Open();
-        using var tx = con.BeginTransaction();
+        using var tx = con.BeginTransaction(deferred: false);
         RequireMember(con, tx, familyId, administratorId, administrator: true);
         if (Scalar<long>(con, tx, """
             SELECT COUNT(*) FROM memberships WHERE family_id=$f AND principal_id=$p
@@ -248,7 +248,7 @@ public sealed partial class SqliteFamilyStore : IDisposable
     {
         RequireIds(familyId, inviteeId, invitationId);
         using var con = Open();
-        using var tx = con.BeginTransaction();
+        using var tx = con.BeginTransaction(deferred: false);
         var updated = Exec(con, tx, """
             UPDATE invitations SET state='Accepted'
             WHERE id=$id AND family_id=$f AND intended=$p AND state='Offered'
@@ -274,12 +274,16 @@ public sealed partial class SqliteFamilyStore : IDisposable
         if (administratorId == memberId)
             throw new UnauthorizedAccessException("Self-approval denied.");
         using var con = Open();
-        using var tx = con.BeginTransaction();
+        using var tx = con.BeginTransaction(deferred: false);
         RequireMember(con, tx, familyId, administratorId, administrator: true);
+        var suspension = ReadMembershipSuspension(con, tx, familyId, memberId);
+        if (suspension == false)
+            throw new UnauthorizedAccessException("Self-paused membership cannot be approved.");
         if (Exec(con, tx, """
             UPDATE memberships SET state='Active' WHERE family_id=$f
-            AND principal_id=$p AND state='Pending' AND administrator=0;
-            """, ("$f", familyId.ToString("D")), ("$p", memberId.ToString("D"))) != 1)
+            AND principal_id=$p AND state='Pending' AND (administrator=0 OR $suspended=1);
+            """, ("$f", familyId.ToString("D")), ("$p", memberId.ToString("D")),
+            ("$suspended", suspension == true ? 1 : 0)) != 1)
             throw new UnauthorizedAccessException("Pending membership unavailable.");
         Audit(con, tx, familyId, memberId, administratorId, "member-approved");
         tx.Commit();
@@ -313,7 +317,7 @@ public sealed partial class SqliteFamilyStore : IDisposable
         if (administratorId == memberId)
             throw new UnauthorizedAccessException("Administrator cannot revoke self.");
         using var con = Open();
-        using var tx = con.BeginTransaction();
+        using var tx = con.BeginTransaction(deferred: false);
         RequireMember(con, tx, familyId, administratorId, administrator: true);
         if (Exec(con, tx, """
             UPDATE memberships SET state='Left', administrator=0 WHERE family_id=$f
@@ -322,24 +326,11 @@ public sealed partial class SqliteFamilyStore : IDisposable
             throw new UnauthorizedAccessException("Membership unavailable.");
         // Revocation invalidates all outstanding offers to the same principal.
         // A rejoin requires an invitation issued AFTER revocation.
-        Exec(con, tx, """
-            UPDATE invitations SET state='Revoked' WHERE family_id=$f AND intended=$p
-              AND state='Offered';
-            """, ("$f", familyId.ToString("D")),
-            ("$p", memberId.ToString("D")));
+        RevokeOutstandingInvitations(con, tx, familyId, memberId);
         // If the opt-in graph-grant schema is installed, revoke visibility in
         // this SAME transaction. Merely checking current Active membership
         // would silently resurrect old grants when a member rejoins.
-        var grantsInstalled = Scalar<long>(con, tx, """
-            SELECT COUNT(*) FROM sqlite_master
-            WHERE type='table' AND name='person_visibility';
-            """) != 0;
-        if (grantsInstalled)
-            Exec(con, tx, """
-                DELETE FROM person_visibility
-                WHERE family_id=$f AND principal_id=$p;
-                """, ("$f", familyId.ToString("D")),
-                ("$p", memberId.ToString("D")));
+        RevokePersonVisibility(con, tx, familyId, memberId);
         Audit(con, tx, familyId, memberId, administratorId, "member-revoked");
         tx.Commit();
     }

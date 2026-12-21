@@ -1,6 +1,7 @@
 using System.Security.Claims;
 using System.Security.Cryptography;
 using FamilyTree.Api;
+using FamilyTree.Domain;
 using FamilyTree.Persistence;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
@@ -155,6 +156,7 @@ internal static class VerifiedFamilyMembershipAssertions
             using (var store = new SqliteFamilyStore(path, key))
                 Check(!await new VerifiedFamilyMembership(registry, store, [google, microsoft])
                     .IsActiveMemberAsync(Context(memberCookie), family), "revocation survives reopening");
+            AssertDurableLifecycle(path, key);
             Console.WriteLine("PASS verified-cookie durable membership bridge");
         }
         finally
@@ -166,6 +168,134 @@ internal static class VerifiedFamilyMembershipAssertions
         }
     }
 
+    private static void AssertDurableLifecycle(string path, byte[] key)
+    {
+        var family = Guid.NewGuid();
+        var otherFamily = Guid.NewGuid();
+        var admin = Guid.NewGuid();
+        var member = Guid.NewGuid();
+        var outsider = Guid.NewGuid();
+        var branch = Guid.NewGuid();
+        var person = new Person(Guid.NewGuid(), "Synthetic lifecycle person");
+        var now = DateTimeOffset.UtcNow;
+        Guid declined, stale, rejoin;
+        using (var store = new SqliteFamilyStore(path, key))
+        {
+            store.CreateFictionalFamily(family, admin);
+            store.CreateFictionalFamily(otherFamily, outsider);
+            declined = store.IssueInvitation(family, admin, member, now.AddHours(1), now);
+            ExpectDenied(() => store.DeclineInvitation(otherFamily, member, declined, now),
+                "cross-family invitation decline denied");
+            ExpectDenied(() => store.DeclineInvitation(family, outsider, declined, now),
+                "wrong principal invitation decline denied");
+            store.DeclineInvitation(family, member, declined, now);
+            ExpectDenied(() => store.DeclineInvitation(family, member, declined, now),
+                "invitation decline cannot replay");
+            ExpectDenied(() => store.AcceptInvitation(family, member, declined, now),
+                "declined invitation cannot be accepted");
+            var expired = store.IssueInvitation(family, admin, outsider, now.AddSeconds(2), now);
+            ExpectDenied(() => store.DeclineInvitation(family, outsider, expired, now.AddMinutes(1)),
+                "expired invitation cannot be declined");
+            var invite = store.IssueInvitation(family, admin, member, now.AddHours(1), now);
+            store.AcceptInvitation(family, member, invite, now);
+            ExpectDenied(() => store.DeclineInvitation(family, member, invite, now),
+                "accepted invitation cannot be declined");
+            ExpectDenied(() => store.DeclineMember(family, member, member),
+                "pending member cannot self-decline");
+            ExpectDenied(() => store.DeclineMember(otherFamily, admin, member),
+                "cross-family administrator cannot decline");
+            store.DeclineMember(family, admin, member);
+            ExpectDenied(() => store.ApproveMember(family, admin, member),
+                "declined membership cannot be approved");
+            var second = store.IssueInvitation(family, admin, member, now.AddHours(1), now);
+            stale = store.IssueInvitation(family, admin, member, now.AddHours(1), now);
+            store.AcceptInvitation(family, member, second, now);
+            store.ApproveMember(family, admin, member);
+            var proposal = store.ProposePerson(family, member, person);
+            store.ReviewPerson(family, admin, proposal, true);
+            var grants = new SqliteGraphGrantStore(path);
+            grants.GrantPerson(family, branch, admin, member, person.Id);
+            ExpectDenied(() => store.PauseMember(family, outsider, member),
+                "outsider cannot pause a member");
+            ExpectDenied(() => store.PauseMember(otherFamily, admin, member),
+                "cross-family pause denied");
+            store.PauseMember(family, member, member);
+            Check(!store.IsActiveMember(family, member) &&
+                store.ListMembersForAdministrator(family, admin)
+                    .Single(item => item.PrincipalId == member).State == "Paused",
+                "self-pause is durable and reported without membership access");
+            ExpectDenied(() => grants.ReadVisiblePersonIds(family, branch, member),
+                "paused member cannot access granted people");
+            ExpectDenied(() => store.ApproveMember(family, admin, member),
+                "administrator cannot approve a self-pause");
+            ExpectDenied(() => store.DeclineMember(family, admin, member),
+                "administrator cannot decline a paused member as an applicant");
+            ExpectDenied(() => store.PauseMember(family, member, member),
+                "member cannot replay self-pause");
+            store.ResumeMember(family, member);
+            Check(store.IsActiveMember(family, member) &&
+                grants.ReadVisiblePersonIds(family, branch, member).SetEquals([person.Id]),
+                "self-resume restores membership and existing explicit visibility");
+            ExpectDenied(() => store.ResumeMember(family, member), "resume cannot replay");
+            store.PauseMember(family, member, member);
+            store.PauseMember(family, admin, member);
+            ExpectDenied(() => store.ResumeMember(family, member),
+                "administrator escalation cannot be evaded by self-resume");
+            ExpectDenied(() => store.PauseMember(family, admin, member),
+                "administrative suspension cannot replay");
+        }
+        using (var store = new SqliteFamilyStore(path, key))
+        {
+            Check(!store.IsActiveMember(family, member) &&
+                store.ListMembersForAdministrator(family, admin)
+                    .Single(item => item.PrincipalId == member).State == "Paused",
+                "administrative suspension survives reopening");
+            ExpectDenied(() => store.ResumeMember(family, member),
+                "administrative suspension cannot self-resume after restart");
+            store.ApproveMember(family, admin, member);
+            Check(store.IsActiveMember(family, member),
+                "independent administrator can restore an administrative suspension");
+            store.PauseMember(family, admin, member);
+            store.RevokeMember(family, admin, member);
+            ExpectDenied(() => store.AcceptInvitation(family, member, stale, now),
+                "revocation invalidates outstanding offers after administrative suspension");
+            ExpectDenied(() => store.ResumeMember(family, member),
+                "revoked suspension cannot resume");
+            rejoin = store.IssueInvitation(family, admin, member, now.AddHours(1), now);
+            store.AcceptInvitation(family, member, rejoin, now);
+            ExpectDenied(() => store.AcceptInvitation(family, member, rejoin, now),
+                "rejoin invitation cannot replay");
+            store.ApproveMember(family, admin, member);
+            store.PauseMember(family, member, member);
+            store.LeaveMember(family, member);
+            ExpectDenied(() => store.ResumeMember(family, member),
+                "leaving a paused membership cannot self-resume");
+            ExpectDenied(() => store.LeaveMember(family, admin),
+                "last administrator cannot leave the family without an administrator");
+            ExpectDenied(() => store.LeaveMember(family, member), "leave cannot replay");
+            var final = store.IssueInvitation(family, admin, member, now.AddHours(1), now);
+            store.AcceptInvitation(family, member, final, now);
+            store.LeaveMember(family, member);
+            ExpectDenied(() => store.ApproveMember(family, admin, member),
+                "withdrawn pending membership cannot be approved");
+        }
+        using (var store = new SqliteFamilyStore(path, key))
+        {
+            Check(!store.IsActiveMember(family, member), "leaving survives restart");
+            var final = store.IssueInvitation(family, admin, member, now.AddHours(1), now);
+            store.AcceptInvitation(family, member, final, now);
+            store.ApproveMember(family, admin, member);
+            store.PromoteAdministrator(family, admin, member);
+            store.PauseMember(family, member, member);
+            store.ResumeMember(family, member);
+            store.LeaveMember(family, admin);
+            Check(store.IsActiveMember(family, member) &&
+                store.ListMembersForAdministrator(family, member)
+                    .Single(item => item.PrincipalId == member).Administrator,
+                "administrator can leave only when another active administrator remains");
+        }
+    }
+
     private static void Check(bool value, string message)
     {
         if (!value) throw new InvalidOperationException(message);
@@ -174,6 +304,13 @@ internal static class VerifiedFamilyMembershipAssertions
     private static async Task ExpectDenied(Func<Task> action, string message)
     {
         try { await action(); }
+        catch (UnauthorizedAccessException) { return; }
+        throw new InvalidOperationException(message);
+    }
+
+    private static void ExpectDenied(Action action, string message)
+    {
+        try { action(); }
         catch (UnauthorizedAccessException) { return; }
         throw new InvalidOperationException(message);
     }

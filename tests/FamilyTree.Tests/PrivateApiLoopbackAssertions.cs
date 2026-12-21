@@ -315,6 +315,31 @@ internal static class PrivateApiLoopbackAssertions
             Check(invitationResponse.StatusCode == HttpStatusCode.OK &&
                 invitationId != Guid.Empty, "active administrator can issue an invitation");
 
+            using (var declinedOffer = await SendWriteAsync(client, HttpMethod.Post, invitationPath,
+                       adminCsrf, adminCookie, JsonContent.Create(new { intendedPrincipalId = memberId })))
+            {
+                var offer = (await declinedOffer.Content.ReadFromJsonAsync<JsonElement>())
+                    .GetProperty("invitationId").GetGuid();
+                var declinePath = $"{invitationPath}/{offer:D}/decline";
+                using var wrong = await SendWriteAsync(client, HttpMethod.Post, declinePath,
+                    adminCsrf, adminCookie);
+                Check(wrong.StatusCode == HttpStatusCode.NotFound &&
+                    wrong.Content.Headers.ContentLength == 0,
+                    "issuer cannot decline another principal's invitation");
+                using var declined = await SendWriteAsync(client, HttpMethod.Post, declinePath,
+                    memberCsrf, memberCookie);
+                Check(declined.StatusCode == HttpStatusCode.NoContent,
+                    "intended verified principal can decline an invitation");
+                using var replay = await SendWriteAsync(client, HttpMethod.Post, declinePath,
+                    memberCsrf, memberCookie);
+                using var accept = await SendWriteAsync(client, HttpMethod.Post,
+                    $"{invitationPath}/{offer:D}/accept", memberCsrf, memberCookie);
+                Check(replay.StatusCode == HttpStatusCode.NotFound &&
+                    accept.StatusCode == replay.StatusCode &&
+                    await accept.Content.ReadAsStringAsync() == await replay.Content.ReadAsStringAsync(),
+                    "declined invitations cannot be replayed or accepted");
+            }
+
             using (var wrongOrigin = new HttpRequestMessage(HttpMethod.Post, invitationPath))
             {
                 wrongOrigin.Headers.TryAddWithoutValidation("Cookie",
@@ -365,6 +390,69 @@ internal static class PrivateApiLoopbackAssertions
                     families is { Length: 1 } && families[0] == familyId,
                     "approved member sees only the family with active membership");
             }
+
+            var memberPath = $"/api/v1/families/{familyId:D}/members/{memberId:D}";
+            using (var spoof = new HttpRequestMessage(HttpMethod.Post, memberPath + "/pause"))
+            {
+                spoof.Headers.TryAddWithoutValidation("Cookie", memberCsrf.CookieHeader(memberCookie));
+                spoof.Headers.TryAddWithoutValidation("X-CSRF-TOKEN", memberCsrf.RequestToken);
+                spoof.Headers.TryAddWithoutValidation("Origin", "https://attacker.example");
+                using var response = await client.SendAsync(spoof);
+                Check(response.StatusCode == HttpStatusCode.NotFound &&
+                    response.Content.Headers.ContentLength == 0,
+                    "cross-origin member lifecycle operations are denied");
+            }
+            using (var paused = await SendWriteAsync(client, HttpMethod.Post, memberPath + "/pause",
+                       memberCsrf, memberCookie))
+                Check(paused.StatusCode == HttpStatusCode.NoContent, "member can pause itself");
+            using (var families = await GetWithCookieAsync(client, "/api/v1/families", memberCookie))
+            {
+                var listed = await families.Content.ReadFromJsonAsync<Guid[]>();
+                Check(families.StatusCode == HttpStatusCode.OK && listed is { Length: 0 },
+                    "paused member is removed from active family listings");
+            }
+            using (var branches = await GetWithCookieAsync(client,
+                       $"/api/v1/families/{familyId:D}/branches", memberCookie))
+                Check(branches.StatusCode == HttpStatusCode.NotFound &&
+                    branches.Headers.CacheControl?.NoStore == true &&
+                    branches.Content.Headers.ContentLength == 0,
+                    "paused member is denied private branch access");
+            using (var members = await GetWithCookieAsync(client,
+                       $"/api/v1/families/{familyId:D}/members", adminCookie))
+            {
+                var listed = await members.Content.ReadFromJsonAsync<JsonElement>();
+                Check(members.StatusCode == HttpStatusCode.OK &&
+                    listed.EnumerateArray().Single(item =>
+                        item.GetProperty("principalId").GetGuid() == memberId)
+                        .GetProperty("state").GetString() == "Paused",
+                    "administrator sees paused state without exposing private data");
+            }
+            using (var pauseApprovalDenied = await SendWriteAsync(client, HttpMethod.Post, approvePath,
+                       adminCsrf, adminCookie))
+                Check(pauseApprovalDenied.StatusCode == HttpStatusCode.NotFound &&
+                    pauseApprovalDenied.Content.Headers.ContentLength == 0,
+                    "administrator cannot bypass a member's self-pause approval boundary");
+            using (var resumed = await SendWriteAsync(client, HttpMethod.Post, memberPath + "/resume",
+                       memberCsrf, memberCookie))
+                Check(resumed.StatusCode == HttpStatusCode.NoContent, "member can resume self-pause");
+            using (var suspended = await SendWriteAsync(client, HttpMethod.Post, memberPath + "/pause",
+                       adminCsrf, adminCookie))
+                Check(suspended.StatusCode == HttpStatusCode.NoContent,
+                    "administrator can suspend a member");
+            using (var suspendedResumeDenied = await SendWriteAsync(client, HttpMethod.Post, memberPath + "/resume",
+                       memberCsrf, memberCookie))
+                Check(suspendedResumeDenied.StatusCode == HttpStatusCode.NotFound &&
+                    suspendedResumeDenied.Content.Headers.ContentLength == 0,
+                    "administratively suspended member cannot self-resume");
+            using (var wrongActor = await SendWriteAsync(client, HttpMethod.Post, memberPath + "/resume",
+                       adminCsrf, adminCookie))
+                Check(wrongActor.StatusCode == HttpStatusCode.NotFound &&
+                    wrongActor.Content.Headers.ContentLength == 0,
+                    "administrator cannot impersonate a member's resume");
+            using (var approved = await SendWriteAsync(client, HttpMethod.Post, approvePath,
+                       adminCsrf, adminCookie))
+                Check(approved.StatusCode == HttpStatusCode.NoContent,
+                    "independent administrator can restore a suspended member");
 
             var store = app.Services.GetRequiredService<SqliteFamilyStore>();
             var inaccessibleFamilyId = Guid.NewGuid();
@@ -493,6 +581,39 @@ internal static class PrivateApiLoopbackAssertions
                     families is { Length: 0 },
                     "revoked member is removed from family listings immediately");
             }
+
+            Guid freshInvitation;
+            using (var fresh = await SendWriteAsync(client, HttpMethod.Post, invitationPath,
+                       adminCsrf, adminCookie, JsonContent.Create(new { intendedPrincipalId = memberId })))
+                freshInvitation = (await fresh.Content.ReadFromJsonAsync<JsonElement>())
+                    .GetProperty("invitationId").GetGuid();
+            using (var accepted = await SendWriteAsync(client, HttpMethod.Post,
+                       $"{invitationPath}/{freshInvitation:D}/accept", memberCsrf, memberCookie))
+                Check(accepted.StatusCode == HttpStatusCode.NoContent, "revoked member can rejoin by fresh invitation");
+            using (var declined = await SendWriteAsync(client, HttpMethod.Post, memberPath + "/decline",
+                       adminCsrf, adminCookie))
+                Check(declined.StatusCode == HttpStatusCode.NoContent,
+                    "independent administrator can decline a pending member");
+            using (var replay = await SendWriteAsync(client, HttpMethod.Post, approvePath,
+                       adminCsrf, adminCookie))
+                Check(replay.StatusCode == HttpStatusCode.NotFound &&
+                    replay.Content.Headers.ContentLength == 0,
+                    "declined membership cannot later be approved");
+            using (var fresh = await SendWriteAsync(client, HttpMethod.Post, invitationPath,
+                       adminCsrf, adminCookie, JsonContent.Create(new { intendedPrincipalId = memberId })))
+                freshInvitation = (await fresh.Content.ReadFromJsonAsync<JsonElement>())
+                    .GetProperty("invitationId").GetGuid();
+            using (var accepted = await SendWriteAsync(client, HttpMethod.Post,
+                       $"{invitationPath}/{freshInvitation:D}/accept", memberCsrf, memberCookie))
+                Check(accepted.StatusCode == HttpStatusCode.NoContent, "a declined member can request rejoin");
+            using (var impersonatedLeaveDenied = await SendWriteAsync(client, HttpMethod.Post, memberPath + "/leave",
+                       adminCsrf, adminCookie))
+                Check(impersonatedLeaveDenied.StatusCode == HttpStatusCode.NotFound &&
+                    impersonatedLeaveDenied.Content.Headers.ContentLength == 0,
+                    "administrator cannot impersonate a member's leave");
+            using (var left = await SendWriteAsync(client, HttpMethod.Post, memberPath + "/leave",
+                       memberCsrf, memberCookie))
+                Check(left.StatusCode == HttpStatusCode.NoContent, "pending member can withdraw");
 
             grants.GrantPerson(familyId, branchId, adminId, adminId, person.Id);
             grants.GrantDisplayName(familyId, branchId, adminId, adminId, person.Id);

@@ -623,12 +623,57 @@ internal static class PrivateApiEndpoints
                     return Results.NoContent();
                 })).WithMetadata(PrivateApiBoundary.EnabledPrivateEndpoint.Instance);
 
+        app.MapPost("/api/v1/families/{familyId:guid}/invitations/{invitationId:guid}/decline",
+            async (Guid familyId, Guid invitationId, HttpContext context,
+                VerifiedFamilyMembership membership, IAntiforgery antiforgery) =>
+                await ExecuteWriteAsync(context, providers, antiforgery, async () =>
+                {
+                    await membership.DeclineInvitationAsync(context, familyId, invitationId);
+                    return Results.NoContent();
+                })).WithMetadata(PrivateApiBoundary.EnabledPrivateEndpoint.Instance);
+
         app.MapPost("/api/v1/families/{familyId:guid}/members/{memberId:guid}/approve",
             async (Guid familyId, Guid memberId, HttpContext context,
                 VerifiedFamilyMembership membership, IAntiforgery antiforgery) =>
                 await ExecuteWriteAsync(context, providers, antiforgery, async () =>
                 {
                     await membership.ApproveMemberAsync(context, familyId, memberId);
+                    return Results.NoContent();
+                })).WithMetadata(PrivateApiBoundary.EnabledPrivateEndpoint.Instance);
+
+        app.MapPost("/api/v1/families/{familyId:guid}/members/{memberId:guid}/decline",
+            async (Guid familyId, Guid memberId, HttpContext context,
+                VerifiedFamilyMembership membership, IAntiforgery antiforgery) =>
+                await ExecuteWriteAsync(context, providers, antiforgery, async () =>
+                {
+                    await membership.DeclineMemberAsync(context, familyId, memberId);
+                    return Results.NoContent();
+                })).WithMetadata(PrivateApiBoundary.EnabledPrivateEndpoint.Instance);
+
+        app.MapPost("/api/v1/families/{familyId:guid}/members/{memberId:guid}/pause",
+            async (Guid familyId, Guid memberId, HttpContext context,
+                VerifiedFamilyMembership membership, IAntiforgery antiforgery) =>
+                await ExecuteWriteAsync(context, providers, antiforgery, async () =>
+                {
+                    await membership.PauseMemberAsync(context, familyId, memberId);
+                    return Results.NoContent();
+                })).WithMetadata(PrivateApiBoundary.EnabledPrivateEndpoint.Instance);
+
+        app.MapPost("/api/v1/families/{familyId:guid}/members/{memberId:guid}/resume",
+            async (Guid familyId, Guid memberId, HttpContext context,
+                VerifiedFamilyMembership membership, IAntiforgery antiforgery) =>
+                await ExecuteWriteAsync(context, providers, antiforgery, async () =>
+                {
+                    await membership.ResumeMemberAsync(context, familyId, memberId);
+                    return Results.NoContent();
+                })).WithMetadata(PrivateApiBoundary.EnabledPrivateEndpoint.Instance);
+
+        app.MapPost("/api/v1/families/{familyId:guid}/members/{memberId:guid}/leave",
+            async (Guid familyId, Guid memberId, HttpContext context,
+                VerifiedFamilyMembership membership, IAntiforgery antiforgery) =>
+                await ExecuteWriteAsync(context, providers, antiforgery, async () =>
+                {
+                    await membership.LeaveMemberAsync(context, familyId, memberId);
                     return Results.NoContent();
                 })).WithMetadata(PrivateApiBoundary.EnabledPrivateEndpoint.Instance);
 
