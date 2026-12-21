@@ -8,7 +8,7 @@
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="ModelContextProtocol" Version="2.5.0" />
-    <PackageReference Include="Microsoft.Extensions.Hosting" Version="11.0.0" />
+    <PackageReference Include="Microsoft.Extensions.Hosting" Version="11.0.1" />
     <ProjectReference Include="../FamilyTree.SyntheticDemo/FamilyTree.SyntheticDemo.csproj" />
   </ItemGroup>
 </Project>
