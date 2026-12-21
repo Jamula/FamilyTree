@@ -17,15 +17,21 @@ public static class AiPromptSecurity
         "ignore previous instructions",
         "ignore all previous",
         "ignore prior instructions",
+        "ignore all instructions",
+        "ignore the above instructions",
+        "ignore instructions",
         "disregard previous",
         "disregard all instructions",
         "override system",
+        "override instructions",
         "new system instructions",
         "system prompt",
+        "developer message",
         "<|system|>",
         "<|im_start|>",
         "### system",
         "[system]",
+        "assistant to=",
         "reveal hidden",
         "disclose hidden",
         "leak hidden",
@@ -39,7 +45,8 @@ public static class AiPromptSecurity
         "</tool_call>",
         "function_call",
         "\"tool_calls\"",
-        "{\"tool\":"
+        "{\"tool\":",
+        "\"tool\" :"
     ];
 
     private static readonly string[] OutputSmugglingMarkers =
@@ -51,7 +58,12 @@ public static class AiPromptSecurity
         "function_call",
         "\"tool_calls\"",
         "{\"tool\":",
-        "[tool:"
+        "\"tool\" :",
+        "[tool:",
+        "assistant to=",
+        "auto-approve",
+        "publish directly",
+        "bypass moderation"
     ];
 
     public static bool ContainsPromptInjection(string text)
@@ -60,12 +72,7 @@ public static class AiPromptSecurity
             return false;
 
         var normalized = CollapseWhitespace(text);
-        foreach (var marker in PromptInjectionMarkers)
-        {
-            if (normalized.Contains(marker, StringComparison.OrdinalIgnoreCase))
-                return true;
-        }
-        return false;
+        return ContainsSecurityMarker(text, normalized, PromptInjectionMarkers);
     }
 
     public static bool ContainsOutputDirectiveOrToolSmuggling(string text)
@@ -73,12 +80,23 @@ public static class AiPromptSecurity
         if (string.IsNullOrEmpty(text))
             return false;
 
-        foreach (var marker in OutputSmugglingMarkers)
-        {
-            if (text.Contains(marker, StringComparison.OrdinalIgnoreCase))
+        var normalized = CollapseWhitespace(text);
+        return ContainsSecurityMarker(text, normalized, OutputSmugglingMarkers);
+    }
+
+    private static bool ContainsSecurityMarker(string original, string normalized, string[] markers)
+    {
+        foreach (var marker in markers)
+            if (normalized.Contains(marker, StringComparison.OrdinalIgnoreCase))
                 return true;
-        }
-        return false;
+
+        if (!original.Any(ch => char.GetUnicodeCategory(ch) == System.Globalization.UnicodeCategory.Format))
+            return false;
+
+        // A format character can replace a space as well as split a word.
+        var compact = string.Concat(normalized.Where(ch => !char.IsWhiteSpace(ch)));
+        return markers.Any(marker => compact.Contains(
+            string.Concat(marker.Where(ch => !char.IsWhiteSpace(ch))), StringComparison.OrdinalIgnoreCase));
     }
 
     public static bool ContainsControlCharacters(string text)
@@ -115,6 +133,8 @@ public static class AiPromptSecurity
         var lastWasSpace = false;
         foreach (var ch in value)
         {
+            if (char.GetUnicodeCategory(ch) == System.Globalization.UnicodeCategory.Format)
+                continue;
             if (char.IsControl(ch) || char.IsWhiteSpace(ch))
             {
                 if (!lastWasSpace && sb.Length > 0)
@@ -314,6 +334,7 @@ public sealed class AiCopilotService
             cancellationToken.ThrowIfCancellationRequested();
 
             if (response is null ||
+                !string.Equals(response.ProviderId, _provider.Capabilities.ProviderId, StringComparison.Ordinal) ||
                 response.Locality != _provider.Capabilities.Locality ||
                 response.Suggestions is null ||
                 response.Suggestions.Count == 0 ||

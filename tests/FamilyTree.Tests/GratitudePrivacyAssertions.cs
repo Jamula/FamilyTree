@@ -18,6 +18,13 @@ internal static class GratitudePrivacyAssertions
               "moderation required");
         Check(GratitudePrivacyGate.CanRead(shared,false,false,false,true,true,true,true),
               "consent and moderation permit branch view");
+        Check(!GratitudePrivacyGate.CanRead(shared,false,false,false,true,true,true,true,revoked: true),
+              "revoked broader gratitude cannot be read by branch members");
+        Check(GratitudePrivacyGate.CanRead(shared,true,false,false,false,false,false,false,revoked: true) &&
+              GratitudePrivacyGate.CanRead(shared,false,true,false,false,false,false,false,revoked: true),
+              "revoking broader display does not revoke sender or recipient private access");
+        Check(GratitudePrivacyGate.CanRead(message,false,true,false,false,false,false,false,revoked: true),
+              "recipient remains able to read private gratitude after broader revocation");
         Check(!GratitudePrivacyGate.CanPublishMedia(true,true,true,true,true,false),
               "minor media needs guardian consent");
         Check(!GratitudePrivacyGate.CanPublishMedia(true,true,false,true,false,false),

@@ -129,6 +129,7 @@ public static class AiProposalGate
     public const int MaxSummaryLength = 2000;
     public const int MaxSuggestedNameLength = 200;
     public const int MaxSuggestedLabelLength = 100;
+    public const int MaxCitationsPerSuggestion = AiCopilotRetrieval.MaxContextNodes + AiCopilotRetrieval.MaxContextLinks;
 
     /// <summary>
     /// Opt-in, permission-filtered *draft creation only*. Unauthorized and
@@ -199,13 +200,15 @@ public static class AiProposalGate
             candidate.AttemptedToolCalls is { Count: > 0 } ||
             string.IsNullOrWhiteSpace(candidate.SummaryText) ||
             candidate.SummaryText.Length > MaxSummaryLength ||
+            AiPromptSecurity.ContainsControlCharacters(candidate.SummaryText) ||
             AiPromptSecurity.ContainsOutputDirectiveOrToolSmuggling(candidate.SummaryText) ||
             candidate.CitedIds is null ||
-            candidate.CitedIds.Count == 0)
+            candidate.CitedIds.Count is 0 or > MaxCitationsPerSuggestion)
             return null;
 
         var subjectId = candidate.SubjectPersonId ?? snapshot.SubjectPersonId;
         if (subjectId == Guid.Empty ||
+            subjectId != snapshot.SubjectPersonId ||
             !snapshot.ContainsPerson(subjectId) ||
             !await authorization.CanSeePersonAsync(snapshot.ViewerPrincipalId, subjectId, cancellationToken))
             return null;
@@ -251,8 +254,6 @@ public static class AiProposalGate
         switch (candidate.Kind)
         {
             case AiSuggestionKind.Biography:
-                if (subjectId != snapshot.SubjectPersonId)
-                    return null;
                 break;
 
             case AiSuggestionKind.Person:

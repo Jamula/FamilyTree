@@ -21,6 +21,16 @@ internal static class MemberContributionAssertions
             "contributor can read private submission text");
         Deny(() => story.RevealToTrustedSubmitter(moderator),
             "unrelated principal cannot read private submission text");
+        Check(story.RevealForModeration(moderator, family, true) == privateText,
+            "independent family moderator can preview pending narrative");
+        Deny(() => story.RevealForModeration(Guid.Empty, family, true),
+            "empty moderator cannot preview narrative");
+        Deny(() => story.RevealForModeration(contributor, family, true),
+            "contributor cannot preview as its own moderator");
+        Deny(() => story.RevealForModeration(moderator, Guid.NewGuid(), true),
+            "cross-family moderator cannot preview narrative");
+        Deny(() => story.RevealForModeration(moderator, family, false),
+            "unprivileged moderator cannot preview narrative");
         Deny(() => story.Review(contributor, family, true, true),
             "contributor cannot self-review");
         Deny(() => story.Review(moderator, Guid.NewGuid(), true, true),
@@ -31,12 +41,22 @@ internal static class MemberContributionAssertions
         var approvedStory = story.Review(moderator, family, true, true);
         Check(approvedStory.Status == MemberContributionStatus.Approved,
             "verified moderator can approve a contribution");
-        Deny(() => approvedStory.Review(moderator, family, true, false),
-            "reviewed contribution cannot be reviewed again");
-
         var photo = MemberContribution.Submit(family, contributor, subject,
             MemberContributionKind.Photo, null, Guid.NewGuid());
         var approvedPhoto = photo.Review(moderator, family, true, true);
+        Check(approvedStory.CanPublishStoryOrEvent(true, true, false, false) &&
+              approvedStory.CanPublishStoryOrEvent(true, true, true, true) &&
+              !approvedStory.CanPublishStoryOrEvent(false, true, true, true) &&
+              !approvedStory.CanPublishStoryOrEvent(true, false, true, true) &&
+              !approvedStory.CanPublishStoryOrEvent(true, true, true, false) &&
+              !story.CanPublishStoryOrEvent(true, true, false, false) &&
+              !approvedPhoto.CanPublishStoryOrEvent(true, true, false, false),
+            "only approved stories/events require subject and viewer permissions plus minor consent");
+        Deny(() => approvedStory.RevealForModeration(moderator, family, true),
+            "moderator preview is unavailable after approval");
+        Deny(() => approvedStory.Review(moderator, family, true, false),
+            "reviewed contribution cannot be reviewed again");
+
         Check(approvedPhoto.CanPublishMedia(true, true, true, false, false),
             "approved photo requires valid consent and viewer permission");
         Check(!approvedPhoto.CanPublishMedia(subjectConsentVerified: false,
@@ -59,6 +79,8 @@ internal static class MemberContributionAssertions
         var rejectedPhoto = photo.Review(moderator, family, true, false);
         Check(!rejectedPhoto.CanPublishMedia(true, true, true, false, false),
             "rejected photo cannot be published");
+        Deny(() => rejectedPhoto.RevealForModeration(moderator, family, true),
+            "moderator preview is unavailable after rejection");
 
         var serialized = System.Text.Json.JsonSerializer.Serialize(story);
         Check(!serialized.Contains(privateText, StringComparison.Ordinal) &&
