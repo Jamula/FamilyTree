@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
+import { readFile } from 'node:fs/promises';
+import { basename } from 'node:path';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { parseArgs, runCli } from '../../tools/engineering-factory/cli.mjs';
@@ -42,10 +44,187 @@ test('CLI help and unknown command return expected exit codes', async () => {
   const h = captureIo();
   assert.equal(await runCli(['help'], h.io), 0);
   assert.match(h.out.join('\n'), /Usage:/);
+  assert.match(h.out.join('\n'), /readiness/);
 
   const u = captureIo();
   assert.equal(await runCli(['bogus'], u.io), 2);
   assert.match(u.err.join('\n'), /unknown command/);
+});
+
+test('CLI readiness verifies the checked-in disabled, pinned consumer wiring offline', async () => {
+  const calls = [];
+  const run = captureIo({
+    fetch: () => { throw new Error('READINESS_MUST_NOT_USE_NETWORK'); },
+    readdir: async directory => {
+      calls.push(directory);
+      return [
+        'ci.yml',
+        'softwarefactory-shadow-replay.yml',
+        'softwarefactory-automode-enqueue.yml',
+        'softwarefactory-board-pages.yml',
+        'softwarefactory-kpi-telemetry.yml'
+      ];
+    },
+    readFile: async (file, encoding) => {
+      calls.push(basename(file));
+      return readFile(file, encoding);
+    }
+  });
+  assert.equal(await runCli(['readiness'], run.io), 0);
+  const report = JSON.parse(run.out.join('\n'));
+  assert.equal(report.command, 'readiness');
+  assert.equal(report.repository, 'Jamula/FamilyTree');
+  assert.equal(report.ok, true);
+  assert.equal(report.ready, false);
+  assert.equal(report.mutationsExecuted, 0);
+  assert.deepEqual(report.policy, {
+    mode: 'disabled',
+    killSwitch: true,
+    maxSpendUsd: 0,
+    checks: [{ name: 'build-test', appId: 15368 }],
+    coverage: { line: 95, branch: 90 }
+  });
+  assert.equal(Object.keys(report.workflows).length, 4);
+  for (const workflow of Object.values(report.workflows)) {
+    assert.equal(workflow.ok, true);
+    assert.equal(workflow.pinned, true);
+    assert.equal(workflow.ref, 'e4f970140a047d2231da93d0417f4841b87ea589');
+    assert.equal(workflow.enabled, false);
+    assert.equal(workflow.manualOnly, true);
+    assert.equal(workflow.inputsValid, true);
+  }
+  assert.deepEqual(report.blockers.map(blocker => blocker.id), [
+    'CONSUMER_DISABLED', 'UPSTREAM_M01', 'SPELLBOOK_SEQUENCE', 'ORG_SETTINGS_UNVERIFIED', 'PROVIDER_AUTHORIZATION_UNVERIFIED'
+  ]);
+  assert.ok(report.blockers.every(blocker => blocker.owner && blocker.action));
+  assert.deepEqual(calls, [
+    'softwarefactory-policy.json',
+    '.github/workflows',
+    'softwarefactory-shadow-replay.yml',
+    'softwarefactory-automode-enqueue.yml',
+    'softwarefactory-board-pages.yml',
+    'softwarefactory-kpi-telemetry.yml'
+  ]);
+
+  const subprocess = await execFileAsync(process.execPath, [cliPath, 'readiness']);
+  assert.deepEqual(JSON.parse(subprocess.stdout), report);
+});
+
+const workflowNames = [
+  'softwarefactory-shadow-replay.yml',
+  'softwarefactory-automode-enqueue.yml',
+  'softwarefactory-board-pages.yml',
+  'softwarefactory-kpi-telemetry.yml'
+];
+
+async function readinessFixture({ policy = null, workflow = {}, files = workflowNames, directoryError = null } = {}) {
+  const source = new Map();
+  const realPolicy = await readFile(repoPolicyPath, 'utf8');
+  for (const name of workflowNames) {
+    const path = new URL(`../../.github/workflows/${name}`, import.meta.url);
+    source.set(name, await readFile(path, 'utf8'));
+  }
+  return captureIo({
+    readdir: async () => {
+      if (directoryError) throw directoryError;
+      return files;
+    },
+    readFile: async path => {
+      const name = basename(path);
+      if (name === 'softwarefactory-policy.json') {
+        if (policy instanceof Error) throw policy;
+        return policy ?? realPolicy;
+      }
+      const replacement = workflow[name];
+      if (replacement instanceof Error) throw replacement;
+      return replacement === undefined ? source.get(name) : replacement(source.get(name));
+    }
+  });
+}
+
+test('CLI readiness reports exact unsafe policy and workflow contracts without mutation', async () => {
+  const policyVariants = [
+    ['invalid JSON', 'not-json', 'POLICY_READ_FAILED'],
+    ['missing policy', Object.assign(new Error('missing'), { code: 'ENOENT' }), 'POLICY_READ_FAILED'],
+    ['invalid schema', '{}', 'POLICY_CONTRACT_INVALID'],
+    ['enabled', JSON.stringify({ ...JSON.parse(await readFile(repoPolicyPath, 'utf8')), mode: 'shadow' }), 'POLICY_CONTRACT_INVALID'],
+    ['spend cap', JSON.stringify({ ...JSON.parse(await readFile(repoPolicyPath, 'utf8')), maxSpendUsd: 1 }), 'POLICY_CONTRACT_INVALID']
+  ];
+  for (const [name, policy, blocker] of policyVariants) {
+    const run = await readinessFixture({ policy });
+    assert.equal(await runCli(['readiness'], run.io), 1, name);
+    const report = JSON.parse(run.out.join('\n'));
+    assert.equal(report.ok, false, name);
+    assert.equal(report.ready, false, name);
+    assert.equal(report.mutationsExecuted, 0, name);
+    assert.ok(report.blockers.some(entry => entry.id === blocker), name);
+  }
+
+  const workflowVariants = [
+    ['untrusted ref', name => name.replaceAll('e4f970140a047d2231da93d0417f4841b87ea589', 'main')],
+    ['missing disabled condition', name => name.replace('if: ${{ false }}', '')],
+    ['enabled job', name => name.replace('if: ${{ false }}', 'if: ${{ true }}')],
+    ['automatic trigger', name => name.replace('  workflow_dispatch:', '  workflow_dispatch:\n  pull_request:')],
+    ['duplicate trigger', name => `${name}\non:\n  push:\n`],
+    ['wrong upstream workflow', name => name.replace('shadow-tests.yml', 'arbitrary.yml')],
+    ['wrong job', name => name.replace('  replay:', '  unrelated:')],
+    ['duplicate job', name => `${name}  other:\n    if: \${{ false }}\n`],
+    ['read error', Object.assign(new Error('denied'), { code: 'EACCES' })]
+  ];
+  for (const [name, transform] of workflowVariants) {
+    const run = await readinessFixture({ workflow: { [workflowNames[0]]: transform } });
+    assert.equal(await runCli(['readiness'], run.io), 1, name);
+    const report = JSON.parse(run.out.join('\n'));
+    assert.equal(report.workflows[workflowNames[0]].ok, false, name);
+    assert.equal(report.mutationsExecuted, 0, name);
+    assert.ok(report.blockers.some(entry => entry.action.includes(workflowNames[0])), name);
+  }
+
+  const unsafeInputs = await readinessFixture({
+    workflow: {
+      [workflowNames[1]]: text => text.replace('enabled: false', 'enabled: true'),
+      [workflowNames[2]]: text => text.replace('policy_path: .github/softwarefactory-policy.json', 'policy_path: attacker.json'),
+      [workflowNames[3]]: text => text.replace('share_with_software_factory: false', 'share_with_software_factory: true')
+    }
+  });
+  assert.equal(await runCli(['readiness'], unsafeInputs.io), 1);
+  const unsafeReport = JSON.parse(unsafeInputs.out.join('\n'));
+  for (const file of workflowNames.slice(1)) assert.equal(unsafeReport.workflows[file].inputsValid, false);
+
+  const badFactoryRef = await readinessFixture({
+    workflow: {
+      [workflowNames[1]]: text => text.replace('factory_ref: e4f970140a047d2231da93d0417f4841b87ea589', 'factory_ref: main')
+    }
+  });
+  assert.equal(await runCli(['readiness'], badFactoryRef.io), 1);
+  assert.equal(JSON.parse(badFactoryRef.out.join('\n')).workflows[workflowNames[1]].inputsValid, false);
+
+  const mismatched = await readinessFixture({
+    workflow: { [workflowNames[1]]: text => text.replaceAll('e4f970140a047d2231da93d0417f4841b87ea589', 'f'.repeat(40)) }
+  });
+  assert.equal(await runCli(['readiness'], mismatched.io), 1);
+  assert.ok(JSON.parse(mismatched.out.join('\n')).blockers.some(entry => entry.id === 'WORKFLOW_PINS_MISMATCH'));
+});
+
+test('CLI readiness fails closed for missing, unexpected, or unreadable wiring and invalid flags', async () => {
+  const missing = await readinessFixture({ files: workflowNames.slice(1) });
+  assert.equal(await runCli(['readiness'], missing.io), 1);
+  assert.ok(JSON.parse(missing.out.join('\n')).blockers.some(entry => entry.id === 'WORKFLOW_MISSING'));
+
+  const extra = await readinessFixture({ files: [...workflowNames, 'softwarefactory-extra.yml'] });
+  assert.equal(await runCli(['readiness'], extra.io), 1);
+  assert.ok(JSON.parse(extra.out.join('\n')).blockers.some(entry => entry.id === 'UNEXPECTED_WORKFLOW'));
+
+  const denied = await readinessFixture({ directoryError: Object.assign(new Error('denied'), { code: 'EACCES' }) });
+  assert.equal(await runCli(['readiness'], denied.io), 1);
+  assert.ok(JSON.parse(denied.out.join('\n')).blockers.some(entry => entry.id === 'WORKFLOWS_READ_FAILED'));
+
+  const input = captureIo({ readFile: async () => { throw new Error('unexpected'); } });
+  assert.equal(await runCli(['readiness', '--policy'], input.io), 2);
+  assert.equal(await runCli(['readiness', '--workflows'], input.io), 2);
+
+  const overridden = await readinessFixture();
+  assert.equal(await runCli(['readiness', '--policy', 'custom/softwarefactory-policy.json', '--workflows', 'custom/workflows'], overridden.io), 0);
 });
 
 test('CLI validate-policy validates example policies, repo policy, and rejects invalid policies', async () => {
