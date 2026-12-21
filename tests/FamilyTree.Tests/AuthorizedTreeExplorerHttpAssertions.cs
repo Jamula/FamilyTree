@@ -166,8 +166,20 @@ internal static class AuthorizedTreeExplorerHttpAssertions
             Check(searchedBody.Contains(">Center on Fictional Child</a></td>", StringComparison.Ordinal) &&
                 !searchedBody.Contains(">Center on Fictional Partner</a></td>", StringComparison.Ordinal) &&
                 searchedBody.Contains("href='#visible-people'", StringComparison.Ordinal) &&
-                searchedBody.Contains("id='visible-people' tabindex='-1'", StringComparison.Ordinal),
-                "search filters only the already authorized visible list");
+                searchedBody.Contains("id='visible-people' tabindex='-1'", StringComparison.Ordinal) &&
+                searchedBody.Contains("&amp;search=Child", StringComparison.Ordinal),
+                "search filters only the already authorized visible list and survives recenter links");
+            using var spacedSearch = await client.GetAsync(baseUrl + "&search=Fictional%20Child");
+            var spacedBody = await spacedSearch.Content.ReadAsStringAsync();
+            Check(spacedBody.Contains("&amp;search=Fictional%20Child", StringComparison.Ordinal) &&
+                spacedBody.Contains("aria-label='Center on Fictional Center' aria-current='true'", StringComparison.Ordinal),
+                "search terms are encoded in SVG and list recenter links and current center is marked");
+            using var emptySearch = await client.GetAsync(baseUrl + "&search=not-matched");
+            var emptyBody = await emptySearch.Content.ReadAsStringAsync();
+            Check(emptyBody.Contains("No visible people matched this search.", StringComparison.Ordinal) &&
+                emptyBody.Contains("role='status'", StringComparison.Ordinal) &&
+                emptyBody.Contains("Fictional Center", StringComparison.Ordinal),
+                "empty search is announced without hiding the authorized diagram");
             using var dangling = await client.GetAsync(
                 "/test-tree-dangling?center=" + DanglingReader.CenterId);
             var danglingBody = await dangling.Content.ReadAsStringAsync();

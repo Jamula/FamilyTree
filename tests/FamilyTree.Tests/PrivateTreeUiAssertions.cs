@@ -43,6 +43,10 @@ internal static class PrivateTreeUiAssertions
             depthEight.Contains("Update depth</button>", StringComparison.Ordinal) &&
             depthEight.Contains(":focus-visible", StringComparison.Ordinal),
             "depth eight exposes keyboard-operable recenter buttons and labelled depth controls");
+        Ensure(Regex.Matches(depthEight, "id='current-center'").Count == 1 &&
+            depthEight.Contains("id='current-center' tabindex='-1' autofocus", StringComparison.Ordinal) &&
+            Regex.Matches(depthEight, "name='query'").Count == 1,
+            "tree recenter focuses the named current center and renders one search form");
         var neighbor = Guid.Parse("00000000-0000-0000-0000-000000000008");
         var descendant = Guid.Parse("00000000-0000-0000-0000-00000000000a");
         var edgeToCenter = Guid.Parse("10000000-0000-0000-0000-000000000008");
@@ -71,6 +75,14 @@ internal static class PrivateTreeUiAssertions
             html.Contains(".skip:focus{position:static}", StringComparison.Ordinal) &&
             html.Contains("min-height:44px;min-width:44px", StringComparison.Ordinal),
             "skip link precedes the diagram and touch targets stay at least 44px");
+        var search = PrivateTreeRoutes.RenderWorkspace(
+            new PrivateTreeApiStatus(true, [], true), "token", FamilyId, BranchId,
+            "Synthetic", [], 1, 1, tree: CreateKeyboardLeakTree());
+        Ensure(search.Contains("value='Synthetic'", StringComparison.Ordinal) &&
+            search.Contains("autofocus>No authorized people matched this search.", StringComparison.Ordinal) &&
+            !search.Contains("id='current-center' tabindex='-1' autofocus", StringComparison.Ordinal) &&
+            Regex.Matches(search, "name='query'").Count == 1,
+            "search preserves its text and focuses the result without stealing focus to the restored tree");
         Ensure(!html.Contains("Use a person link", StringComparison.Ordinal) &&
             html.Contains("no person links", StringComparison.Ordinal) &&
             html.Contains("aria-describedby='diagram-instructions'", StringComparison.Ordinal) &&

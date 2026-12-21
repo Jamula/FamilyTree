@@ -85,12 +85,14 @@ public static class SyntheticTreeExplorer
         html.Append(" through center links, and touch users can tap links.");
         html.Append(" The table is an accessible alternative to pan/zoom.</p></details>");
         html.Append(FictionalSvgTree.Render(tree, options));
-        html.Append("<h2 id='visible-people'>Visible fictional people</h2>");
+        html.Append("<h2 id='visible-people' tabindex='-1'>Visible fictional people</h2>");
         html.Append("<table><caption>Keyboard-accessible generation list</caption><thead>");
         html.Append("<tr><th scope='col'>Person</th><th scope='col'>Relative generation</th></tr></thead><tbody>");
         foreach (var node in tree?.Nodes ?? Array.Empty<PersonTreeNode>())
         {
-            html.Append("<tr><td><a href='/demo?center=").Append(node.Person.Id.ToString("D"))
+            var current = node.Person.Id == center;
+            html.Append(current ? "<tr aria-current='true'><td>" : "<tr><td>");
+            html.Append("<a href='/demo?center=").Append(node.Person.Id.ToString("D"))
                 .Append("&amp;above=").Append(options.GenerationsAbove)
                 .Append("&amp;below=").Append(options.GenerationsBelow)
                 .Append("&amp;spouses=").Append(options.Spouses ? "yes" : "no")
@@ -98,14 +100,52 @@ public static class SyntheticTreeExplorer
                 .Append("&amp;social=").Append(options.SocialConnections ? "yes" : "no")
                 .Append("'>Center on ")
                 .Append(WebUtility.HtmlEncode(node.Person.DisplayName))
-                .Append("</a></td><td>").Append(node.Generation).Append("</td></tr>");
+                .Append("</a>");
+            if (current)
+                html.Append(" (current center)");
+            html.Append("</td><td>").Append(node.Generation).Append("</td></tr>");
         }
-        html.Append("</tbody></table><p><small>Visible relationship links: ");
+        html.Append("</tbody></table>");
+        AppendVisibleRelationships(html, tree);
+        html.Append("<p><small>Visible relationship links: ");
         html.Append(tree?.Relationships.Count ?? 0).Append("; inferred sibling connections: ");
         html.Append(tree?.InferredSiblingConnections.Count ?? 0).Append(".</small></p>");
         html.Append("<p><a href='/demo/workbench'>Try local fictional editing and review</a></p>");
         html.Append("<p><a href='/'>Return to landing page</a></p></main></body></html>");
         return html.ToString();
+
+        static void AppendVisibleRelationships(StringBuilder html, PersonTreeProjection? tree)
+        {
+            var names = (tree?.Nodes ?? []).ToDictionary(node => node.Person.Id,
+                node => node.Person.DisplayName);
+            html.Append("<h2 id='visible-relationships'>Visible fictional relationships</h2>")
+                .Append("<table><caption>Relationships among visible fictional people; a text alternative to diagram lines.</caption>")
+                .Append("<thead><tr><th scope='col'>Kind</th><th scope='col'>From</th><th scope='col'>To</th></tr></thead><tbody>");
+            var wrote = false;
+            foreach (var edge in tree?.Relationships ?? [])
+            {
+                if (!names.TryGetValue(edge.FromPersonId, out var from) ||
+                    !names.TryGetValue(edge.ToPersonId, out var to))
+                    continue;
+                wrote = true;
+                html.Append("<tr><td>").Append(edge.Kind).Append("</td><td>")
+                    .Append(WebUtility.HtmlEncode(from)).Append("</td><td>")
+                    .Append(WebUtility.HtmlEncode(to)).Append("</td></tr>");
+            }
+            foreach (var connection in tree?.InferredSiblingConnections ?? [])
+            {
+                if (!names.TryGetValue(connection.FirstPersonId, out var first) ||
+                    !names.TryGetValue(connection.SecondPersonId, out var second))
+                    continue;
+                wrote = true;
+                html.Append("<tr><td>Inferred sibling</td><td>")
+                    .Append(WebUtility.HtmlEncode(first)).Append("</td><td>")
+                    .Append(WebUtility.HtmlEncode(second)).Append("</td></tr>");
+            }
+            if (!wrote)
+                html.Append("<tr><td colspan='3'>No visible relationships.</td></tr>");
+            html.Append("</tbody></table>");
+        }
 
         void Toggle(string key, string label, bool selected)
         {

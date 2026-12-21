@@ -42,8 +42,20 @@ internal static class FictionalWorkbenchHttpAssertions
             Check(explorer.StatusCode == HttpStatusCode.OK &&
                   body.Contains("Fictional family explorer",StringComparison.Ordinal) &&
                   body.Contains("Center on ",StringComparison.Ordinal) &&
-                  body.Contains("Try local fictional editing and review",StringComparison.Ordinal),
+                  body.Contains("Try local fictional editing and review",StringComparison.Ordinal) &&
+                  body.Contains("id='visible-people' tabindex='-1'", StringComparison.Ordinal) &&
+                  body.Contains("id='visible-relationships'", StringComparison.Ordinal) &&
+                  body.Contains("aria-current='true'", StringComparison.Ordinal),
                 "fictional explorer recenter and option toggles rendered");
+        }
+        using (var centerOnly = await client.GetAsync("/demo?above=0&below=0&spouses=no&siblings=no&social=no"))
+        {
+            var body = await centerOnly.Content.ReadAsStringAsync();
+            Check(body.Contains(" (current center)", StringComparison.Ordinal) &&
+                body.Contains("No visible relationships.", StringComparison.Ordinal) &&
+                Regex.Matches(body, "<tr aria-current='true'>").Count == 1 &&
+                Regex.Matches(body, "<tr(?: aria-current='true')?>\\s*<td><a href=").Count == 1,
+                "fictional center-only view identifies the center and announces no visible relationships");
         }
         using (var invalid = await client.GetAsync("/demo?center=invalid&above=99&below=-3&social=no"))
         {
