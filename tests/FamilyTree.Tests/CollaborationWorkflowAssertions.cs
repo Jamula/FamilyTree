@@ -216,9 +216,46 @@ internal static class CollaborationWorkflowAssertions
         Check(!partialConsent.CanView(viewer, family, branch, false, true, true),
             "photo fails closed without media-owner consent");
         var fullPhotoConsent = partialConsent.UpdateConsent(moderator, family, branch, true, true, true, false);
-        Check(fullPhotoConsent.RevealPayload(viewer, family, branch, false, true, true).Media == media,
-            "approved photo with full consent is viewable");
-        VerifyPhotoMediaConsentWithdrawal(fullPhotoConsent, media, family, branch, moderator, contributor, viewer);
+        Expect<UnauthorizedAccessException>(() => fullPhotoConsent.RevealPayload(viewer, family, branch, false, true, true),
+            "approved consented photo stays hidden until a trusted scan is clean");
+        var scanner = Guid.NewGuid();
+        Expect<UnauthorizedAccessException>(() => fullPhotoConsent.RecordMediaScan(contributor, family, branch, true, MediaScanVerdict.Clean),
+            "contributor cannot self-attest a media scan");
+        Expect<UnauthorizedAccessException>(() => fullPhotoConsent.RecordMediaScan(scanner, otherFamily, branch, true, MediaScanVerdict.Clean),
+            "cross-family scanner cannot record a media scan");
+        Expect<UnauthorizedAccessException>(() => fullPhotoConsent.RecordMediaScan(scanner, family, branch, false, MediaScanVerdict.Clean),
+            "untrusted scanner cannot record a media scan");
+        Expect<ArgumentException>(() => fullPhotoConsent.RecordMediaScan(scanner, family, branch, true, MediaScanVerdict.Unscanned),
+            "scan update requires a clean or rejected verdict");
+        var rejectedScan = fullPhotoConsent.RecordMediaScan(scanner, family, branch, true, MediaScanVerdict.Rejected);
+        Expect<UnauthorizedAccessException>(() => rejectedScan.RevealPayload(viewer, family, branch, false, true, true),
+            "rejected media scan blocks an otherwise authorized branch viewer");
+        Check(rejectedScan.RevealPayload(contributor, family, branch, false, false, false).Media == media,
+            "rejected scan preserves contributor access to the descriptor");
+        var scannedPhoto = fullPhotoConsent.RecordMediaScan(scanner, family, branch, true, MediaScanVerdict.Clean);
+        Check(scannedPhoto.Consent.MediaScan == MediaScanVerdict.Clean &&
+            scannedPhoto.RevealPayload(viewer, family, branch, false, true, true).Media == media,
+            "clean trusted scan permits protected photo access");
+        var subjectWithdrawn = scannedPhoto.UpdateConsent(moderator, family, branch, true, false, true, false);
+        Expect<UnauthorizedAccessException>(() => subjectWithdrawn.RevealPayload(viewer, family, branch, false, true, true),
+            "withdrawing subject consent blocks a scanned photo");
+        VerifyPhotoMediaConsentWithdrawal(scannedPhoto, media, family, branch, moderator, contributor, viewer);
+
+        var adultStory = SourcedContribution.Submit(
+            family, branch, contributor, subject, MemberContributionKind.Story,
+            "Fictional creek story", "Fictional notebook", null, subjectIsMinor: false, null, BaseTime)
+            .Review(moderator, family, branch, true, true, BaseTime.AddMinutes(1));
+        Check(!adultStory.CanView(viewer, family, branch, false, true, true),
+            "approved story stays hidden without subject consent");
+        var visibleStory = adultStory.UpdateConsent(moderator, family, branch, true, true, false, false);
+        Check(visibleStory.RevealPayload(viewer, family, branch, false, true, true).PrivateDetails == "Fictional creek story" &&
+            visibleStory.Consent.MediaScan == MediaScanVerdict.Unscanned,
+            "approved adult story is readable without a media scan");
+        Expect<UnauthorizedAccessException>(() => visibleStory.RecordMediaScan(scanner, family, branch, true, MediaScanVerdict.Clean),
+            "stories do not accept media scan verdicts");
+        var rejectedPhoto = photo.Review(moderator, family, branch, true, false, BaseTime.AddMinutes(2));
+        Expect<UnauthorizedAccessException>(() => rejectedPhoto.RecordMediaScan(scanner, family, branch, true, MediaScanVerdict.Clean),
+            "rejected photo cannot receive a media scan");
 
         // Revocation by contributor and by moderator
         Expect<UnauthorizedAccessException>(() => fullPhotoConsent.Revoke(Guid.Empty, family, branch, true, BaseTime), "empty revoker");
@@ -396,6 +433,12 @@ internal static class CollaborationWorkflowAssertions
             !approved.CanRead(member, family, branch, false) &&
             approved.RevealMessage(member, family, branch, true) == message,
             "approved gratitude displays to authorized branch members");
+        var repeatedConsent = approved.GrantConsent(sender, family, branch, requestBroaderDisplay: false, BaseTime.AddMinutes(6).AddSeconds(30));
+        Check(repeatedConsent.Visibility == Visibility.BranchMembers &&
+            repeatedConsent.ModerationStatus == GratitudeModerationStatus.Approved &&
+            repeatedConsent.ModeratorPrincipalId == moderator &&
+            repeatedConsent.RevealMessage(member, family, branch, true) == message,
+            "repeated consent does not withdraw approved broader display");
 
         // Revocation by recipient, sender, and moderator
         Expect<UnauthorizedAccessException>(() => approved.RevokeDisplay(Guid.Empty, family, branch, true, BaseTime), "empty revoker");
@@ -641,6 +684,15 @@ internal static class CollaborationWorkflowAssertions
 
         // Feedback lifecycle, moderator read & serialization
         var fbJson = JsonSerializer.Serialize(fb1);
+        var receipt = fb1.CreateReceipt();
+        var receiptJson = JsonSerializer.Serialize(receipt);
+        Check(receipt.ReceiptId == fb1.Id && receipt.Topic == FeedbackTopic.Usability &&
+            receipt.Severity == FeedbackSeverity.Medium && receipt.Status == FeedbackWorkflowStatus.Submitted &&
+            !receiptJson.Contains("Tree zoom", StringComparison.Ordinal) &&
+            !receiptJson.Contains(family.ToString(), StringComparison.Ordinal) &&
+            !receiptJson.Contains(member1.ToString(), StringComparison.Ordinal) &&
+            !receiptJson.Contains(branch.ToString(), StringComparison.Ordinal),
+            "feedback receipt exposes only id, topic, severity, and status");
         Check(!fbJson.Contains("Tree zoom button", StringComparison.Ordinal) &&
             typeof(CollaborationFeedbackEntry).GetConstructors().Length == 0,
             "feedback private text is never serialized");
@@ -796,6 +848,15 @@ internal static class CollaborationWorkflowAssertions
                 store.UpdateContributionConsent(familyA, branchA, photoId, moderator, true,
                     subjectConsentVerified: true, mediaOwnerConsentVerified: true, guardianConsentVerified: false,
                     BaseTime.AddMinutes(2));
+                var beforeScan = store.ListVisibleContributions(familyA, branchA, viewer, false, true, true);
+                Check(beforeScan.Count == 1 && beforeScan[0].Metadata.Kind == MemberContributionKind.Story,
+                    "unscanned photo is excluded from branch listing");
+                var scanner = Guid.NewGuid();
+                Expect<UnauthorizedAccessException>(() => store.RecordContributionMediaScan(
+                    familyA, branchA, photoId, contributor, true, MediaScanVerdict.Clean, BaseTime.AddMinutes(2)),
+                    "persisted scan rejects contributor self-attestation");
+                store.RecordContributionMediaScan(
+                    familyA, branchA, photoId, scanner, true, MediaScanVerdict.Clean, BaseTime.AddMinutes(3));
 
                 store.ReviewContribution(familyA, branchA, rejectedId, moderator, true, false, BaseTime.AddMinutes(1));
 
@@ -874,6 +935,12 @@ internal static class CollaborationWorkflowAssertions
                 var (loadedGrat, loadedMsg) = reopened.ReadGratitude(familyA, branchA, gratitudeId, viewer, true);
                 Check(loadedGrat.Visibility == Visibility.BranchMembers && loadedMsg == gratitudeSecret,
                     "approved gratitude survives restart");
+                var regranted = reopened.GrantGratitudeConsent(
+                    familyA, branchA, gratitudeId, contributor, false, BaseTime.AddMinutes(4));
+                Check(regranted.Visibility == Visibility.BranchMembers &&
+                    regranted.ModerationStatus == GratitudeModerationStatus.Approved &&
+                    regranted.ModeratorPrincipalId == moderator,
+                    "repeated consent does not withdraw persisted broader gratitude");
                 Expect<UnauthorizedAccessException>(() => reopened.ReadGratitude(familyB, branchA, gratitudeId, viewer, true), "cross-family gratitude denied");
                 Expect<UnauthorizedAccessException>(() => reopened.ReadGratitude(familyA, branchB, gratitudeId, viewer, true), "cross-branch gratitude denied");
                 Expect<UnauthorizedAccessException>(() => reopened.ReadGratitude(familyA, branchA, rejectedGratitudeId, viewer, true), "rejected gratitude stays private");
@@ -900,7 +967,9 @@ internal static class CollaborationWorkflowAssertions
                     !payload.Body.Contains("Oakridge", StringComparison.OrdinalIgnoreCase) &&
                     !payload.Body.Contains("Avery", StringComparison.OrdinalIgnoreCase) &&
                     !payload.Body.Contains("avery@example.invalid", StringComparison.OrdinalIgnoreCase) &&
-                    !payload.Body.Contains(contributor.ToString("D"), StringComparison.OrdinalIgnoreCase),
+                    !payload.Body.Contains(contributor.ToString("D"), StringComparison.OrdinalIgnoreCase) &&
+                    !payload.Title.Contains(feedbackId.ToString("D"), StringComparison.OrdinalIgnoreCase) &&
+                    !payload.Body.Contains(feedbackId.ToString("D"), StringComparison.OrdinalIgnoreCase),
                     "persisted escalation emits strictly canned payload with zero PII or IDs");
 
                 // Durable rate limits survive restart!
@@ -1045,6 +1114,14 @@ internal static class CollaborationWorkflowAssertions
         RunRawSql(forgeCopy, "UPDATE collab_feedback SET status='Triaged', moderator_id=$mod WHERE id=$id;",
             ("$mod", moderator.ToString("D")), ("$id", submittedFbId.ToString("D")));
 
+        var scanCopy = dbPath + ".tamper-scan";
+        File.Copy(dbPath, scanCopy, overwrite: true);
+        RunRawSql(scanCopy, "UPDATE collab_contributions SET media_scan='Clean' WHERE id=$id;",
+            ("$id", storyId.ToString("D")));
+        using (var s = new SqliteCollaborationStore(scanCopy, key))
+            Expect<InvalidDataException>(() => s.ReadContribution(familyA, branchA, storyId, contributor, false, true, true),
+                "forged media scan verdict fails AES-GCM AAD authentication");
+
         using (var s = new SqliteCollaborationStore(forgeCopy, key))
         {
             Expect<InvalidDataException>(() => s.ReadContribution(familyA, branchA, unconsentedStoryId, viewer, false, true, true),
@@ -1160,7 +1237,7 @@ internal static class CollaborationWorkflowAssertions
             "Story",
             "PersonAndRecipient",
             "Approved",
-            "1", "1", "0", "1",
+            "1", "1", "0", "1", "Unscanned",
             moderator.ToString("D"),
             BaseTime.ToUniversalTime().ToString("O", System.Globalization.CultureInfo.InvariantCulture),
             BaseTime.AddMinutes(1).ToUniversalTime().ToString("O", System.Globalization.CultureInfo.InvariantCulture)));

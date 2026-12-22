@@ -71,6 +71,7 @@ public sealed class SqliteCollaborationStore : IDisposable
                 subject_consent INTEGER NOT NULL,
                 media_owner_consent INTEGER NOT NULL,
                 guardian_consent INTEGER NOT NULL,
+                media_scan TEXT NOT NULL DEFAULT 'Unscanned',
                 moderator_id TEXT NULL,
                 created_utc TEXT NOT NULL,
                 reviewed_utc TEXT NULL,
@@ -129,6 +130,7 @@ public sealed class SqliteCollaborationStore : IDisposable
                 created_utc TEXT NOT NULL
             );
             """);
+            EnsureMediaScanColumn(con, tx);
             VerifyDatabaseKey(con, tx);
             tx.Commit();
         }
@@ -165,11 +167,11 @@ public sealed class SqliteCollaborationStore : IDisposable
                 id, family_id, branch_id, contributor_id, subject_person_id,
                 kind, visibility, status,
                 subject_is_minor, subject_consent, media_owner_consent, guardian_consent,
-                moderator_id, created_utc, reviewed_utc, encrypted_payload)
+                media_scan, moderator_id, created_utc, reviewed_utc, encrypted_payload)
             VALUES (
                 $id, $family, $branch, $contributor, $subject,
                 $kind, $visibility, $status,
-                $minor, 0, 0, 0,
+                $minor, 0, 0, 0, 'Unscanned',
                 NULL, $created, NULL, $payload);
             """,
             ("$id", contribution.Id.ToString("D")),
@@ -279,6 +281,7 @@ public sealed class SqliteCollaborationStore : IDisposable
             UPDATE collab_contributions
             SET visibility=$vis, status=$status,
                 subject_consent=0, media_owner_consent=0, guardian_consent=0,
+                media_scan='Unscanned',
                 moderator_id=$mod, reviewed_utc=$revoked, encrypted_payload=$payload
             WHERE id=$id AND family_id=$family AND branch_id=$branch;
             """,
@@ -293,6 +296,42 @@ public sealed class SqliteCollaborationStore : IDisposable
         Audit(con, tx, familyId, branchId, contributionId, actorId, "contribution-revoked", revokedUtc);
         tx.Commit();
         return revoked;
+    }
+
+    public SourcedContribution RecordContributionMediaScan(
+        Guid familyId,
+        Guid branchId,
+        Guid contributionId,
+        Guid scannerId,
+        bool isTrustedScanAuthority,
+        MediaScanVerdict verdict,
+        DateTimeOffset recordedUtc)
+    {
+        RequireIds(familyId, branchId, contributionId);
+        using var con = Open();
+        using var tx = con.BeginTransaction(deferred: false);
+        var existing = LoadContributionRow(con, tx, familyId, branchId, contributionId);
+        var scanned = existing.RecordMediaScan(
+            scannerId, familyId, branchId, isTrustedScanAuthority, verdict);
+        var reencrypted = EncryptContribution(scanned);
+
+        Exec(con, tx, """
+            UPDATE collab_contributions
+            SET media_scan=$scan, encrypted_payload=$payload
+            WHERE id=$id AND family_id=$family AND branch_id=$branch;
+            """,
+            ("$scan", scanned.Consent.MediaScan.ToString()),
+            ("$payload", reencrypted),
+            ("$id", contributionId.ToString("D")),
+            ("$family", familyId.ToString("D")),
+            ("$branch", branchId.ToString("D")));
+        Audit(con, tx, familyId, branchId, contributionId, scannerId,
+            scanned.Consent.MediaScan == MediaScanVerdict.Clean
+                ? "contribution-media-scan-clean"
+                : "contribution-media-scan-rejected",
+            recordedUtc);
+        tx.Commit();
+        return scanned;
     }
 
     public (SourcedContribution Metadata, SourcedContributionPayload Payload) ReadContribution(
@@ -330,7 +369,7 @@ public sealed class SqliteCollaborationStore : IDisposable
             SELECT id, family_id, branch_id, contributor_id, subject_person_id,
                    kind, visibility, status,
                    subject_is_minor, subject_consent, media_owner_consent, guardian_consent,
-                   moderator_id, created_utc, reviewed_utc, encrypted_payload
+                   media_scan, moderator_id, created_utc, reviewed_utc, encrypted_payload
             FROM collab_contributions
             WHERE family_id=$family AND branch_id=$branch
             ORDER BY created_utc, id;
@@ -414,7 +453,7 @@ public sealed class SqliteCollaborationStore : IDisposable
         Exec(con, tx, """
             UPDATE collab_gratitudes
             SET visibility=$vis, sender_consent=$sc, recipient_consent=$rc,
-                moderation_status=$ms, moderator_id=NULL, updated_utc=$updated,
+                moderation_status=$ms, moderator_id=$mod, updated_utc=$updated,
                 encrypted_message=$msg
             WHERE id=$id AND family_id=$family AND branch_id=$branch;
             """,
@@ -422,6 +461,7 @@ public sealed class SqliteCollaborationStore : IDisposable
             ("$sc", updated.SenderConsentGranted ? 1 : 0),
             ("$rc", updated.RecipientConsentGranted ? 1 : 0),
             ("$ms", updated.ModerationStatus.ToString()),
+            ("$mod", (object?)updated.ModeratorPrincipalId?.ToString("D") ?? DBNull.Value),
             ("$updated", FormatUtc(updatedUtc)),
             ("$msg", reencrypted),
             ("$id", gratitudeId.ToString("D")),
@@ -819,7 +859,7 @@ public sealed class SqliteCollaborationStore : IDisposable
             SELECT id, family_id, branch_id, contributor_id, subject_person_id,
                    kind, visibility, status,
                    subject_is_minor, subject_consent, media_owner_consent, guardian_consent,
-                   moderator_id, created_utc, reviewed_utc, encrypted_payload
+                   media_scan, moderator_id, created_utc, reviewed_utc, encrypted_payload
             FROM collab_contributions
             WHERE id=$id AND family_id=$family AND branch_id=$branch;
             """,
@@ -845,11 +885,12 @@ public sealed class SqliteCollaborationStore : IDisposable
             ParseFlag(reader.GetInt64(8)),
             ParseFlag(reader.GetInt64(9)),
             ParseFlag(reader.GetInt64(10)),
-            ParseFlag(reader.GetInt64(11)));
-        Guid? moderatorId = reader.IsDBNull(12) ? null : ParseGuid(reader.GetString(12), "moderator id");
-        var createdUtc = ParseUtc(reader.GetString(13));
-        DateTimeOffset? reviewedUtc = reader.IsDBNull(14) ? null : ParseUtc(reader.GetString(14));
-        var blob = reader.GetFieldValue<byte[]>(15);
+            ParseFlag(reader.GetInt64(11)),
+            ParseEnum<MediaScanVerdict>(reader.GetString(12), "media scan"));
+        Guid? moderatorId = reader.IsDBNull(13) ? null : ParseGuid(reader.GetString(13), "moderator id");
+        var createdUtc = ParseUtc(reader.GetString(14));
+        DateTimeOffset? reviewedUtc = reader.IsDBNull(15) ? null : ParseUtc(reader.GetString(15));
+        var blob = reader.GetFieldValue<byte[]>(16);
         var aad = BuildContributionAad(
             familyId, branchId, id, contributorId, subjectId,
             kind, visibility, status, consent, moderatorId, createdUtc, reviewedUtc);
@@ -933,6 +974,18 @@ public sealed class SqliteCollaborationStore : IDisposable
         return CollaborationFeedbackEntry.Rehydrate(
             id, familyId, branchId, submitterId, topic, severity, status,
             moderatorId, createdUtc, updatedUtc, details);
+    }
+
+    private static void EnsureMediaScanColumn(SqliteConnection con, SqliteTransaction tx)
+    {
+        var exists = Scalar<long>(con, tx, """
+            SELECT COUNT(*) FROM pragma_table_info('collab_contributions') WHERE name='media_scan';
+            """);
+        if (exists == 0)
+            Exec(con, tx, """
+                ALTER TABLE collab_contributions
+                ADD COLUMN media_scan TEXT NOT NULL DEFAULT 'Unscanned';
+                """);
     }
 
     private void VerifyDatabaseKey(SqliteConnection con, SqliteTransaction tx)
@@ -1045,6 +1098,7 @@ public sealed class SqliteCollaborationStore : IDisposable
             consent.SubjectConsentVerified ? "1" : "0",
             consent.MediaOwnerConsentVerified ? "1" : "0",
             consent.GuardianConsentVerified ? "1" : "0",
+            consent.MediaScan.ToString(),
             moderatorId?.ToString("D") ?? "-",
             FormatUtc(createdUtc),
             reviewedUtc is DateTimeOffset rev ? FormatUtc(rev) : "-"));

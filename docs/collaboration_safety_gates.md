@@ -7,12 +7,23 @@
   submitter can read their own private text. An independent moderator in the
   same family can preview pending narrative for moderation; self-review,
   cross-family review, unprivileged review, and preview after a final decision
-  are denied. The narrative is not a public serializable property.
+  are denied. Photo publication also requires a caller-supplied clean scan
+  flag. The narrative is not a public serializable property. No photo bytes
+  are accepted or scanned in this contract.
 - `GratitudePrivacyGate` defaults gratitude to sender/recipient-private.
   Broader branch display requires both consents and independent moderation.
   Revoking broader access denies branch-member reads but leaves sender and
-  recipient private access intact. A caller must supply revocation state from
-  trusted server-side workflow state explicitly; there is no default.
+  recipient private access intact. Repeating consent after an approved
+  broader display does not withdraw that display or erase the moderator.
+  A caller must supply revocation state from trusted server-side workflow
+  state explicitly; there is no default.
+- Sourced photos stay hidden from branch viewers until a trusted scanner who
+  is not the contributor records `MediaScanVerdict.Clean`. A rejected or
+  missing verdict fails closed. Stories and life events do not use that gate.
+  The workflow stores a verdict only; it does not accept or inspect bytes.
+- In-app feedback exposes `FeedbackReceipt` with receipt id, topic, severity,
+  and status only. Private prose and member identifiers stay off that receipt
+  and off public escalation drafts.
 - `PrivateFeedback` is local intake/triage: it prepares canned public drafts
   from a fixed topic vocabulary only, after independent moderation and explicit
   submitter consent. It never submits a GitHub issue or includes private prose,

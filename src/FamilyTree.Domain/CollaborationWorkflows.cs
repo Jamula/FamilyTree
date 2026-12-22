@@ -6,6 +6,12 @@ using System.Text.RegularExpressions;
 namespace FamilyTree.Domain;
 
 public enum CollaborationContributionStatus { PendingReview, Approved, Rejected, Revoked }
+
+/// <summary>
+/// Trusted scanner verdict for a photo descriptor. No binary is stored or scanned here.
+/// Branch publication fails closed unless a non-contributor authority records Clean.
+/// </summary>
+public enum MediaScanVerdict { Unscanned, Clean, Rejected }
 public enum GratitudeModerationStatus { None, PendingModeration, Approved, Rejected, Revoked }
 public enum FeedbackSeverity { Low, Medium, High }
 public enum FeedbackWorkflowStatus { Submitted, Triaged, Escalated, Closed, RejectedAsAbuse }
@@ -68,7 +74,8 @@ public sealed record ContributionConsentState(
     bool SubjectIsMinor,
     bool SubjectConsentVerified,
     bool MediaOwnerConsentVerified,
-    bool GuardianConsentVerified);
+    bool GuardianConsentVerified,
+    MediaScanVerdict MediaScan = MediaScanVerdict.Unscanned);
 
 public sealed record SourcedContributionPayload(
     string PrivateDetails,
@@ -258,6 +265,34 @@ public sealed class SourcedContribution
             CreatedUtc, ReviewedUtc, _privateDetails, _sourceCitation, _media);
     }
 
+    /// <summary>
+    /// Records a trusted scan verdict. The contributor cannot self-attest, and
+    /// this method never accepts or inspects photo bytes.
+    /// </summary>
+    public SourcedContribution RecordMediaScan(
+        Guid scannerId,
+        Guid scannerFamilyId,
+        Guid scannerBranchId,
+        bool isTrustedScanAuthority,
+        MediaScanVerdict verdict)
+    {
+        if (!Enum.IsDefined(verdict) || verdict == MediaScanVerdict.Unscanned)
+            throw new ArgumentException("Media scan verdict must be clean or rejected.");
+        if (Kind != MemberContributionKind.Photo ||
+            scannerId == Guid.Empty ||
+            scannerId == ContributorPrincipalId ||
+            scannerFamilyId != FamilyId ||
+            scannerBranchId != BranchId ||
+            !isTrustedScanAuthority ||
+            Status is CollaborationContributionStatus.Rejected or CollaborationContributionStatus.Revoked)
+            throw new UnauthorizedAccessException("Media scan update denied.");
+
+        return new SourcedContribution(
+            Id, FamilyId, BranchId, ContributorPrincipalId, SubjectPersonId, Kind,
+            Visibility, Status, _occurredOn, Consent with { MediaScan = verdict },
+            ModeratorPrincipalId, CreatedUtc, ReviewedUtc, _privateDetails, _sourceCitation, _media);
+    }
+
     public SourcedContribution Revoke(
         Guid actorId,
         Guid actorFamilyId,
@@ -276,7 +311,13 @@ public sealed class SourcedContribution
         return new SourcedContribution(
             Id, FamilyId, BranchId, ContributorPrincipalId, SubjectPersonId, Kind,
             Visibility.PersonAndRecipient, CollaborationContributionStatus.Revoked,
-            _occurredOn, Consent with { SubjectConsentVerified = false, MediaOwnerConsentVerified = false, GuardianConsentVerified = false },
+            _occurredOn, Consent with
+            {
+                SubjectConsentVerified = false,
+                MediaOwnerConsentVerified = false,
+                GuardianConsentVerified = false,
+                MediaScan = MediaScanVerdict.Unscanned
+            },
             actorId == ContributorPrincipalId ? ModeratorPrincipalId : actorId,
             CreatedUtc, revokedUtc, _privateDetails, _sourceCitation, _media);
     }
@@ -305,7 +346,8 @@ public sealed class SourcedContribution
                 moderatorApproved: true,
                 viewerHasFieldPermission,
                 Consent.SubjectIsMinor,
-                Consent.GuardianConsentVerified)
+                Consent.GuardianConsentVerified,
+                Consent.MediaScan == MediaScanVerdict.Clean)
             : GratitudePrivacyGate.CanPublishContribution(
                 Consent.SubjectConsentVerified,
                 moderatorApproved: true,
@@ -476,6 +518,18 @@ public sealed class GratitudeWorkflowEntry
 
         var senderConsent = SenderConsentGranted || isSender;
         var recipientConsent = RecipientConsentGranted || isRecipient;
+        if (Visibility == Visibility.BranchMembers &&
+            ModerationStatus == GratitudeModerationStatus.Approved &&
+            senderConsent && recipientConsent &&
+            ModeratorPrincipalId is not null)
+        {
+            return new GratitudeWorkflowEntry(
+                Id, FamilyId, BranchId, SenderPrincipalId, RecipientPrincipalId,
+                Visibility.BranchMembers, senderConsent, recipientConsent,
+                GratitudeModerationStatus.Approved, ModeratorPrincipalId,
+                CreatedUtc, updatedUtc, _message);
+        }
+
         var nextModeration = requestBroaderDisplay || (senderConsent && recipientConsent)
             ? GratitudeModerationStatus.PendingModeration
             : ModerationStatus;
@@ -1034,6 +1088,15 @@ public static class FeedbackPiiSanitizer
 }
 
 /// <summary>
+/// Non-sensitive intake receipt. It never includes private prose, contacts, or member identifiers.
+/// </summary>
+public sealed record FeedbackReceipt(
+    Guid ReceiptId,
+    FeedbackTopic Topic,
+    FeedbackSeverity Severity,
+    FeedbackWorkflowStatus Status);
+
+/// <summary>
 /// Full in-app feedback entry supporting categorization, severity, lifecycle
 /// moderation, rate-limited intake, and PII-stripped public escalation drafts.
 /// </summary>
@@ -1193,6 +1256,8 @@ public sealed class CollaborationFeedbackEntry
             FeedbackWorkflowStatus.Escalated, moderatorId, CreatedUtc, escalatedUtc, _privateDetails);
         return (updated, payload);
     }
+
+    public FeedbackReceipt CreateReceipt() => new(Id, Topic, Severity, Status);
 
     public string RevealToTrustedSubmitter(Guid verifiedPrincipal, Guid viewerFamilyId, Guid viewerBranchId) =>
         verifiedPrincipal == SubmitterPrincipalId && viewerFamilyId == FamilyId && viewerBranchId == BranchId

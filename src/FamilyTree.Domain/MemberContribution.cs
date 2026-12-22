@@ -69,12 +69,12 @@ public sealed class MemberContribution
 
     public bool CanPublishMedia(bool subjectConsentVerified,
         bool mediaOwnerConsentVerified, bool viewerHasFieldPermission,
-        bool subjectIsMinor, bool guardianConsentVerified) =>
+        bool subjectIsMinor, bool guardianConsentVerified, bool mediaScanClean) =>
         Kind == MemberContributionKind.Photo &&
         Status == MemberContributionStatus.Approved &&
         GratitudePrivacyGate.CanPublishMedia(subjectConsentVerified,
             mediaOwnerConsentVerified, moderatorApproved: true, viewerHasFieldPermission,
-            subjectIsMinor, guardianConsentVerified);
+            subjectIsMinor, guardianConsentVerified, mediaScanClean);
 
     public bool CanPublishStoryOrEvent(bool subjectConsentVerified,
         bool viewerHasFieldPermission, bool subjectIsMinor,

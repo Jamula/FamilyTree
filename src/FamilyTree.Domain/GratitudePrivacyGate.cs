@@ -27,9 +27,10 @@ public static class GratitudePrivacyGate
     public static bool CanPublishMedia(bool subjectConsentVerified,
         bool mediaOwnerConsentVerified, bool moderatorApproved,
         bool viewerHasFieldPermission, bool subjectIsMinor,
-        bool guardianConsentVerified) =>
+        bool guardianConsentVerified, bool mediaScanClean) =>
         subjectConsentVerified && mediaOwnerConsentVerified && moderatorApproved &&
-        viewerHasFieldPermission && (!subjectIsMinor || guardianConsentVerified);
+        viewerHasFieldPermission && mediaScanClean &&
+        (!subjectIsMinor || guardianConsentVerified);
 
     /// <summary>Never publish a non-media story or life event without subject consent, moderation, and minor protection.</summary>
     public static bool CanPublishContribution(bool subjectConsentVerified,
