@@ -29,11 +29,18 @@ unquoted boolean `false`; quoted `"false"` and `'false'` are rejected.
 The job condition accepts unquoted `false` or a GitHub expression evaluating
 to `false` (`${{ false }}`), including a quoted expression. The JSON includes
 `command: "readiness"`, `repository: "Jamula/FamilyTree"`, `policy` (disabled
-mode, kill switch, spend cap, checks and coverage), `workflows` (each has `enabled: false` and
-`pinned: true`), and `blockers`. The checked-in policy has `mode: "disabled"`,
+mode, kill switch, spend cap, checks and coverage), `workflows` (each shadow caller has `enabled: false` and
+`pinned: true`), `issueIntake` (disabled at rest on its own pin), and `blockers`. The checked-in policy has `mode: "disabled"`,
 `killSwitch: true`, `maxSpendUsd: 0`, `build-test` (app ID `15368`), and
-coverage targets `95` lines / `90` branches. The four callers remain
-full-SHA-pinned, `if: ${{ false }}`, and manual-only (`workflow_dispatch`):
+coverage targets `95` lines / `90` branches. The four shadow callers remain
+full-SHA-pinned, `if: ${{ false }}`, and manual-only (`workflow_dispatch`).
+They stay on `e4f970140a047d2231da93d0417f4841b87ea589` and are not upgraded
+with the issue-intake caller. `issueIntake` is separate: it is pinned to the
+reviewed commit that contains `reusable-issue-intake.yml`, and `enabled: false`
+means the job `if` requires unset `FACTORY_ISSUE_INTAKE_ENABLED` plus a kill
+switch that is not `true`. That report field does not mean the template input
+`enabled` was rewritten. The caller is not manual-only; its issue and schedule
+triggers do not start a job while the activation variable is unset:
 
 All other workflow YAML is inspected for SoftwareFactory job or step callers,
 regardless of filename, including flow mappings at the jobs root or individual
@@ -52,6 +59,7 @@ discovery.
 | `softwarefactory-automode-enqueue` | `enabled: false` |
 | `softwarefactory-kpi-telemetry` | `enabled: false`; `share_with_software_factory: false` |
 | `softwarefactory-board-pages` | `enabled: false` |
+| `softwarefactory-issue-intake` | Disabled at rest. `uses` and `factory_ref` pin `8d29d6dd428dc6f79de28663191480a712c6af9c`. Activation variable remains unset. Policy `mode` stays `disabled` and `killSwitch` stays `true`. |
 
 Readiness is an offline wiring check, not permission or a live-settings audit.
 Repository ruleset `27853141` was observed with **0 approvals** and **no Merge

@@ -62,7 +62,8 @@ test('CLI readiness verifies the checked-in disabled, pinned consumer wiring off
         'softwarefactory-shadow-replay.yml',
         'softwarefactory-automode-enqueue.yml',
         'softwarefactory-board-pages.yml',
-        'softwarefactory-kpi-telemetry.yml'
+        'softwarefactory-kpi-telemetry.yml',
+        'softwarefactory-issue-intake.yml'
       ];
     },
     readFile: async (file, encoding) => {
@@ -93,6 +94,13 @@ test('CLI readiness verifies the checked-in disabled, pinned consumer wiring off
     assert.equal(workflow.manualOnly, true);
     assert.equal(workflow.inputsValid, true);
   }
+  assert.equal(report.issueIntake.job, 'intake');
+  assert.equal(report.issueIntake.ok, true);
+  assert.equal(report.issueIntake.pinned, true);
+  assert.equal(report.issueIntake.ref, '8d29d6dd428dc6f79de28663191480a712c6af9c');
+  assert.equal(report.issueIntake.enabled, false);
+  assert.equal(report.issueIntake.manualOnly, false);
+  assert.equal(report.issueIntake.inputsValid, true);
   assert.deepEqual(report.blockers.map(blocker => blocker.id), [
     'CONSUMER_DISABLED', 'UPSTREAM_M01', 'SPELLBOOK_SEQUENCE', 'ORG_SETTINGS_UNVERIFIED', 'PROVIDER_AUTHORIZATION_UNVERIFIED'
   ]);
@@ -104,7 +112,8 @@ test('CLI readiness verifies the checked-in disabled, pinned consumer wiring off
     'softwarefactory-shadow-replay.yml',
     'softwarefactory-automode-enqueue.yml',
     'softwarefactory-board-pages.yml',
-    'softwarefactory-kpi-telemetry.yml'
+    'softwarefactory-kpi-telemetry.yml',
+    'softwarefactory-issue-intake.yml'
   ]);
 
   const subprocess = await execFileAsync(process.execPath, [cliPath, 'readiness']);
@@ -117,18 +126,20 @@ const workflowNames = [
   'softwarefactory-board-pages.yml',
   'softwarefactory-kpi-telemetry.yml'
 ];
+const intakeCaller = 'softwarefactory-issue-intake.yml';
 
-async function readinessFixture({ policy = null, workflow = {}, files = workflowNames, directoryError = null } = {}) {
+async function readinessFixture({ policy = null, workflow = {}, files = workflowNames, directoryError = null, omitIntake = false } = {}) {
   const source = new Map();
   const realPolicy = await readFile(repoPolicyPath, 'utf8');
-  for (const name of workflowNames) {
+  for (const name of [...workflowNames, intakeCaller]) {
     const path = new URL(`../../.github/workflows/${name}`, import.meta.url);
     source.set(name, await readFile(path, 'utf8'));
   }
+  const listed = omitIntake || files.includes(intakeCaller) ? files : [...files, intakeCaller];
   return captureIo({
     readdir: async () => {
       if (directoryError) throw directoryError;
-      return files;
+      return listed;
     },
     readFile: async path => {
       const name = basename(path);
@@ -142,6 +153,40 @@ async function readinessFixture({ policy = null, workflow = {}, files = workflow
     }
   });
 }
+
+test('CLI readiness keeps issue intake disabled at rest on its reviewed pin', async () => {
+  const pin = '8d29d6dd428dc6f79de28663191480a712c6af9c';
+  const variants = [
+    ['removed caller', text => text.replace(/^[ \t]*uses:.*$/m, '')],
+    ['unreviewed uses', text => text.replace(`reusable-issue-intake.yml@${pin}`, `reusable-issue-intake.yml@${'a'.repeat(40)}`)],
+    ['extra factory reference', text => `${text}\n# Jamula/SoftwareFactory/.github/workflows/other.yml@${pin}\n`],
+    ['removed factory ref', text => text.replace(`factory_ref: ${pin}`, 'factory_ref:')],
+    ['factory ref drift', text => text.replace(`factory_ref: ${pin}`, `factory_ref: ${'b'.repeat(40)}`)],
+    ['removed gate', text => text.replace(/^[ \t]*if:.*$/m, '')],
+    ['weakened gate', text => text.replace("vars.FACTORY_ISSUE_INTAKE_ENABLED == 'true' && ", '')],
+    ['removed enabled input', text => text.replace('enabled: true', 'enabled:')],
+    ['disabled template input', text => text.replace('enabled: true', 'enabled: false')]
+  ];
+  for (const [name, transform] of variants) {
+    const run = await readinessFixture({ workflow: { [intakeCaller]: transform } });
+    assert.equal(await runCli(['readiness'], run.io), 1, name);
+    const report = JSON.parse(run.out.join('\n'));
+    assert.equal(report.issueIntake.ok, false, name);
+    assert.equal(report.mutationsExecuted, 0, name);
+    assert.ok(report.blockers.some(entry => entry.id === 'WORKFLOW_CONTRACT_INVALID' && entry.action.includes(intakeCaller)), name);
+    assert.ok(Object.values(report.workflows).every(workflow => workflow.ok && workflow.ref === 'e4f970140a047d2231da93d0417f4841b87ea589'), name);
+  }
+
+  const missing = await readinessFixture({ omitIntake: true });
+  assert.equal(await runCli(['readiness'], missing.io), 1);
+  assert.ok(JSON.parse(missing.out.join('\n')).blockers.some(entry => entry.id === 'WORKFLOW_MISSING' && entry.action.includes(intakeCaller)));
+
+  const denied = await readinessFixture({
+    workflow: { [intakeCaller]: Object.assign(new Error('denied'), { code: 'EACCES' }) }
+  });
+  assert.equal(await runCli(['readiness'], denied.io), 1);
+  assert.ok(JSON.parse(denied.out.join('\n')).blockers.some(entry => entry.id === 'WORKFLOW_READ_FAILED' && entry.action.includes('EACCES')));
+});
 
 test('CLI readiness reports exact unsafe policy and workflow contracts without mutation', async () => {
   const policyVariants = [
