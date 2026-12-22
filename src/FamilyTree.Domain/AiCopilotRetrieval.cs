@@ -50,6 +50,7 @@ public static class AiCopilotRetrieval
     public const int MaxContextNodes = 50;
     public const int MaxContextLinks = 100;
     public const int MaxFieldValueLength = 500;
+    public const string RedactedUntrustedName = "Redacted name";
 
     private static readonly ProfileField[] AllowedAiProfileFields =
     [
@@ -135,6 +136,10 @@ public static class AiCopilotRetrieval
             var profile = eligibleProfiles[node.PersonId];
             var citationId = FormatPersonCitationId(node.PersonId);
             var safeName = AiPromptSecurity.SanitizeUntrustedData(node.DisplayName, 200);
+            if (string.IsNullOrWhiteSpace(safeName) ||
+                AiPromptSecurity.ContainsPromptInjection(safeName) ||
+                AiPromptSecurity.ContainsOutputDirectiveOrToolSmuggling(safeName))
+                safeName = RedactedUntrustedName;
             var allowedFields = ProjectAllowedFields(
                 viewerPrincipalId,
                 node.PersonId,
@@ -232,7 +237,9 @@ public static class AiCopilotRetrieval
             .Select(f => (Field: f, Raw: sensitiveFields.GetValueOrDefault(f)))
             .Where(x => !string.IsNullOrWhiteSpace(x.Raw))
             .Select(x => (x.Field, Value: AiPromptSecurity.SanitizeUntrustedData(x.Raw!, MaxFieldValueLength)))
-            .Where(x => !string.IsNullOrWhiteSpace(x.Value))
+            .Where(x => !string.IsNullOrWhiteSpace(x.Value) &&
+                        !AiPromptSecurity.ContainsPromptInjection(x.Value) &&
+                        !AiPromptSecurity.ContainsOutputDirectiveOrToolSmuggling(x.Value))
             .ToDictionary(x => x.Field, x => x.Value);
 
         return new ReadOnlyDictionary<ProfileField, string>(projected);
