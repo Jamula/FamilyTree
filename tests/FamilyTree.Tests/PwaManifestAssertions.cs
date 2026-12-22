@@ -2,10 +2,12 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Net;
 using System.Text.Json;
+using FamilyTree.SyntheticDemo;
 using FamilyTree.Web;
 using FamilyTree.Web.Components;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.AspNetCore.StaticFiles;
 using Microsoft.AspNetCore.TestHost;
@@ -67,6 +69,10 @@ internal static class PwaManifestAssertions
             "PWA declares light high-contrast background color");
         Check(manifest.GetProperty("theme_color").GetString() == "#1f5d43",
             "PWA declares FamilyTree theme color");
+        Check(manifest.TryGetProperty("prefer_related_applications", out var preferRelated)
+            && preferRelated.ValueKind == JsonValueKind.False,
+            "PWA sets prefer_related_applications false and does not prefer a native application");
+        AssertManifestHasNoInstallBypass(manifest);
 
         var icons = manifest.GetProperty("icons").EnumerateArray().ToArray();
         var expectedIcons = new[]
@@ -84,7 +90,55 @@ internal static class PwaManifestAssertions
                 && icons[index].GetProperty("type").GetString() == type
                 && icons[index].GetProperty("purpose").GetString() == "any",
                 $"PWA icon declares stable path, size, format and purpose: {src}");
+            Check(!ContainsPrivateApiOrAuthPath(src),
+                $"PWA icon src must not point at a private, API, or auth path: {src}");
         }
+    }
+
+    private static void AssertManifestHasNoInstallBypass(JsonElement manifest)
+    {
+        var raw = manifest.GetRawText();
+        Check(raw.IndexOf("serviceworker", StringComparison.OrdinalIgnoreCase) < 0,
+            "PWA manifest must not name a service worker");
+        Check(raw.IndexOf("payment", StringComparison.OrdinalIgnoreCase) < 0,
+            "PWA manifest must not declare payment handling");
+        Check(raw.IndexOf("protocol_handlers", StringComparison.OrdinalIgnoreCase) < 0
+            && raw.IndexOf("share_target", StringComparison.OrdinalIgnoreCase) < 0,
+            "PWA manifest must not declare protocol handlers or a share target");
+        var withoutPreferRelated = raw.Replace("prefer_related_applications", "", StringComparison.OrdinalIgnoreCase);
+        Check(withoutPreferRelated.IndexOf("related_applications", StringComparison.OrdinalIgnoreCase) < 0
+            && !manifest.TryGetProperty("related_applications", out _)
+            && !manifest.TryGetProperty("protocol_handlers", out _)
+            && !manifest.TryGetProperty("share_target", out _)
+            && !manifest.TryGetProperty("serviceworker", out _),
+            "PWA manifest must not declare related_applications, protocol handlers, share targets, or a service worker");
+
+        foreach (var field in new[] { "id", "start_url", "scope" })
+        {
+            Check(!ContainsPrivateApiOrAuthPath(manifest.GetProperty(field).GetString()),
+                $"PWA {field} must not point at a private, API, or auth path");
+        }
+    }
+
+    private static bool ContainsPrivateApiOrAuthPath(string? value)
+    {
+        if (string.IsNullOrEmpty(value))
+        {
+            return false;
+        }
+
+        foreach (var segment in value.Replace('\\', '/').Split(new[] { '/', '?', '#', '&' }, StringSplitOptions.RemoveEmptyEntries))
+        {
+            var head = segment.TrimEnd('.');
+            if (head.Equals("private", StringComparison.OrdinalIgnoreCase)
+                || head.Equals("api", StringComparison.OrdinalIgnoreCase)
+                || head.Equals("auth", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static async Task RunHttpDeliveryAsync()
@@ -100,6 +154,7 @@ internal static class PwaManifestAssertions
                 "manifest.webmanifest served with HTTP 200");
             Check(!manifestResponse.Headers.Contains("Set-Cookie"),
                 "manifest.webmanifest static shell response is strictly cookie-free");
+            AssertPublicShellCacheControl(manifestResponse, "/manifest.webmanifest");
             Check(string.Equals(manifestResponse.Content.Headers.ContentType?.MediaType,
                 "application/manifest+json", StringComparison.OrdinalIgnoreCase),
                 "manifest.webmanifest served with application/manifest+json media type");
@@ -113,6 +168,7 @@ internal static class PwaManifestAssertions
             Check(iconResponse.StatusCode == HttpStatusCode.OK, "SVG icon served with HTTP 200");
             Check(!iconResponse.Headers.Contains("Set-Cookie"),
                 "SVG icon static shell response is strictly cookie-free");
+            AssertPublicShellCacheControl(iconResponse, "/icons/familytree.svg");
             Check(string.Equals(iconResponse.Content.Headers.ContentType?.MediaType,
                 "image/svg+xml", StringComparison.OrdinalIgnoreCase),
                 "SVG icon served with image/svg+xml media type");
@@ -132,6 +188,7 @@ internal static class PwaManifestAssertions
             Check(appleTouchIconResponse.StatusCode == HttpStatusCode.OK, $"{path} served with HTTP 200");
             Check(!appleTouchIconResponse.Headers.Contains("Set-Cookie"),
                 $"{path} static shell response is strictly cookie-free");
+            AssertPublicShellCacheControl(appleTouchIconResponse, path);
             Check(string.Equals(appleTouchIconResponse.Content.Headers.ContentType?.MediaType,
                 "image/png", StringComparison.OrdinalIgnoreCase),
                 $"{path} served with image/png media type");
@@ -150,6 +207,7 @@ internal static class PwaManifestAssertions
             Check(swResponse.StatusCode == HttpStatusCode.OK, "sw.js served with HTTP 200");
             Check(!swResponse.Headers.Contains("Set-Cookie"),
                 "sw.js static shell response is strictly cookie-free");
+            AssertPublicShellCacheControl(swResponse, "/sw.js");
             var swMediaType = swResponse.Content.Headers.ContentType?.MediaType ?? "";
             Check(swMediaType is "text/javascript" or "application/javascript",
                 "sw.js served with JavaScript media type");
@@ -161,6 +219,8 @@ internal static class PwaManifestAssertions
                 && swBody.Contains("invalidateShellCache", StringComparison.Ordinal),
                 "sw.js HTTP payload includes versioned zero-private-cache and redirect-rejection shell rules");
         }
+
+        await AssertSyntheticOfflineDenials(publicClient);
 
         using (var landingResponse = await publicClient.GetAsync("/"))
         {
@@ -230,6 +290,76 @@ internal static class PwaManifestAssertions
                 && html.Contains("href=\"https://github.com/sponsors/cyrusjamula\" rel=\"noopener noreferrer\"", StringComparison.Ordinal)
                 && html.Contains("disabled; requires explicit owner approval", StringComparison.Ordinal),
                 "explicitly approved sponsorship policy renders recipient disclosure and external rel=noopener noreferrer link while keeping direct donations disabled");
+        }
+
+        await AssertSyntheticOfflineDenials(approvedPrivateClient);
+    }
+
+    private static void AssertPublicShellCacheControl(HttpResponseMessage response, string path)
+    {
+        AssertPublicShellCacheControl(response.Headers, path);
+        AssertPublicShellCacheControl(response.Content.Headers, path);
+    }
+
+    private static void AssertPublicShellCacheControl(System.Net.Http.Headers.HttpHeaders headers, string path)
+    {
+        if (!headers.TryGetValues("Cache-Control", out var values))
+        {
+            return;
+        }
+
+        foreach (var token in string.Join(",", values).Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            var directive = token.Split('=', 2)[0].Trim();
+            Check(!directive.Equals("private", StringComparison.OrdinalIgnoreCase)
+                && !directive.Equals("no-store", StringComparison.OrdinalIgnoreCase)
+                && !directive.Equals("no-cache", StringComparison.OrdinalIgnoreCase),
+                $"{path} Cache-Control, when present, must not be private, no-store, or no-cache");
+        }
+    }
+
+    private static async Task AssertSyntheticOfflineDenials(HttpClient client)
+    {
+        // Fragment is not transmitted; the path must still fail closed in this test host.
+        foreach (var path in new[]
+        {
+            "/private",
+            "/private/tree",
+            "/api/people",
+            "/auth/callback",
+            "/private?token=synthetic",
+            "/api/people#fragment"
+        })
+        {
+            using var response = await client.GetAsync(path);
+            Check(response.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.Unauthorized,
+                $"{path} synthetic test host (not production Program.cs) fails closed");
+            Check(!response.Headers.Contains("Set-Cookie") && !response.Content.Headers.Contains("Set-Cookie"),
+                $"{path} synthetic offline denial sets no cookie");
+            Check(response.Headers.TryGetValues("Cache-Control", out var cacheControl)
+                && cacheControl.Any(value => value.Contains("no-store", StringComparison.OrdinalIgnoreCase)),
+                $"{path} synthetic offline denial is Cache-Control: no-store");
+            Check(response.Headers.TryGetValues("Pragma", out var pragma)
+                && pragma.Any(value => value.Contains("no-cache", StringComparison.OrdinalIgnoreCase)),
+                $"{path} synthetic offline denial is Pragma: no-cache");
+            var mediaType = response.Content.Headers.ContentType?.MediaType ?? "";
+            Check(!mediaType.Equals("application/manifest+json", StringComparison.OrdinalIgnoreCase)
+                && !mediaType.Equals("image/svg+xml", StringComparison.OrdinalIgnoreCase)
+                && !mediaType.Equals("image/png", StringComparison.OrdinalIgnoreCase),
+                $"{path} synthetic offline denial is not the manifest or an icon");
+            var bytes = await response.Content.ReadAsByteArrayAsync();
+            var body = System.Text.Encoding.UTF8.GetString(bytes);
+            var isPng = bytes.Length >= 8
+                && bytes[0] == 0x89 && bytes[1] == 0x50 && bytes[2] == 0x4E && bytes[3] == 0x47;
+            Check(body == "unavailable" && !isPng
+                && !body.Contains("<svg", StringComparison.OrdinalIgnoreCase)
+                && !body.Contains("start_url", StringComparison.Ordinal),
+                $"{path} synthetic offline denial body is not a manifest, icon, or person record");
+            foreach (var person in SyntheticFamilyCatalog.People)
+            {
+                Check(!body.Contains(person.DisplayName, StringComparison.OrdinalIgnoreCase),
+                    $"{path} synthetic offline denial contains no fictional person name");
+            }
         }
     }
 
@@ -393,6 +523,8 @@ internal static class PwaManifestAssertions
         bool privateTreeModeEnabled,
         SponsorshipPolicy? sponsorshipPolicy = null)
     {
+        // EnvironmentName only suppresses the developer exception page.
+        // This synthetic host is not production Program.cs delivery.
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions
         {
             EnvironmentName = "Production"
@@ -411,11 +543,28 @@ internal static class PwaManifestAssertions
             FileProvider = new PhysicalFileProvider(webWwwroot),
             ContentTypeProvider = contentTypes
         });
+        // Synthetic offline denials for this test host only. Not production Program.cs delivery.
+        RequestDelegate denySyntheticOffline = DenySyntheticOffline;
+        app.MapGet("/private", denySyntheticOffline);
+        app.MapGet("/private/tree", denySyntheticOffline);
+        app.MapGet("/api/people", denySyntheticOffline);
+        app.MapGet("/auth/callback", denySyntheticOffline);
         app.MapGet("/", () => sponsorshipPolicy is null
             ? new RazorComponentResult<App>()
             : new RazorComponentResult<App>(new { Policy = sponsorshipPolicy }));
         await app.StartAsync();
         return app;
+    }
+
+    private static async Task DenySyntheticOffline(HttpContext http)
+    {
+        http.Response.StatusCode = (int)(http.Request.Path.StartsWithSegments("/auth")
+            ? HttpStatusCode.Unauthorized
+            : HttpStatusCode.NotFound);
+        http.Response.Headers["Cache-Control"] = "no-store";
+        http.Response.Headers["Pragma"] = "no-cache";
+        http.Response.ContentType = "text/plain; charset=utf-8";
+        await http.Response.WriteAsync("unavailable");
     }
 
     private static string FindWebWwwroot()

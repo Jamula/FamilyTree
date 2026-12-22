@@ -17,7 +17,7 @@ and explicit owner approval.
 
 | Deliverable | Status in repo | Remaining activation gate |
 |---|---|---|
-| Standalone manifest + SVG/PNG icons | Implemented in [`manifest.webmanifest`](../src/FamilyTree.Web/wwwroot/manifest.webmanifest), [`familytree.svg`](../src/FamilyTree.Web/wwwroot/icons/familytree.svg), 192x192 and 512x512 PNG install icons derived from that SVG, and [`apple-touch-icon.png`](../src/FamilyTree.Web/wwwroot/icons/apple-touch-icon.png) (180x180 raster PNG for iOS Home Screen) | Wire static-file middleware in `src/FamilyTree.Web/Program.cs` and run cross-browser install tests; no shared Web/route edits in this slice |
+| Standalone manifest + SVG/PNG icons | Implemented in [`manifest.webmanifest`](../src/FamilyTree.Web/wwwroot/manifest.webmanifest), [`familytree.svg`](../src/FamilyTree.Web/wwwroot/icons/familytree.svg), 192x192 and 512x512 PNG install icons derived from that SVG, and [`apple-touch-icon.png`](../src/FamilyTree.Web/wwwroot/icons/apple-touch-icon.png) (180x180 raster PNG for iOS Home Screen). `prefer_related_applications` is `false`; the manifest names no service worker, related application, protocol handler, share target, or payment handler | Wire static-file middleware in `src/FamilyTree.Web/Program.cs` and run cross-browser install tests; no shared Web/route edits in this slice |
 | Landing-page manifest & mobile metadata | Linked declaratively in [`App.razor`](../src/FamilyTree.Web/Components/App.razor) (`manifest`, `theme-color`, `apple-mobile-web-app-*`, accessible `viewport`, `apple-touch-icon`) | Verify live HTTPS origin delivery after static-file serving is enabled |
 | Audited zero-private-cache service worker | Implemented in [`sw.js`](../src/FamilyTree.Web/wwwroot/sw.js) with static allowlist and executable Node tests; never registered by the app | Live browser registration remains off until M02 MVP acceptance and owner approval |
 | Mobile touch (>=44px) & WCAG 2.1 AA landing markup | Verified via automated markup and HTTP assertions in [`PwaSponsorshipAssertions.cs`](../tests/FamilyTree.Tests/PwaSponsorshipAssertions.cs) and [`PwaManifestAssertions.cs`](../tests/FamilyTree.Tests/PwaManifestAssertions.cs) | Manual assistive-technology and multi-viewport browser audit once authenticated tree UI lands |
@@ -39,6 +39,9 @@ if any private response is persisted on-device.
 | Stale access after membership revocation or family switch | Revoked member or switched family views previously cached records offline | `invalidateShellCache()` clears every cache on `FAMILYTREE_PURGE_CACHES`, `FAMILYTREE_SIGN_OUT`, `FAMILYTREE_REVOKE_SESSION`, `FAMILYTREE_SWITCH_FAMILY` same-origin messages and on sign-out fetch paths (`/auth/logout`, `/auth/signout`, `/private/signout`, `/signout`, `/logout`); a shared Web Lock coordinates active/installing workers, existing-cache checks prevent late repopulation, and cache writes time out after 2 seconds before cleanup | Client sign-out handler must post `FAMILYTREE_SIGN_OUT` once live SW registration is enabled; if Web Locks is absent, public caching is disabled and sign-out still purges; private responses are never cached |
 | Authenticated or cookie-bearing response poisoning | Response carrying `WWW-Authenticate`, `Cache-Control: private` / `no-store` / `no-cache` / `must-revalidate`, `Pragma: no-cache`, `Vary: Cookie` / `Authorization` / `Proxy-Authorization` / `X-CSRF-TOKEN` / `*`, or `Set-Cookie` gets cached | `isCacheableResponse()` rejects non-`200`, redirected, non-`basic` (opaque/CORS/redirect), forbidden cache-directive, `WWW-Authenticate`, sensitive `Vary`, or non-allowlisted MIME responses before `cache.put()`; shell fetches force `credentials: 'omit'` | **Fetch Standard browser limitation:** browser `basic` responses strip `Set-Cookie` from Service Worker JS (`headers.has('set-cookie')` is always `false` in browsers). Therefore, primary protection is enforcing a cookie-free, non-personal static-asset HTTP contract server-side (verified in `PwaManifestAssertions.cs`) plus `credentials: 'omit'`, and ensuring reverse proxies never attach `Set-Cookie` or strip `Cache-Control: no-store` |
 | Credentialed or tokenized URL caching | Requests carrying `Cookie`, `Authorization`, `Proxy-Authorization`, `X-CSRF-TOKEN`, `credentials: 'include'`, query strings (`?token=...`, `?q=...`), or fragments enter Cache Storage | `isCacheableRequest()` rejects non-`GET`, cross-origin, query/fragment-bearing, explicitly credentialed, or sensitive-header requests; shell fetches force `credentials: 'omit'` and `cache: 'no-store'` | The browser normally uses `credentials: 'same-origin'` for static requests; Service Worker cannot inspect implicit cookies, so it reissues accepted public requests with `omit` rather than caching the original response. Do not put secrets or personal identifiers in static asset paths |
+| Navigation or document treated as a shell asset | A `navigate` or `document` request for an allowlisted icon is stored or replayed from Cache Storage | `isCacheableRequest()` rejects `mode: 'navigate'`, `destination: 'document'`, `cache: 'only-if-cached'`, and `cache: 'force-cache'`. The fetch handler does not call `respondWith` for those requests, so they stay network-only | Default `cors` image/script requests for the public allowlist remain cacheable. This does not register the worker |
+| Trailing-dot prefix bypass | `/private./tree`, `/api./v1`, or `/auth./callback` escapes the blocked-prefix check and is cached | `isBlockedPath()` strips trailing dots from each path segment and reapplies the blocked prefixes. Malformed percent-encoding stays non-blocked and is also not allowlisted | Live browser path normalization still needs an HTTPS install test after registration is approved |
+| Shared-cache origin variance | A response with `Vary: Origin` is reused on another origin or shared device | `hasSensitiveVaryHeader()` rejects `origin` in addition to `*`, `cookie`, `authorization`, `proxy-authorization`, and `x-csrf-token`. `Accept-Encoding` remains allowed | Server-side `Cache-Control: no-store` on private routes remains required |
 | Offline mutation replay after revocation | Queued `POST`/`PUT`/`DELETE` mutations replay when connectivity returns after membership is revoked | Non-`GET` requests bypass the cache entirely; `sw.js` contains zero `BackgroundSync`, `PeriodicSync`, `IndexedDB`, `localStorage`, or `sessionStorage` usage | Maintain prohibition in security reviews for any future offline proposal |
 | Version drift / stale shell | Old cache buckets remain after app upgrades | `activate` event calls `purgeStaleCaches()` deleting every cache other than `familytree-public-shell-v0.1.0-2` | Bump cache key suffix whenever static shell assets change; product version remains `0.1.0` |
 
@@ -95,7 +98,10 @@ mobile (iOS Safari, Android Chrome) and desktop (Edge, Chrome) browsers:
    reinstalling leave zero cached private family data.
 3. Offline navigation fails closed for `/private*`, `/api/*`, and `/auth/*`
    with zero queued mutations and zero stale personal records; online retry and
-   revoked sessions remain fail-closed.
+   revoked sessions remain fail-closed. The executable synthetic host in
+   `PwaManifestAssertions` returns `no-store` denials for those paths and is
+   not production `Program.cs` delivery. Live HTTPS browser verification
+   remains outstanding.
 4. Keyboard, touch (>=44px), 320px/200%-zoom reflow, and screen-reader checks
    pass inside the installed standalone window.
 
@@ -146,6 +152,12 @@ architecturally isolated from family privacy and authorization.
   restricted `ProfileField` values (such as `BirthDate`, `Contact`,
   `Photograph`, or `MinorDetails`) and never expand quotas or bypass human
   review.
+- `SponsorshipBoundary.AssertNonGatingSearchAsync` calls
+  `AuthorizedFamilyQuery.SearchAsync` and `GetAsync` and ignores tier,
+  provider, and receipt. A patron and a non-sponsor receive the same
+  fictional results; an outsider patron cannot discover an ungranted person.
+  `GedcomAuthorizedExporter` has no sponsorship parameter. This lane does not
+  add an export wrapper or a payment API.
 
 ### Channel policy, disclosures, and hosted billing rules
 
@@ -155,9 +167,15 @@ architecturally isolated from family privacy and authorization.
    acceptance (`#90`), M03 alignment (`#16`), and explicit owner approval;
    repository funding metadata alone does not activate in-product links. Its
    configured target (`https://github.com/sponsors/cyrusjamula`) is validated
-   by `SponsorshipChannel.Create` to require HTTPS on `github.com/sponsors/*`
-   (default port, non-empty account), no embedded credentials, and no
-   family/identity/credential query or fragment parameters. When explicitly
+   by `SponsorshipChannel.Create` to require HTTPS on `github.com/sponsors/<account>`
+   (default port, a real GitHub login, optional extra path only after that
+   account), no embedded credentials, no local app host (`localhost`,
+   `127.0.0.1`, `::1`, `*.local`), no `/api`, `/auth`, `/private`, `/signout`,
+   or `/logout` path, and no family/identity/credential query, fragment, or
+   path segment. Trailing-dot segment bypasses are rejected. The product path
+   token `familytree` remains allowed. Provider name and receipt reference,
+   when present, are at most 80 characters and cannot carry those identifiers,
+   an email address, or a 13-digit payment run. When explicitly
    approved and enabled, `App.razor` renders the external link with
    `rel="noopener noreferrer"`.
 2. **Direct donations (disabled by default):**

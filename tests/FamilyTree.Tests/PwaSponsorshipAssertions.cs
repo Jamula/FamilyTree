@@ -287,6 +287,156 @@ internal static class PwaSponsorshipAssertions
             enabled: true, requiresOwnerApproval: false, "Provider", "Summary"),
             "donation URL carrying genealogy fragment parameter rejected");
 
+        var maxGitHubLogin = new string('a', 39);
+        Check(AllowHostedUrl(SponsorshipChannelKind.GitHubSponsors, "https://github.com/sponsors/" + maxGitHubLogin).ActiveHostedUrl
+            == new Uri("https://github.com/sponsors/" + maxGitHubLogin),
+            "39-character GitHub login remains a valid sponsors account");
+        Check(AllowHostedUrl(SponsorshipChannelKind.GitHubSponsors, "https://github.com/sponsors/a").ActiveHostedUrl
+            == new Uri("https://github.com/sponsors/a"),
+            "single alphanumeric GitHub login is valid");
+        Check(AllowHostedUrl(SponsorshipChannelKind.GitHubSponsors, "https://github.com/sponsors/cyrus-jamula").ActiveHostedUrl
+            == new Uri("https://github.com/sponsors/cyrus-jamula"),
+            "GitHub login with a single hyphen is valid");
+        Check(AllowHostedUrl(SponsorshipChannelKind.GitHubSponsors, "https://github.com/sponsors/cyrus%2djamula").HostedUrl
+            == new Uri("https://github.com/sponsors/cyrus%2djamula"),
+            "percent-decoded hyphenated GitHub login is valid");
+        Check(AllowHostedUrl(SponsorshipChannelKind.GitHubSponsors, "https://github.com/sponsors/CyrusJamula").ActiveHostedUrl
+            == new Uri("https://github.com/sponsors/CyrusJamula"),
+            "mixed-case GitHub login is valid");
+        Check(AllowHostedUrl(SponsorshipChannelKind.GitHubSponsors, "https://github.com/Sponsors/cyrusjamula").ActiveHostedUrl
+            == new Uri("https://github.com/Sponsors/cyrusjamula"),
+            "sponsors path segment is accepted case-insensitively");
+        Check(AllowHostedUrl(SponsorshipChannelKind.GitHubSponsors, "https://github.com:443/sponsors/cyrusjamula").ActiveHostedUrl is not null,
+            "explicit default HTTPS port remains a valid GitHub Sponsors URL");
+        Check(AllowHostedUrl(SponsorshipChannelKind.GitHubSponsors, "https://github.com/sponsors/cyrusjamula/extra").ActiveHostedUrl
+            == new Uri("https://github.com/sponsors/cyrusjamula/extra"),
+            "GitHub Sponsors URL may include an extra path after a real account");
+        Check(AllowHostedUrl(SponsorshipChannelKind.GitHubSponsors, "https://github.com/sponsors/cyrusjamula/").ActiveHostedUrl
+            == new Uri("https://github.com/sponsors/cyrusjamula/"),
+            "trailing slash after a real GitHub account is valid");
+        Check(AllowHostedUrl(SponsorshipChannelKind.GitHubSponsors, "https://github.com/sponsors/cyrusjamula%2fextra").ActiveHostedUrl is not null,
+            "encoded slash after a real GitHub account is an optional extra path");
+
+        RejectHostedUrl(SponsorshipChannelKind.GitHubSponsors, "https://github.com/sponsors/",
+            "empty GitHub account rejected");
+        RejectHostedUrl(SponsorshipChannelKind.GitHubSponsors, "https://github.com/sponsors//",
+            "blank GitHub account segment rejected");
+        RejectHostedUrl(SponsorshipChannelKind.GitHubSponsors, "https://github.com/sponsors/.",
+            "dot GitHub account rejected");
+        RejectHostedUrl(SponsorshipChannelKind.GitHubSponsors, "https://github.com/sponsors/..",
+            "dot-dot GitHub account rejected");
+        RejectHostedUrl(SponsorshipChannelKind.GitHubSponsors, "https://github.com/sponsors/%20",
+            "whitespace GitHub account rejected");
+        RejectHostedUrl(SponsorshipChannelKind.GitHubSponsors, "https://github.com/sponsors/%2e",
+            "percent-decoded dot GitHub account rejected");
+        RejectHostedUrl(SponsorshipChannelKind.GitHubSponsors, "https://github.com/sponsors/%2e%2e",
+            "percent-decoded dot-dot GitHub account rejected");
+        RejectHostedUrl(SponsorshipChannelKind.GitHubSponsors, "https://github.com/sponsors/-bad",
+            "GitHub login starting with a hyphen rejected");
+        RejectHostedUrl(SponsorshipChannelKind.GitHubSponsors, "https://github.com/sponsors/bad-",
+            "GitHub login ending with a hyphen rejected");
+        RejectHostedUrl(SponsorshipChannelKind.GitHubSponsors, "https://github.com/sponsors/bad--name",
+            "GitHub login with consecutive hyphens rejected");
+        RejectHostedUrl(SponsorshipChannelKind.GitHubSponsors, "https://github.com/sponsors/bad_name",
+            "GitHub login with an underscore rejected");
+        RejectHostedUrl(SponsorshipChannelKind.GitHubSponsors, "https://github.com/sponsors/" + new string('a', 40),
+            "GitHub login longer than 39 characters rejected");
+        RejectHostedUrl(SponsorshipChannelKind.GitHubSponsors, "https://github.com/sponsors/cyrusjamula/../other",
+            "GitHub Sponsors path traversal rejected");
+        RejectHostedUrl(SponsorshipChannelKind.GitHubSponsors, "https://github.com/notsponsors/cyrusjamula/extra",
+            "GitHub path with a non-sponsors segment rejected");
+        RejectHostedUrl(SponsorshipChannelKind.GitHubSponsors, "https://github.com/sponsors/%09",
+            "tab-decoded GitHub account rejected");
+
+        Check(AllowHostedUrl(SponsorshipChannelKind.DirectDonation, "https://donate.example.org").ActiveHostedUrl
+            == new Uri("https://donate.example.org"),
+            "hosted root URL without a genealogy path remains valid");
+        Check(AllowHostedUrl(SponsorshipChannelKind.DirectDonation, "https://donate.example.org/familytree").ActiveHostedUrl
+            == new Uri("https://donate.example.org/familytree"),
+            "product token familytree remains a valid hosted path");
+        Check(AllowHostedUrl(SponsorshipChannelKind.DirectDonation, "https://donate.example.org/personal").ActiveHostedUrl
+            == new Uri("https://donate.example.org/personal"),
+            "path segment containing a forbidden token only as a substring remains valid");
+        Check(AllowHostedUrl(SponsorshipChannelKind.DirectDonation, "https://donate.example.org/familytree/support").ActiveHostedUrl
+            == new Uri("https://donate.example.org/familytree/support"),
+            "hosted path that does not start with an access route remains valid");
+        Check(AllowHostedUrl(SponsorshipChannelKind.DirectDonation, "https://donate.example.org/familytree/api").ActiveHostedUrl
+            == new Uri("https://donate.example.org/familytree/api"),
+            "access-route token after another segment is not treated as a path prefix");
+
+        foreach (var segment in new[]
+        {
+            "family", "person", "branch", "gedcom", "token", "cookie", "email", "birth", "dob",
+            "phone", "password", "session", "authorization", "photograph", "minor"
+        })
+        {
+            RejectHostedUrl(SponsorshipChannelKind.DirectDonation, "https://donate.example.org/" + segment + "/123",
+                $"donation path segment {segment} rejected");
+            RejectHostedUrl(SponsorshipChannelKind.DirectDonation, "https://donate.example.org/familytree?" + segment + "=1",
+                $"donation query identifier {segment} rejected");
+        }
+
+        RejectHostedUrl(SponsorshipChannelKind.DirectDonation, "https://donate.example.org/Person/123",
+            "donation path segment check is case-insensitive");
+        RejectHostedUrl(SponsorshipChannelKind.DirectDonation, "https://donate.example.org/%70erson/123",
+            "percent-decoded donation path segment rejected");
+        RejectHostedUrl(SponsorshipChannelKind.DirectDonation, "https://donate.example.org/person%20/123",
+            "whitespace-padded genealogy path segment rejected");
+                RejectHostedUrl(SponsorshipChannelKind.DirectDonation, "https://donate.example.org/person./123",
+                    "trailing-dot genealogy path segment rejected");
+                RejectHostedUrl(SponsorshipChannelKind.DirectDonation, "https://donate.example.org/person%2e/123",
+                    "encoded trailing-dot genealogy path segment rejected");
+                RejectHostedUrl(SponsorshipChannelKind.DirectDonation, "https://donate.example.org/api./payments",
+                    "trailing-dot access route rejected");
+                RejectHostedUrl(SponsorshipChannelKind.DirectDonation, "https://donate.example.org/api%2e/payments",
+                    "encoded trailing-dot access route rejected");
+        RejectHostedUrl(SponsorshipChannelKind.DirectDonation, "https://donate.example.org/api%2fpayments",
+            "encoded slash inside an access route rejected");
+        RejectHostedUrl(SponsorshipChannelKind.DirectDonation, "https://donate.example.org/pay?familytree=1",
+            "query substring check still rejects family inside familytree");
+        RejectHostedUrl(SponsorshipChannelKind.DirectDonation, "https://donate.example.org/pay#session=abc",
+            "donation fragment credential identifier rejected");
+        RejectHostedUrl(SponsorshipChannelKind.DirectDonation, "https://donate.example.org/familytree?password=secret",
+            "familytree path does not bypass credential query identifiers");
+        RejectHostedUrl(SponsorshipChannelKind.GitHubSponsors, "https://github.com/sponsors/cyrusjamula/person",
+            "GitHub Sponsors extra path cannot carry a genealogy segment");
+
+        foreach (var route in new[] { "/api", "/api/", "/api/payments", "/API/x", "/auth", "/auth/callback", "/private", "/private/tree", "/signout", "/logout" })
+        {
+            RejectHostedUrl(SponsorshipChannelKind.DirectDonation, "https://donate.example.org" + route,
+                $"donation URL targeting access route {route} rejected");
+        }
+
+        RejectHostedUrl(SponsorshipChannelKind.DirectDonation, "https://donate.example.org/%61pi",
+            "percent-decoded access route rejected");
+        RejectHostedUrl(SponsorshipChannelKind.DirectDonation, "https://donate.example.org/%2fapi",
+            "slash-encoded access route rejected");
+        RejectHostedUrl(SponsorshipChannelKind.DirectDonation, "https://donate.example.org/./api",
+            "dot-segment access route rejected");
+        RejectHostedUrl(SponsorshipChannelKind.DirectDonation, "https://donate.example.org/foo/../private",
+            "parent-segment access route rejected");
+        RejectHostedUrl(SponsorshipChannelKind.DirectDonation, "https://donate.example.org/API?ok=1",
+            "access-route path is rejected even when the query is non-sensitive");
+
+        foreach (var localUrl in new[]
+        {
+            "https://localhost/familytree",
+            "https://LOCALHOST/donate",
+            "https://localhost./donate",
+            "https://127.0.0.1/donate",
+            "https://127.0.0.1:8443/donate",
+            "https://127.0.0.1./donate",
+            "https://[::1]/donate",
+            "https://[0:0:0:0:0:0:0:1]/donate",
+            "https://app.local/donate",
+            "https://app.LOCAL/familytree",
+            "https://printer.local./donate"
+        })
+        {
+            RejectHostedUrl(SponsorshipChannelKind.DirectDonation, localUrl,
+                $"donation URL targeting local host {localUrl} rejected");
+        }
+
         // Runtime non-gating authorization invariants against real Domain BranchScopedAuthorization & FieldPrivacyPolicy.
         var familyId = Guid.NewGuid();
         var branchId = Guid.NewGuid();
@@ -317,6 +467,57 @@ internal static class PwaSponsorshipAssertions
 
         Check(!nonSponsor.IsActiveSponsor && memberPatron.IsActiveSponsor && outsiderPatron.IsActiveSponsor,
             "SponsorshipStatus tracks active tier without carrying payment credentials");
+        Check(memberPatron.ProviderName == "GitHub Sponsors" && memberPatron.ProviderReceiptReference == "synthetic-receipt-001",
+            "existing synthetic provider name and receipt reference still construct");
+        var nullMetadata = new SponsorshipStatus(memberPrincipal, SponsorshipTier.None, ProviderName: null, ProviderReceiptReference: null);
+        Check(nullMetadata.ProviderName is null && nullMetadata.ProviderReceiptReference is null && !nullMetadata.IsActiveSponsor,
+            "null provider name and receipt reference stay allowed");
+        var boundedMetadata = new SponsorshipStatus(memberPrincipal, SponsorshipTier.Supporter,
+            ProviderName: new string('g', 80), ProviderReceiptReference: new string('1', 12));
+        Check(boundedMetadata.ProviderName!.Length == 80 && boundedMetadata.ProviderReceiptReference!.Length == 12
+            && boundedMetadata.IsActiveSponsor,
+            "80-character provider metadata and a 12-digit receipt reference remain non-sensitive");
+        Expect<ArgumentException>(() => new SponsorshipStatus(memberPrincipal, SponsorshipTier.Patron, ProviderName: new string('g', 81)),
+            "provider name longer than 80 characters rejected");
+        Expect<ArgumentException>(() => new SponsorshipStatus(memberPrincipal, SponsorshipTier.Patron, ProviderReceiptReference: new string('r', 81)),
+            "receipt reference longer than 80 characters rejected");
+        Expect<ArgumentException>(() => new SponsorshipStatus(memberPrincipal, SponsorshipTier.Patron, ProviderName: "patron@example.org"),
+            "email-like provider name rejected");
+        Expect<ArgumentException>(() => new SponsorshipStatus(memberPrincipal, SponsorshipTier.Patron, ProviderReceiptReference: "a@b.c"),
+            "email-like receipt reference rejected");
+        Expect<ArgumentException>(() => new SponsorshipStatus(memberPrincipal, SponsorshipTier.Patron, ProviderName: new string('4', 13)),
+            "13-digit provider name rejected");
+        Expect<ArgumentException>(() => new SponsorshipStatus(memberPrincipal, SponsorshipTier.Patron, ProviderReceiptReference: new string('4', 13)),
+            "13-digit receipt reference rejected");
+        Expect<ArgumentException>(() => new SponsorshipStatus(memberPrincipal, SponsorshipTier.Patron, ProviderReceiptReference: new string('4', 19)),
+            "19-digit receipt reference rejected");
+        Expect<ArgumentException>(() => new SponsorshipStatus(memberPrincipal, SponsorshipTier.Patron, ProviderReceiptReference: new string('4', 20)),
+            "digit run longer than 19 still contains a 13-19 digit payment run and is rejected");
+        Expect<ArgumentException>(() => new SponsorshipStatus(memberPrincipal, SponsorshipTier.Patron, ProviderReceiptReference: "synthetic-4111111111111111"),
+            "embedded 16-digit receipt run rejected");
+        Expect<ArgumentException>(() => new SponsorshipStatus(memberPrincipal, SponsorshipTier.Patron, ProviderName: "FAMILY archive"),
+            "provider metadata token check is case-insensitive");
+        Expect<ArgumentException>(() => { _ = memberPatron with { ProviderReceiptReference = "patron@example.org" }; },
+            "receipt reference cannot be replaced with an email after construction");
+        Expect<ArgumentException>(() => { _ = memberPatron with { ProviderName = new string('g', 81) }; },
+            "provider name cannot be replaced with an overlong value after construction");
+        var copied = memberPatron with { IsRecurring = false };
+        Check(!copied.IsRecurring && copied.ProviderName == "GitHub Sponsors"
+            && copied.ProviderReceiptReference == "synthetic-receipt-001" && copied.IsActiveSponsor,
+            "with expression preserves bounded provider metadata and does not consult it for tier");
+        Expect<ArgumentException>(() => new SponsorshipStatus(memberPrincipal, SponsorshipTier.Patron, ProviderReceiptReference: "Password-reset"),
+            "receipt metadata rejects credential tokens regardless of case");
+        foreach (var token in new[]
+        {
+            "family", "person", "branch", "gedcom", "token", "cookie", "email", "birth", "dob",
+            "phone", "password", "session", "authorization", "photograph", "minor"
+        })
+        {
+            Expect<ArgumentException>(() => new SponsorshipStatus(memberPrincipal, SponsorshipTier.Patron, ProviderName: "note-" + token + "-x"),
+                $"provider name containing {token} rejected");
+            Expect<ArgumentException>(() => new SponsorshipStatus(memberPrincipal, SponsorshipTier.Patron, ProviderReceiptReference: "ref-" + token + "-x"),
+                $"receipt reference containing {token} rejected");
+        }
 
         var wrapped = new SponsorshipNonGatingAuthorization(outsiderAuth, outsiderPatron);
         Check(wrapped.SponsorStatus == outsiderPatron, "wrapper exposes sponsor metadata without altering authorization");
@@ -377,6 +578,67 @@ internal static class PwaSponsorshipAssertions
             && SponsorshipBoundary.EvaluateQuotaIgnoringSponsorship(25, memberPatron) == 25,
             "sponsorship never expands baseline quotas");
 
+        var searchablePeople = new[] { allowedPersonA, allowedPersonB, restrictedPersonC };
+        var searchAuthorization = new MembershipScopedAuthorization(familyId,
+        [
+            new ScopedFamilyGrant(memberPrincipal, familyId, MembershipState.Active,
+                new HashSet<Guid> { allowedPersonA.Id, allowedPersonB.Id },
+                new HashSet<Guid>()),
+            new ScopedFamilyGrant(outsiderPatronPrincipal, familyId, MembershipState.Active,
+                new HashSet<Guid>(),
+                new HashSet<Guid>())
+        ]);
+        var searchFields = new FieldPrivacyPolicy(familyId,
+        [
+            new FamilyFieldGrant(memberPrincipal, familyId, allowedPersonA.Id, MembershipState.Active,
+                new HashSet<ProfileField> { ProfileField.DisplayName }),
+            new FamilyFieldGrant(memberPrincipal, familyId, allowedPersonB.Id, MembershipState.Active,
+                new HashSet<ProfileField> { ProfileField.DisplayName })
+        ]);
+        var patronOtherReceipt = new SponsorshipStatus(memberPrincipal, SponsorshipTier.Patron, IsRecurring: true,
+            ProviderName: "GitHub Sponsors", ProviderReceiptReference: "synthetic-receipt-009");
+        var patronWithoutReceipt = new SponsorshipStatus(memberPrincipal, SponsorshipTier.Sustainer);
+        var mismatchedSponsor = new SponsorshipStatus(outsiderPatronPrincipal, SponsorshipTier.Patron, IsRecurring: true,
+            ProviderName: "GitHub Sponsors", ProviderReceiptReference: "synthetic-receipt-002");
+
+        var memberBaseline = QueryIgnoringSponsorship(memberPrincipal, nonSponsor, allowedPersonA.Id);
+        var memberPatronQuery = QueryIgnoringSponsorship(memberPrincipal, memberPatron, allowedPersonA.Id);
+        var memberOtherReceiptQuery = QueryIgnoringSponsorship(memberPrincipal, patronOtherReceipt, allowedPersonA.Id);
+        var memberNoReceiptQuery = QueryIgnoringSponsorship(memberPrincipal, patronWithoutReceipt, allowedPersonA.Id);
+        var memberMismatchedQuery = QueryIgnoringSponsorship(memberPrincipal, mismatchedSponsor, allowedPersonA.Id);
+        Check(SameNeutralQuery(memberBaseline, memberPatronQuery)
+            && SameNeutralQuery(memberPatronQuery, memberOtherReceiptQuery)
+            && SameNeutralQuery(memberPatronQuery, memberNoReceiptQuery)
+            && SameNeutralQuery(memberPatronQuery, memberMismatchedQuery),
+            "patron and non-sponsor search results stay identical when tier, provider, and receipt differ");
+        Check(memberPatronQuery.SearchResults.Count == 2
+            && memberPatronQuery.SearchResults[0] == new AuthorizedPersonSummary(allowedPersonA.Id, "Fictional Ancestor A")
+            && memberPatronQuery.SearchResults[1] == new AuthorizedPersonSummary(allowedPersonB.Id, "Fictional Descendant B")
+            && memberPatronQuery.GetResult == new AuthorizedPersonSummary(allowedPersonA.Id, "Fictional Ancestor A")
+            && memberPatronQuery.SearchResults.All(result => result.PersonId != restrictedPersonC.Id),
+            "authorized search returns only granted fictional display names");
+
+        var restrictedGet = QueryIgnoringSponsorship(memberPrincipal, memberPatron, restrictedPersonC.Id);
+        Check(restrictedGet.GetResult is null
+            && restrictedGet.SearchResults.All(result => result.PersonId != restrictedPersonC.Id),
+            "receipt reference does not expand get or search to an ungranted person");
+
+        var outsiderQuery = QueryIgnoringSponsorship(outsiderPatronPrincipal, outsiderPatron, allowedPersonA.Id);
+        Check(outsiderQuery.SearchResults.Count == 0 && outsiderQuery.GetResult is null,
+            "outsider patron cannot discover a person they are not granted");
+
+        var directSearch = AuthorizedFamilyQuery.SearchAsync(
+            memberPrincipal, searchablePeople, "Fictional", searchAuthorization, searchFields).GetAwaiter().GetResult();
+        var directGet = AuthorizedFamilyQuery.GetAsync(
+            memberPrincipal, allowedPersonA.Id, searchablePeople, searchAuthorization, searchFields).GetAwaiter().GetResult();
+        Check(memberPatronQuery.SearchResults.SequenceEqual(directSearch) && memberPatronQuery.GetResult == directGet,
+            "sponsorship search assertion delegates to AuthorizedFamilyQuery and ignores sponsorship");
+
+        SponsorshipNeutralQueryResult QueryIgnoringSponsorship(Guid principal, SponsorshipStatus status, Guid personId) =>
+            SponsorshipBoundary.AssertNonGatingSearchAsync(
+                principal, searchablePeople, "Fictional", searchAuthorization, searchFields, status, personId)
+                .GetAwaiter().GetResult();
+
         // Null/range argument guards.
         Expect<ArgumentNullException>(() => new SponsorshipNonGatingAuthorization(null!, memberPatron),
             "null inner authorization rejected");
@@ -407,6 +669,18 @@ internal static class PwaSponsorshipAssertions
             "negative quota rejected");
         Expect<ArgumentNullException>(() => SponsorshipBoundary.EvaluateQuotaIgnoringSponsorship(10, null!),
             "null sponsor status rejected on quota check");
+        Expect<ArgumentNullException>(() => SponsorshipBoundary.AssertNonGatingSearchAsync(
+            memberPrincipal, null!, "Fictional", searchAuthorization, searchFields, memberPatron, allowedPersonA.Id).GetAwaiter().GetResult(),
+            "null people rejected on sponsorship search");
+        Expect<ArgumentNullException>(() => SponsorshipBoundary.AssertNonGatingSearchAsync(
+            memberPrincipal, searchablePeople, "Fictional", null!, searchFields, memberPatron, allowedPersonA.Id).GetAwaiter().GetResult(),
+            "null membership authorization rejected on sponsorship search");
+        Expect<ArgumentNullException>(() => SponsorshipBoundary.AssertNonGatingSearchAsync(
+            memberPrincipal, searchablePeople, "Fictional", searchAuthorization, null!, memberPatron, allowedPersonA.Id).GetAwaiter().GetResult(),
+            "null field policy rejected on sponsorship search");
+        Expect<ArgumentNullException>(() => SponsorshipBoundary.AssertNonGatingSearchAsync(
+            memberPrincipal, searchablePeople, "Fictional", searchAuthorization, searchFields, null!, allowedPersonA.Id).GetAwaiter().GetResult(),
+            "null sponsor status rejected on sponsorship search");
     }
 
     private sealed class FlippingAuthorization : IFamilyAuthorization
@@ -457,4 +731,29 @@ internal static class PwaSponsorshipAssertions
             throw new InvalidOperationException(reason);
         }
     }
+
+    private static void RejectHostedUrl(SponsorshipChannelKind kind, string url, string reason)
+    {
+        Expect<ArgumentException>(() => SponsorshipChannel.Create(
+            kind,
+            "Hosted channel",
+            new Uri(url),
+            enabled: true,
+            requiresOwnerApproval: false,
+            "Provider",
+            "Summary"), reason);
+    }
+
+    private static SponsorshipChannel AllowHostedUrl(SponsorshipChannelKind kind, string url) =>
+        SponsorshipChannel.Create(
+            kind,
+            "Hosted channel",
+            new Uri(url),
+            enabled: true,
+            requiresOwnerApproval: false,
+            "Provider",
+            "Summary");
+
+    private static bool SameNeutralQuery(SponsorshipNeutralQueryResult left, SponsorshipNeutralQueryResult right) =>
+        left.GetResult == right.GetResult && left.SearchResults.SequenceEqual(right.SearchResults);
 }
