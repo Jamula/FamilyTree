@@ -7,7 +7,7 @@ checklist, and pre-launch privacy/security gates for FamilyTree (`0.1.0`).
 
 > **Release status:** Live hosted alpha deployment, cloud provisioning, paid
 > infrastructure, and real-family data remain **blocked** until M02 MVP
-> acceptance (#90), verified encrypted backup/restore (#109), independent
+> acceptance (#90), independent
 > security/privacy review, and explicit owner infrastructure/pricing/legal
 > approval are complete.
 
@@ -98,7 +98,8 @@ over dedicated named volumes (`familytree-data`, `familytree-backups`,
 
 A local synthetic container drill is recorded in
 [self_hosted_local.md](self_hosted_local.md#observed-synthetic-evidence). It
-does not satisfy #109 or any hosted-release gate.
+does not satisfy M02 acceptance (#90) or any hosted-release gate. #109 is
+already closed and is not an open gate.
 
 The isolated `EncryptedLocalSnapshotStore` prototype
 ([encrypted_local_snapshot.md](encrypted_local_snapshot.md)) remains a
@@ -119,8 +120,8 @@ family data, all five gates must remain verified:
    retention, and no unapproved remote backup uploads.
 4. **Isolated restore acceptance:** Restore into an empty directory verified
    with schema checks, `integrity_check`, `foreign_key_check`, symlink/reparse
-   rejection, tamper/wrong-key negative tests, and Windows ACL verification
-   under #109.
+   rejection, tamper/wrong-key negative tests, and Windows ACL verification.
+   #109 is closed; do not treat it as a remaining blocker.
 5. **Permission-checked portable export:** Complete, fee-free GEDCOM 7 / archive
    export honoring field and media privacy grants without leaking hidden people
    or other tenants.
@@ -239,8 +240,9 @@ recorded with verifiable evidence:
 
 - [ ] **M02 Private MVP accepted (#90):** Verified OIDC login, transactional
   membership/branch/person/field grants, audited mutations, and private web UI.
-- [ ] **Encrypted SQLite backup/restore accepted (#109):** Linux and Windows
-  ACL/symlink/restore verification complete and recorded.
+- [x] **Encrypted SQLite backup/restore accepted (#109):** Closed 2026-12-06.
+  This local drill does not reopen it. Windows symbolic-link assertions were
+  skipped on the 2026-12-22 evidence host.
 - [ ] **Measured coverage gate met:** `>=95%` source lines and `>=90%` source
   branches overall and per executable component (including `FamilyTree.Domain`
   isolation/quota/portability/deletion contracts).

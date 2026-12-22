@@ -240,8 +240,9 @@ in-process `FamilyTree.RecoveryTests` run printed `PASS SQLite recovery, WAL,
 authentication, rollback, path safety and restart tests`. Windows symbolic-link
 assertions were skipped because this host does not hold that privilege.
 
-This evidence does not start the private API, prove the Windows ACL and symlink
-gates in #109, authorize real family data, or close #16.
+This evidence does not start the private API, authorize real family data, or
+finish #16. Windows symbolic-link assertions were skipped on this host because
+it does not hold that privilege. #109 is already closed and is not an open gate.
 
 ## Limitations and remaining release gates
 
