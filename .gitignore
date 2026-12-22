@@ -48,6 +48,9 @@ coverage/
 __pycache__/
 *.pyc
 src/FamilyTree.AppHost/aspire.config.json
+tests/browser/node_modules/
+tests/browser/test-results/
+tests/browser/playwright-report/
 
 # MSBuild Binary and Structured Log
 *.binlog

@@ -19,6 +19,23 @@ For the development API, use `dotnet run --project src/FamilyTree.Api/FamilyTree
 
 **Important:** The web page is only a landing page, not an authenticated genealogy app. The API deliberately returns 501 for people/tree endpoints until access control is implemented. Do not run the prototype with private family data.
 
+## Synthetic browser tests
+
+The local Playwright suite runs the web app on loopback port 5187 and exercises
+the public fictional explorer and in-memory review workbench at desktop and
+mobile viewport sizes. Install Node.js 20 or later, then run:
+
+```powershell
+npm ci --prefix tests\browser
+npx --prefix tests\browser playwright install chromium
+npm test --prefix tests\browser
+```
+
+The suite starts its own web process, disables OTLP and private API mode, and
+fails if the port is occupied. It is not currently a CI check and does not
+replace authenticated browser, real screen-reader, or owner acceptance testing
+tracked in #11 and #90. Use synthetic data only.
+
 To reproduce the CI coverage measurement and hard gates locally:
 ```bash
 dotnet tool restore
