@@ -758,11 +758,14 @@ internal static class PrivateApiEndpoints
                                            InvalidOperationException or ArgumentException or
                                            InvalidDataException)
         {
-            RecordBoundedWorkflow(FamilyWorkload.Authorization, FamilyOutcome.Denied,
-                timer.Elapsed, activity);
+            RecordBoundedWorkflow(FamilyWorkload.Authorization,
+                ClassifyRegisteredWriteException(exception), timer.Elapsed, activity);
             return Results.StatusCode(StatusCodes.Status404NotFound);
         }
     }
+
+    internal static FamilyOutcome ClassifyRegisteredWriteException(Exception exception) =>
+        exception is UnauthorizedAccessException ? FamilyOutcome.Denied : FamilyOutcome.Failed;
 
     internal static int StatusCodeOf(IResult result) =>
         result is IStatusCodeHttpResult coded && coded.StatusCode is int status

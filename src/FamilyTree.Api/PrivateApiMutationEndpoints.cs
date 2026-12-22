@@ -1,5 +1,7 @@
+using System.Diagnostics;
 using FamilyTree.Domain;
 using FamilyTree.Persistence;
+using FamilyTree.ServiceDefaults;
 using Microsoft.AspNetCore.Antiforgery;
 
 namespace FamilyTree.Api;
@@ -36,19 +38,20 @@ internal static class PrivateApiMutationEndpoints
                 VerifiedFamilyMembership membership, SqliteFamilyStore families,
                 IAntiforgery antiforgery) =>
                 await PrivateApiEndpoints.ExecuteRegisteredWriteAsync(
-                    context, providers, membership, antiforgery, async principalId =>
-                    {
-                        var request = await PrivateApiEndpoints
-                            .TryReadJsonAsync<ScopedPermissionRequest>(context);
-                        if (request is null ||
-                            !PrivateApiEndpoints.TryParseEnumName<
-                                SqliteFamilyStore.ScopedPersonPermission>(
-                                request.Permission, out var permission))
-                            return Results.StatusCode(StatusCodes.Status404NotFound);
-                        families.GrantScopedPersonPermission(familyId, branchId, principalId,
-                            request.RecipientPrincipalId, permission);
-                        return Results.NoContent();
-                    })).WithMetadata(PrivateApiBoundary.EnabledPrivateEndpoint.Instance);
+                    context, providers, membership, antiforgery, principalId =>
+                        ExecuteAuthorizationAsync(async () =>
+                        {
+                            var request = await PrivateApiEndpoints
+                                .TryReadJsonAsync<ScopedPermissionRequest>(context);
+                            if (request is null ||
+                                !PrivateApiEndpoints.TryParseEnumName<
+                                    SqliteFamilyStore.ScopedPersonPermission>(
+                                    request.Permission, out var permission))
+                                return Results.StatusCode(StatusCodes.Status404NotFound);
+                            families.GrantScopedPersonPermission(familyId, branchId, principalId,
+                                request.RecipientPrincipalId, permission);
+                            return Results.NoContent();
+                        }))).WithMetadata(PrivateApiBoundary.EnabledPrivateEndpoint.Instance);
 
         app.MapDelete($"{branch}/permissions/people/{{recipientId:guid}}/{{permission}}",
             async (Guid familyId, Guid branchId, Guid recipientId, string permission,
@@ -56,15 +59,16 @@ internal static class PrivateApiMutationEndpoints
                 SqliteFamilyStore families, IAntiforgery antiforgery) =>
                 await PrivateApiEndpoints.ExecuteRegisteredWriteAsync(
                     context, providers, membership, antiforgery, principalId =>
-                    {
-                        if (!PrivateApiEndpoints.TryParseEnumName<
-                                SqliteFamilyStore.ScopedPersonPermission>(
-                                permission, out var parsed))
-                            return Task.FromResult(Results.StatusCode(StatusCodes.Status404NotFound));
-                        families.RevokeScopedPersonPermission(familyId, branchId, principalId,
-                            recipientId, parsed);
-                        return Task.FromResult(Results.NoContent());
-                    })).WithMetadata(PrivateApiBoundary.EnabledPrivateEndpoint.Instance);
+                        ExecuteAuthorizationAsync(() =>
+                        {
+                            if (!PrivateApiEndpoints.TryParseEnumName<
+                                    SqliteFamilyStore.ScopedPersonPermission>(
+                                    permission, out var parsed))
+                                return Task.FromResult(Results.StatusCode(StatusCodes.Status404NotFound));
+                            families.RevokeScopedPersonPermission(familyId, branchId, principalId,
+                                recipientId, parsed);
+                            return Task.FromResult(Results.NoContent());
+                        }))).WithMetadata(PrivateApiBoundary.EnabledPrivateEndpoint.Instance);
 
         app.MapPost($"{branch}/people/proposals",
             async (Guid familyId, Guid branchId, HttpContext context,
@@ -109,16 +113,17 @@ internal static class PrivateApiMutationEndpoints
                 VerifiedFamilyMembership membership, SqliteFamilyStore families,
                 IAntiforgery antiforgery) =>
                 await PrivateApiEndpoints.ExecuteRegisteredWriteAsync(
-                    context, providers, membership, antiforgery, async principalId =>
-                    {
-                        var request = await PrivateApiEndpoints
-                            .TryReadJsonAsync<PrivateApiEndpoints.ReviewDecisionRequest>(context);
-                        if (request?.Approve is not { } approve)
-                            return Results.StatusCode(StatusCodes.Status404NotFound);
-                        families.ReviewScopedPerson(familyId, branchId, principalId,
-                            proposalId, approve);
-                        return Results.NoContent();
-                    })).WithMetadata(PrivateApiBoundary.EnabledPrivateEndpoint.Instance);
+                    context, providers, membership, antiforgery, principalId =>
+                        ExecuteModerationAsync(async () =>
+                        {
+                            var request = await PrivateApiEndpoints
+                                .TryReadJsonAsync<PrivateApiEndpoints.ReviewDecisionRequest>(context);
+                            if (request?.Approve is not { } approve)
+                                return DeniedReview();
+                            families.ReviewScopedPerson(familyId, branchId, principalId,
+                                proposalId, approve);
+                            return CompletedReview(approve);
+                        }))).WithMetadata(PrivateApiBoundary.EnabledPrivateEndpoint.Instance);
 
         app.MapPost($"{branch}/people/proposals/{{proposalId:guid}}/quarantine",
             async (Guid familyId, Guid branchId, Guid proposalId, HttpContext context,
@@ -126,10 +131,11 @@ internal static class PrivateApiMutationEndpoints
                 IAntiforgery antiforgery) =>
                 await PrivateApiEndpoints.ExecuteRegisteredWriteAsync(
                     context, providers, membership, antiforgery, principalId =>
-                    {
-                        families.QuarantineScopedPerson(familyId, branchId, principalId, proposalId);
-                        return Task.FromResult(Results.NoContent());
-                    })).WithMetadata(PrivateApiBoundary.EnabledPrivateEndpoint.Instance);
+                        ExecuteModerationAsync(() =>
+                        {
+                            families.QuarantineScopedPerson(familyId, branchId, principalId, proposalId);
+                            return Task.FromResult(CompletedQuarantine());
+                        }))).WithMetadata(PrivateApiBoundary.EnabledPrivateEndpoint.Instance);
 
         app.MapPost($"{branch}/people/proposals/{{proposalId:guid}}/undo",
             async (Guid familyId, Guid branchId, Guid proposalId, HttpContext context,
@@ -137,29 +143,31 @@ internal static class PrivateApiMutationEndpoints
                 IAntiforgery antiforgery) =>
                 await PrivateApiEndpoints.ExecuteRegisteredWriteAsync(
                     context, providers, membership, antiforgery, principalId =>
-                    {
-                        families.UndoScopedPerson(familyId, branchId, principalId, proposalId);
-                        return Task.FromResult(Results.NoContent());
-                    })).WithMetadata(PrivateApiBoundary.EnabledPrivateEndpoint.Instance);
+                        ExecuteModerationAsync(() =>
+                        {
+                            families.UndoScopedPerson(familyId, branchId, principalId, proposalId);
+                            return Task.FromResult(CompletedUndo());
+                        }))).WithMetadata(PrivateApiBoundary.EnabledPrivateEndpoint.Instance);
 
         app.MapPost($"{branch}/permissions/relationships",
             async (Guid familyId, Guid branchId, HttpContext context,
                 VerifiedFamilyMembership membership, SqliteFamilyStore families,
                 IAntiforgery antiforgery) =>
                 await PrivateApiEndpoints.ExecuteRegisteredWriteAsync(
-                    context, providers, membership, antiforgery, async principalId =>
-                    {
-                        var request = await PrivateApiEndpoints
-                            .TryReadJsonAsync<ScopedPermissionRequest>(context);
-                        if (request is null ||
-                            !PrivateApiEndpoints.TryParseEnumName<
-                                SqliteFamilyStore.ScopedRelationshipPermission>(
-                                request.Permission, out var permission))
-                            return Results.StatusCode(StatusCodes.Status404NotFound);
-                        families.GrantScopedRelationshipPermission(familyId, branchId, principalId,
-                            request.RecipientPrincipalId, permission);
-                        return Results.NoContent();
-                    })).WithMetadata(PrivateApiBoundary.EnabledPrivateEndpoint.Instance);
+                    context, providers, membership, antiforgery, principalId =>
+                        ExecuteAuthorizationAsync(async () =>
+                        {
+                            var request = await PrivateApiEndpoints
+                                .TryReadJsonAsync<ScopedPermissionRequest>(context);
+                            if (request is null ||
+                                !PrivateApiEndpoints.TryParseEnumName<
+                                    SqliteFamilyStore.ScopedRelationshipPermission>(
+                                    request.Permission, out var permission))
+                                return Results.StatusCode(StatusCodes.Status404NotFound);
+                            families.GrantScopedRelationshipPermission(familyId, branchId, principalId,
+                                request.RecipientPrincipalId, permission);
+                            return Results.NoContent();
+                        }))).WithMetadata(PrivateApiBoundary.EnabledPrivateEndpoint.Instance);
 
         app.MapDelete($"{branch}/permissions/relationships/{{recipientId:guid}}/{{permission}}",
             async (Guid familyId, Guid branchId, Guid recipientId, string permission,
@@ -167,15 +175,16 @@ internal static class PrivateApiMutationEndpoints
                 SqliteFamilyStore families, IAntiforgery antiforgery) =>
                 await PrivateApiEndpoints.ExecuteRegisteredWriteAsync(
                     context, providers, membership, antiforgery, principalId =>
-                    {
-                        if (!PrivateApiEndpoints.TryParseEnumName<
-                                SqliteFamilyStore.ScopedRelationshipPermission>(
-                                permission, out var parsed))
-                            return Task.FromResult(Results.StatusCode(StatusCodes.Status404NotFound));
-                        families.RevokeScopedRelationshipPermission(familyId, branchId, principalId,
-                            recipientId, parsed);
-                        return Task.FromResult(Results.NoContent());
-                    })).WithMetadata(PrivateApiBoundary.EnabledPrivateEndpoint.Instance);
+                        ExecuteAuthorizationAsync(() =>
+                        {
+                            if (!PrivateApiEndpoints.TryParseEnumName<
+                                    SqliteFamilyStore.ScopedRelationshipPermission>(
+                                    permission, out var parsed))
+                                return Task.FromResult(Results.StatusCode(StatusCodes.Status404NotFound));
+                            families.RevokeScopedRelationshipPermission(familyId, branchId, principalId,
+                                recipientId, parsed);
+                            return Task.FromResult(Results.NoContent());
+                        }))).WithMetadata(PrivateApiBoundary.EnabledPrivateEndpoint.Instance);
 
         app.MapPost($"{branch}/relationships/proposals",
             async (Guid familyId, Guid branchId, HttpContext context,
@@ -250,16 +259,17 @@ internal static class PrivateApiMutationEndpoints
                 VerifiedFamilyMembership membership, SqliteFamilyStore families,
                 IAntiforgery antiforgery) =>
                 await PrivateApiEndpoints.ExecuteRegisteredWriteAsync(
-                    context, providers, membership, antiforgery, async principalId =>
-                    {
-                        var request = await PrivateApiEndpoints
-                            .TryReadJsonAsync<PrivateApiEndpoints.ReviewDecisionRequest>(context);
-                        if (request?.Approve is not { } approve)
-                            return Results.StatusCode(StatusCodes.Status404NotFound);
-                        families.ReviewScopedRelationship(familyId, branchId, principalId,
-                            proposalId, approve);
-                        return Results.NoContent();
-                    })).WithMetadata(PrivateApiBoundary.EnabledPrivateEndpoint.Instance);
+                    context, providers, membership, antiforgery, principalId =>
+                        ExecuteModerationAsync(async () =>
+                        {
+                            var request = await PrivateApiEndpoints
+                                .TryReadJsonAsync<PrivateApiEndpoints.ReviewDecisionRequest>(context);
+                            if (request?.Approve is not { } approve)
+                                return DeniedReview();
+                            families.ReviewScopedRelationship(familyId, branchId, principalId,
+                                proposalId, approve);
+                            return CompletedReview(approve);
+                        }))).WithMetadata(PrivateApiBoundary.EnabledPrivateEndpoint.Instance);
 
         app.MapPost($"{branch}/relationships/proposals/{{proposalId:guid}}/quarantine",
             async (Guid familyId, Guid branchId, Guid proposalId, HttpContext context,
@@ -267,11 +277,12 @@ internal static class PrivateApiMutationEndpoints
                 IAntiforgery antiforgery) =>
                 await PrivateApiEndpoints.ExecuteRegisteredWriteAsync(
                     context, providers, membership, antiforgery, principalId =>
-                    {
-                        families.QuarantineScopedRelationship(
-                            familyId, branchId, principalId, proposalId);
-                        return Task.FromResult(Results.NoContent());
-                    })).WithMetadata(PrivateApiBoundary.EnabledPrivateEndpoint.Instance);
+                        ExecuteModerationAsync(() =>
+                        {
+                            families.QuarantineScopedRelationship(
+                                familyId, branchId, principalId, proposalId);
+                            return Task.FromResult(CompletedQuarantine());
+                        }))).WithMetadata(PrivateApiBoundary.EnabledPrivateEndpoint.Instance);
 
         app.MapPost($"{branch}/relationships/proposals/{{proposalId:guid}}/undo",
             async (Guid familyId, Guid branchId, Guid proposalId, HttpContext context,
@@ -279,26 +290,28 @@ internal static class PrivateApiMutationEndpoints
                 IAntiforgery antiforgery) =>
                 await PrivateApiEndpoints.ExecuteRegisteredWriteAsync(
                     context, providers, membership, antiforgery, principalId =>
-                    {
-                        families.UndoScopedRelationship(familyId, branchId, principalId, proposalId);
-                        return Task.FromResult(Results.NoContent());
-                    })).WithMetadata(PrivateApiBoundary.EnabledPrivateEndpoint.Instance);
+                        ExecuteModerationAsync(() =>
+                        {
+                            families.UndoScopedRelationship(familyId, branchId, principalId, proposalId);
+                            return Task.FromResult(CompletedUndo());
+                        }))).WithMetadata(PrivateApiBoundary.EnabledPrivateEndpoint.Instance);
 
         app.MapPost($"{branch}/relationships/{{relationshipId:guid}}/visibility",
             async (Guid familyId, Guid branchId, Guid relationshipId, HttpContext context,
                 VerifiedFamilyMembership membership, SqliteFamilyStore families,
                 IAntiforgery antiforgery) =>
                 await PrivateApiEndpoints.ExecuteRegisteredWriteAsync(
-                    context, providers, membership, antiforgery, async principalId =>
-                    {
-                        var request = await PrivateApiEndpoints
-                            .TryReadJsonAsync<RelationshipVisibilityRequest>(context);
-                        if (request is null)
-                            return Results.StatusCode(StatusCodes.Status404NotFound);
-                        families.GrantScopedRelationshipVisibility(familyId, branchId,
-                            principalId, request.RecipientPrincipalId, relationshipId);
-                        return Results.NoContent();
-                    })).WithMetadata(PrivateApiBoundary.EnabledPrivateEndpoint.Instance);
+                    context, providers, membership, antiforgery, principalId =>
+                        ExecuteAuthorizationAsync(async () =>
+                        {
+                            var request = await PrivateApiEndpoints
+                                .TryReadJsonAsync<RelationshipVisibilityRequest>(context);
+                            if (request is null)
+                                return Results.StatusCode(StatusCodes.Status404NotFound);
+                            families.GrantScopedRelationshipVisibility(familyId, branchId,
+                                principalId, request.RecipientPrincipalId, relationshipId);
+                            return Results.NoContent();
+                        }))).WithMetadata(PrivateApiBoundary.EnabledPrivateEndpoint.Instance);
 
         app.MapDelete($"{branch}/relationships/{{relationshipId:guid}}/visibility/{{recipientId:guid}}",
             async (Guid familyId, Guid branchId, Guid relationshipId, Guid recipientId,
@@ -306,11 +319,12 @@ internal static class PrivateApiMutationEndpoints
                 SqliteFamilyStore families, IAntiforgery antiforgery) =>
                 await PrivateApiEndpoints.ExecuteRegisteredWriteAsync(
                     context, providers, membership, antiforgery, principalId =>
-                    {
-                        families.RevokeScopedRelationshipVisibility(familyId, branchId,
-                            principalId, recipientId, relationshipId);
-                        return Task.FromResult(Results.NoContent());
-                    })).WithMetadata(PrivateApiBoundary.EnabledPrivateEndpoint.Instance);
+                        ExecuteAuthorizationAsync(() =>
+                        {
+                            families.RevokeScopedRelationshipVisibility(familyId, branchId,
+                                principalId, recipientId, relationshipId);
+                            return Task.FromResult(Results.NoContent());
+                        }))).WithMetadata(PrivateApiBoundary.EnabledPrivateEndpoint.Instance);
 
         app.MapGet($"{branch}/relationships",
             async (Guid familyId, Guid branchId, HttpContext context,
@@ -354,6 +368,83 @@ internal static class PrivateApiMutationEndpoints
                 entry.ContentUnreadable)).ToArray(),
             nextCursor = page.NextCursor
         };
+
+    internal static async Task<IResult> ExecuteAuthorizationAsync(Func<Task<IResult>> action)
+    {
+        try
+        {
+            var result = await action();
+            FamilyTelemetry.RecordAuthorizationCounter(IsSuccess(result));
+            return result;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            FamilyTelemetry.RecordAuthorizationCounter(false);
+            throw;
+        }
+    }
+
+    internal static async Task<IResult> ExecuteModerationAsync(
+        Func<Task<(IResult Result, ModerationOutcome Outcome, long AuditEvents)>> action)
+    {
+        var timer = Stopwatch.StartNew();
+        using var activity = FamilyTelemetry.StartWorkflow(FamilyWorkload.Moderation);
+        try
+        {
+            var completed = await action();
+            RecordMutationModeration(activity, completed.Outcome, timer.Elapsed, completed.AuditEvents);
+            return completed.Result;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            RecordMutationModeration(activity, ModerationOutcome.Denied, timer.Elapsed, 0);
+            throw;
+        }
+        catch (Exception exception) when (exception is not (OutOfMemoryException or AccessViolationException))
+        {
+            RecordMutationModeration(activity, ModerationOutcome.Failed, timer.Elapsed, 0);
+            throw;
+        }
+    }
+
+    private static (IResult Result, ModerationOutcome Outcome, long AuditEvents) DeniedReview() =>
+        (Results.StatusCode(StatusCodes.Status404NotFound), ModerationOutcome.Denied, 0);
+
+    private static (IResult Result, ModerationOutcome Outcome, long AuditEvents) CompletedReview(bool approve) =>
+        (Results.NoContent(), approve ? ModerationOutcome.Approved : ModerationOutcome.Rejected, 1);
+
+    private static (IResult Result, ModerationOutcome Outcome, long AuditEvents) CompletedQuarantine() =>
+        (Results.NoContent(), ModerationOutcome.Rejected, 1);
+
+    private static (IResult Result, ModerationOutcome Outcome, long AuditEvents) CompletedUndo() =>
+        (Results.NoContent(), ModerationOutcome.Reverted, 1);
+
+    private static bool IsSuccess(IResult result) =>
+        result is IStatusCodeHttpResult status && status.StatusCode is >= 200 and < 300;
+
+    private static void RecordMutationModeration(
+        Activity? activity, ModerationOutcome outcome, TimeSpan elapsed, long auditEvents)
+    {
+        activity?.SetTag("familytree.moderation_outcome", ModerationLabel(outcome));
+        var workflowOutcome = outcome switch
+        {
+            ModerationOutcome.Approved or ModerationOutcome.Rejected or ModerationOutcome.Reverted
+                => FamilyOutcome.Allowed,
+            ModerationOutcome.Denied => FamilyOutcome.Denied,
+            _ => FamilyOutcome.Failed
+        };
+        FamilyTelemetry.CompleteWorkflowSpan(activity, workflowOutcome);
+        FamilyTelemetry.RecordModeration(outcome, elapsed, auditEvents);
+    }
+
+    private static string ModerationLabel(ModerationOutcome outcome) => outcome switch
+    {
+        ModerationOutcome.Approved => "approved",
+        ModerationOutcome.Rejected => "rejected",
+        ModerationOutcome.Reverted => "reverted",
+        ModerationOutcome.Denied => "denied",
+        _ => "failed"
+    };
 
     private static RelationshipProvenanceResponse ToProvenanceResponse(
         RelationshipProvenance provenance) =>
