@@ -429,75 +429,67 @@ internal static class PrivateApiEndpoints
         app.MapGet("/api/v1/csrf", async (HttpContext context,
             IAntiforgery antiforgery) =>
         {
+            var timer = Stopwatch.StartNew();
+            using var activity = FamilyTelemetry.StartWorkflow(FamilyWorkload.Authorization);
             if (!await VerifiedOidcSession.ReadAsync(context, providers))
+            {
+                RecordBoundedWorkflow(FamilyWorkload.Authorization, FamilyOutcome.Denied,
+                    timer.Elapsed, activity);
                 return Results.StatusCode(StatusCodes.Status404NotFound);
+            }
             var tokens = antiforgery.GetAndStoreTokens(context);
             context.Response.Headers.CacheControl = "no-store";
+            RecordBoundedWorkflow(FamilyWorkload.Authorization, FamilyOutcome.Allowed,
+                timer.Elapsed, activity);
             return Results.Ok(new { requestToken = tokens.RequestToken });
         }).WithMetadata(PrivateApiBoundary.EnabledPrivateEndpoint.Instance);
 
         app.MapGet("/api/v1/me", async (HttpContext context,
             VerifiedFamilyMembership membership) =>
-        {
-            var principalId = await GetRegisteredViewerAsync(context, providers, membership);
-            return principalId is { } id
-                ? Results.Ok(new { principalId = id })
-                : Results.StatusCode(StatusCodes.Status404NotFound);
-        }).WithMetadata(PrivateApiBoundary.EnabledPrivateEndpoint.Instance);
+            await ExecuteReadAsync(context, providers, membership, principalId =>
+                Task.FromResult<IResult>(Results.Ok(new { principalId }))))
+            .WithMetadata(PrivateApiBoundary.EnabledPrivateEndpoint.Instance);
 
         app.MapGet("/api/v1/families", async (HttpContext context,
             VerifiedFamilyMembership membership, SqliteFamilyStore families) =>
-        {
-            var principalId = await GetRegisteredViewerAsync(context, providers, membership);
-            return principalId is { } id
-                ? Results.Ok(families.ListActiveFamilyIds(id))
-                : Results.StatusCode(StatusCodes.Status404NotFound);
-        }).WithMetadata(PrivateApiBoundary.EnabledPrivateEndpoint.Instance);
+            await ExecuteReadAsync(context, providers, membership, principalId =>
+                Task.FromResult<IResult>(Results.Ok(families.ListActiveFamilyIds(principalId)))))
+            .WithMetadata(PrivateApiBoundary.EnabledPrivateEndpoint.Instance);
 
         app.MapGet("/api/v1/families/{familyId:guid}/branches",
             async (Guid familyId, HttpContext context,
                 VerifiedFamilyMembership membership, SqliteFamilyStore families) =>
-            {
-                var principalId = await GetRegisteredViewerAsync(context, providers, membership);
-                return principalId is { } id
-                    ? Results.Ok(families.ListGrantedBranchIds(familyId, id))
-                    : Results.StatusCode(StatusCodes.Status404NotFound);
-            }).WithMetadata(PrivateApiBoundary.EnabledPrivateEndpoint.Instance);
+                await ExecuteReadAsync(context, providers, membership, principalId =>
+                    Task.FromResult<IResult>(Results.Ok(
+                        families.ListGrantedBranchIds(familyId, principalId)))))
+            .WithMetadata(PrivateApiBoundary.EnabledPrivateEndpoint.Instance);
 
         app.MapGet("/api/v1/families/{familyId:guid}/members",
             async (Guid familyId, HttpContext context,
                 VerifiedFamilyMembership membership, SqliteFamilyStore families) =>
-            {
-                var principalId = await GetRegisteredViewerAsync(context, providers, membership);
-                return principalId is { } id
-                    ? Results.Ok(families.ListMembersForAdministrator(familyId, id))
-                    : Results.StatusCode(StatusCodes.Status404NotFound);
-            }).WithMetadata(PrivateApiBoundary.EnabledPrivateEndpoint.Instance);
+                await ExecuteReadAsync(context, providers, membership, principalId =>
+                    Task.FromResult<IResult>(Results.Ok(
+                        families.ListMembersForAdministrator(familyId, principalId)))))
+            .WithMetadata(PrivateApiBoundary.EnabledPrivateEndpoint.Instance);
 
         app.MapGet($"{FamilyBranchPath}/people/{{personId:guid}}",
             async (Guid familyId, Guid branchId, Guid personId, HttpContext context,
                 VerifiedFamilyMembership membership, SqlitePersonReadService people) =>
-            {
-                var viewer = await GetRegisteredViewerAsync(context, providers, membership);
-                if (viewer is null)
-                    return Results.StatusCode(StatusCodes.Status404NotFound);
-                var person = await people.GetAsync(viewer.Value, familyId, branchId, personId,
-                    context.RequestAborted);
-                return person is null ? Results.StatusCode(StatusCodes.Status404NotFound) :
-                    Results.Ok(person);
-            }).WithMetadata(PrivateApiBoundary.EnabledPrivateEndpoint.Instance);
+                await ExecuteReadAsync(context, providers, membership, async principalId =>
+                {
+                    var person = await people.GetAsync(principalId, familyId, branchId, personId,
+                        context.RequestAborted);
+                    return person is null ? Results.StatusCode(StatusCodes.Status404NotFound) :
+                        Results.Ok(person);
+                })).WithMetadata(PrivateApiBoundary.EnabledPrivateEndpoint.Instance);
 
         app.MapGet($"{FamilyBranchPath}/search",
             async (Guid familyId, Guid branchId, HttpContext context,
                 VerifiedFamilyMembership membership, SqlitePersonReadService people) =>
-            {
-                var viewer = await GetRegisteredViewerAsync(context, providers, membership);
-                if (viewer is null)
-                    return Results.StatusCode(StatusCodes.Status404NotFound);
-                var results = await people.SearchAsync(viewer.Value, familyId, branchId,
-                    context.Request.Query["q"], context.RequestAborted);
-                return Results.Ok(results);
-            }).WithMetadata(PrivateApiBoundary.EnabledPrivateEndpoint.Instance);
+                await ExecuteReadAsync(context, providers, membership, async principalId =>
+                    Results.Ok(await people.SearchAsync(principalId, familyId, branchId,
+                        context.Request.Query["q"], context.RequestAborted))))
+            .WithMetadata(PrivateApiBoundary.EnabledPrivateEndpoint.Instance);
 
         app.MapGet($"{FamilyBranchPath}/tree/{{centerId:guid}}",
             async (Guid familyId, Guid branchId, Guid centerId, HttpContext context,
@@ -506,19 +498,35 @@ internal static class PrivateApiEndpoints
                 var viewer = await GetRegisteredViewerAsync(context, providers, membership);
                 if (viewer is null)
                     return Results.StatusCode(StatusCodes.Status404NotFound);
-                if (!TryReadTreeOptions(context, out var options))
-                    return Results.StatusCode(StatusCodes.Status404NotFound);
                 var timer = Stopwatch.StartNew();
                 using var activity = FamilyTelemetry.StartWorkflow(FamilyWorkload.GraphTraversal);
-                var trees = new PrivateTreeReadService(
-                    new SingleTransactionTreeReadSource(families, options));
-                var tree = await trees.GetAsync(viewer.Value, familyId, branchId, centerId,
-                    options, context.RequestAborted);
-                var outcome = tree is null ? FamilyOutcome.Denied : FamilyOutcome.Allowed;
-                FamilyTelemetry.CompleteWorkflowSpan(activity, outcome);
-                FamilyTelemetry.RecordWorkflow(FamilyWorkload.GraphTraversal, outcome, timer.Elapsed);
-                return tree is null ? Results.StatusCode(StatusCodes.Status404NotFound) :
-                    Results.Ok(tree);
+                if (!TryReadTreeOptions(context, out var options))
+                {
+                    RecordBoundedWorkflow(FamilyWorkload.GraphTraversal, FamilyOutcome.Denied,
+                        timer.Elapsed, activity);
+                    return Results.StatusCode(StatusCodes.Status404NotFound);
+                }
+                try
+                {
+                    var trees = new PrivateTreeReadService(
+                        new SingleTransactionTreeReadSource(families, options));
+                    var tree = await trees.GetAsync(viewer.Value, familyId, branchId, centerId,
+                        options, context.RequestAborted);
+                    var outcome = tree is null ? FamilyOutcome.Denied : FamilyOutcome.Allowed;
+                    RecordBoundedWorkflow(FamilyWorkload.GraphTraversal, outcome, timer.Elapsed, activity);
+                    return tree is null ? Results.StatusCode(StatusCodes.Status404NotFound) :
+                        Results.Ok(tree);
+                }
+                catch (Exception exception) when (exception is not
+                    (OutOfMemoryException or AccessViolationException))
+                {
+                    var outcome = exception is UnauthorizedAccessException or InvalidOperationException
+                        or ArgumentException or InvalidDataException
+                        ? FamilyOutcome.Denied
+                        : FamilyOutcome.Failed;
+                    RecordBoundedWorkflow(FamilyWorkload.GraphTraversal, outcome, timer.Elapsed, activity);
+                    throw;
+                }
             }).WithMetadata(PrivateApiBoundary.EnabledPrivateEndpoint.Instance);
 
         app.MapPost($"{FamilyBranchPath}/people/{{personId:guid}}/visibility",
@@ -705,18 +713,36 @@ internal static class PrivateApiEndpoints
         VerifiedFamilyMembership membership,
         Func<Guid, Task<IResult>> operation)
     {
+        var timer = Stopwatch.StartNew();
+        using var activity = FamilyTelemetry.StartWorkflow(FamilyWorkload.Authorization);
         var viewer = await GetRegisteredViewerAsync(context, providers, membership);
         if (viewer is null)
+        {
+            RecordBoundedWorkflow(FamilyWorkload.Authorization, FamilyOutcome.Denied,
+                timer.Elapsed, activity);
             return Results.StatusCode(StatusCodes.Status404NotFound);
+        }
         try
         {
-            return await operation(viewer.Value);
+            var result = await operation(viewer.Value);
+            RecordBoundedWorkflow(FamilyWorkload.Authorization,
+                OutcomeForStatus(StatusCodeOf(result)), timer.Elapsed, activity);
+            return result;
         }
         catch (Exception exception) when (exception is UnauthorizedAccessException or
                                            InvalidOperationException or ArgumentException or
                                            InvalidDataException)
         {
+            RecordBoundedWorkflow(FamilyWorkload.Authorization, FamilyOutcome.Denied,
+                timer.Elapsed, activity);
             return Results.StatusCode(StatusCodes.Status404NotFound);
+        }
+        catch (Exception exception) when (exception is not
+            (OutOfMemoryException or AccessViolationException))
+        {
+            RecordBoundedWorkflow(FamilyWorkload.Authorization, FamilyOutcome.Failed,
+                timer.Elapsed, activity);
+            throw;
         }
     }
 
@@ -724,25 +750,62 @@ internal static class PrivateApiEndpoints
         IReadOnlyList<InteractiveOidc.Provider> providers, IAntiforgery antiforgery,
         Func<Task<IResult>> operation)
     {
+        var timer = Stopwatch.StartNew();
+        using var activity = FamilyTelemetry.StartWorkflow(FamilyWorkload.Authorization);
         if (!await VerifiedOidcSession.ReadAsync(context, providers) ||
             !HasSameOrigin(context))
+        {
+            RecordBoundedWorkflow(FamilyWorkload.Authorization, FamilyOutcome.Denied,
+                timer.Elapsed, activity);
             return Results.StatusCode(StatusCodes.Status404NotFound);
+        }
 
         try
         {
             await antiforgery.ValidateRequestAsync(context);
-            return await operation();
+            var result = await operation();
+            RecordBoundedWorkflow(FamilyWorkload.Authorization,
+                OutcomeForStatus(StatusCodeOf(result)), timer.Elapsed, activity);
+            return result;
         }
         catch (AntiforgeryValidationException)
         {
+            RecordBoundedWorkflow(FamilyWorkload.Authorization, FamilyOutcome.Denied,
+                timer.Elapsed, activity);
             return Results.StatusCode(StatusCodes.Status404NotFound);
         }
         catch (Exception exception) when (exception is UnauthorizedAccessException or
                                            InvalidOperationException or ArgumentException or
                                            InvalidDataException)
         {
+            RecordBoundedWorkflow(FamilyWorkload.Authorization, FamilyOutcome.Denied,
+                timer.Elapsed, activity);
             return Results.StatusCode(StatusCodes.Status404NotFound);
         }
+        catch (Exception exception) when (exception is not
+            (OutOfMemoryException or AccessViolationException))
+        {
+            RecordBoundedWorkflow(FamilyWorkload.Authorization, FamilyOutcome.Failed,
+                timer.Elapsed, activity);
+            throw;
+        }
+    }
+
+    internal static int StatusCodeOf(IResult result) =>
+        result is IStatusCodeHttpResult coded && coded.StatusCode is int status
+            ? status
+            : StatusCodes.Status200OK;
+
+    internal static FamilyOutcome OutcomeForStatus(int statusCode) =>
+        statusCode is >= 200 and < 400 ? FamilyOutcome.Allowed :
+        statusCode is >= 400 and < 500 ? FamilyOutcome.Denied :
+        FamilyOutcome.Failed;
+
+    internal static void RecordBoundedWorkflow(FamilyWorkload workload, FamilyOutcome outcome,
+        TimeSpan elapsed, Activity? activity = null)
+    {
+        FamilyTelemetry.CompleteWorkflowSpan(activity, outcome);
+        FamilyTelemetry.RecordWorkflow(workload, outcome, elapsed);
     }
 
     internal static async Task<IResult> ExecuteRegisteredWriteAsync(HttpContext context,

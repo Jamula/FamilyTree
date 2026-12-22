@@ -22,6 +22,10 @@ independently reviewed profile-claim routes (#110/#112). All unmarked routes
 exports, imports, AI, and MCP) continue returning uniform empty `no-store`
 `501` responses.
 
+Membership, profile-claim, and fail-closed private requests record only bounded
+workflow outcomes (`allowed`, `denied`, or `failed`). Those records do not
+include person, family, or branch identifiers, or exception text.
+
 The release gate applies to people, tree, family, membership, media,
 search, admin, invitations, person claims, relationships, import/export,
 stories, gratitude, AI, and agent/MCP endpoints. It does **not**

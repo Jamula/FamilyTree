@@ -47,6 +47,17 @@ public static class ApiApplication
             finally
             {
                 FamilyTelemetry.Record(operation, statusCode, stopwatch.Elapsed);
+                if (statusCode is StatusCodes.Status501NotImplemented
+                    or StatusCodes.Status500InternalServerError)
+                {
+                    var outcome = statusCode == StatusCodes.Status501NotImplemented
+                        ? FamilyOutcome.Denied
+                        : FamilyOutcome.Failed;
+                    using var workflow = FamilyTelemetry.StartWorkflow(FamilyWorkload.Authorization);
+                    FamilyTelemetry.CompleteWorkflowSpan(workflow, outcome);
+                    FamilyTelemetry.RecordWorkflow(FamilyWorkload.Authorization, outcome,
+                        stopwatch.Elapsed);
+                }
             }
         });
         

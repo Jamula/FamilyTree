@@ -1,4 +1,6 @@
+using System.Diagnostics;
 using FamilyTree.Persistence;
+using FamilyTree.ServiceDefaults;
 using Microsoft.AspNetCore.Antiforgery;
 
 namespace FamilyTree.Api;
@@ -20,7 +22,8 @@ internal static class PrivateApiProfileClaimEndpoints
             async (Guid familyId, HttpContext context,
                 ProfileClaimService claims, IAntiforgery antiforgery) =>
                 await PrivateApiEndpoints.ExecuteWriteAsync(
-                    context, providers, antiforgery, async () =>
+                    context, providers, antiforgery, () =>
+                    RecordClaimAsync(async () =>
                     {
                         var request = await PrivateApiEndpoints
                             .TryReadJsonAsync<ProposeProfileClaimRequest>(context);
@@ -29,13 +32,14 @@ internal static class PrivateApiProfileClaimEndpoints
                         var claim = await claims.ProposeAsync(
                             context, familyId, request.BranchId, request.PersonId);
                         return Results.Ok(ToResponse(claim));
-                    })).WithMetadata(PrivateApiBoundary.EnabledPrivateEndpoint.Instance);
+                    }))).WithMetadata(PrivateApiBoundary.EnabledPrivateEndpoint.Instance);
 
         app.MapGet(claimsPath,
             async (Guid familyId, HttpContext context,
                 VerifiedFamilyMembership membership, ProfileClaimService claims) =>
                 await PrivateApiEndpoints.ExecuteReadAsync(
-                    context, providers, membership, async _ =>
+                    context, providers, membership, _ =>
+                    RecordClaimAsync(async () =>
                     {
                         string? cursor = null;
                         if (context.Request.Query.TryGetValue("cursor", out var raw))
@@ -50,13 +54,14 @@ internal static class PrivateApiProfileClaimEndpoints
                             claims = page.Claims.Select(ToResponse).ToArray(),
                             nextCursor = page.NextCursor
                         });
-                    })).WithMetadata(PrivateApiBoundary.EnabledPrivateEndpoint.Instance);
+                    }))).WithMetadata(PrivateApiBoundary.EnabledPrivateEndpoint.Instance);
 
         app.MapPost($"{claimsPath}/{{claimId:guid}}/review",
             async (Guid familyId, Guid claimId, HttpContext context,
                 ProfileClaimService claims, IAntiforgery antiforgery) =>
                 await PrivateApiEndpoints.ExecuteWriteAsync(
-                    context, providers, antiforgery, async () =>
+                    context, providers, antiforgery, () =>
+                    RecordClaimAsync(async () =>
                     {
                         var request = await PrivateApiEndpoints
                             .TryReadJsonAsync<PrivateApiEndpoints.ReviewDecisionRequest>(context);
@@ -64,27 +69,50 @@ internal static class PrivateApiProfileClaimEndpoints
                             return Results.StatusCode(StatusCodes.Status404NotFound);
                         var reviewed = await claims.ReviewAsync(context, familyId, claimId, approve);
                         return Results.Ok(ToResponse(reviewed));
-                    })).WithMetadata(PrivateApiBoundary.EnabledPrivateEndpoint.Instance);
+                    }))).WithMetadata(PrivateApiBoundary.EnabledPrivateEndpoint.Instance);
 
         app.MapPost($"{claimsPath}/{{claimId:guid}}/withdraw",
             async (Guid familyId, Guid claimId, HttpContext context,
                 ProfileClaimService claims, IAntiforgery antiforgery) =>
                 await PrivateApiEndpoints.ExecuteWriteAsync(
-                    context, providers, antiforgery, async () =>
-                    {
-                        var withdrawn = await claims.WithdrawAsync(context, familyId, claimId);
-                        return Results.Ok(ToResponse(withdrawn));
-                    })).WithMetadata(PrivateApiBoundary.EnabledPrivateEndpoint.Instance);
+                    context, providers, antiforgery, () =>
+                    RecordClaimAsync(async () =>
+                        Results.Ok(ToResponse(await claims.WithdrawAsync(context, familyId, claimId))))))
+            .WithMetadata(PrivateApiBoundary.EnabledPrivateEndpoint.Instance);
 
         app.MapGet($"{claimsPath}/{{claimId:guid}}/audit",
             async (Guid familyId, Guid claimId, HttpContext context,
                 VerifiedFamilyMembership membership, ProfileClaimService claims) =>
                 await PrivateApiEndpoints.ExecuteReadAsync(
-                    context, providers, membership, async _ =>
-                    {
-                        var audit = await claims.ReadAuditAsync(context, familyId, claimId);
-                        return Results.Ok(audit);
-                    })).WithMetadata(PrivateApiBoundary.EnabledPrivateEndpoint.Instance);
+                    context, providers, membership, _ =>
+                    RecordClaimAsync(async () =>
+                        Results.Ok(await claims.ReadAuditAsync(context, familyId, claimId)))))
+            .WithMetadata(PrivateApiBoundary.EnabledPrivateEndpoint.Instance);
+    }
+
+    private static async Task<IResult> RecordClaimAsync(Func<Task<IResult>> operation)
+    {
+        var timer = Stopwatch.StartNew();
+        using var activity = FamilyTelemetry.StartWorkflow(FamilyWorkload.Moderation);
+        try
+        {
+            var result = await operation();
+            PrivateApiEndpoints.RecordBoundedWorkflow(FamilyWorkload.Moderation,
+                PrivateApiEndpoints.OutcomeForStatus(PrivateApiEndpoints.StatusCodeOf(result)),
+                timer.Elapsed, activity);
+            return result;
+        }
+        catch (Exception exception) when (exception is not
+            (OutOfMemoryException or AccessViolationException))
+        {
+            var outcome = exception is UnauthorizedAccessException or InvalidOperationException
+                or ArgumentException or InvalidDataException
+                ? FamilyOutcome.Denied
+                : FamilyOutcome.Failed;
+            PrivateApiEndpoints.RecordBoundedWorkflow(FamilyWorkload.Moderation, outcome,
+                timer.Elapsed, activity);
+            throw;
+        }
     }
 
     private static ProfileClaimResponse ToResponse(SqliteFamilyStore.StoredProfileClaim claim) =>
