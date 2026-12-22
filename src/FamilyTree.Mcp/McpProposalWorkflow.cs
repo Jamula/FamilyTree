@@ -474,7 +474,7 @@ public sealed class McpProposalWorkflow
         if (required && string.IsNullOrWhiteSpace(value)) return false;
         return value.Length <= maxLength &&
                !value.Any(char.IsControl) &&
-               !value.Any(char.IsSurrogate);
+               !McpToolErrors.HasUnpairedSurrogate(value);
     }
 
     private void RecordAudit(

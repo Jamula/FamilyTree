@@ -177,6 +177,11 @@ internal static class McpProposalWorkflowAssertions
               surrogateSummary.PublicError == McpToolErrors.Redact() &&
               surrogateSummary.ReasonCode == "invalid_proposal",
             "unpaired surrogate summary denied without echoing the payload");
+        var pairedSummary = workflow.StageProposal(session, new McpProposalRequest(
+            McpProposalAction.CreatePerson, "ok\uD842\uDFB7"), now);
+        Check(pairedSummary.Succeeded && pairedSummary.Value!.Summary == "ok\uD842\uDFB7" &&
+              pairedSummary.Value.Status == McpProposalStatus.PendingReview,
+            "a valid surrogate pair can be staged as inert draft text");
         Check(!workflow.StageProposal(session, new McpProposalRequest(
             McpProposalAction.UpdatePerson, "missing target", null, null), now).Succeeded,
             "update without target id denied");

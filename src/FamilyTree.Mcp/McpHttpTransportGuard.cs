@@ -295,21 +295,24 @@ public sealed class McpHttpTransportGuard
 
     /// <summary>
     /// Rejects NAT64, 6to4, Teredo, and ISATAP forms that embed an already
-    /// forbidden IPv4 address. Public embeddings of other addresses stay allowed.
+    /// forbidden IPv4 address. The ambiguous 64:ff9b:1::/48 prefix is rejected
+    /// entirely. Public embeddings of other addresses stay allowed.
     /// </summary>
     private static bool IsForbiddenTransitionEmbedding(byte[] bytes)
     {
         if (bytes.Length != 16)
             return false;
 
-        var embedded = bytes.AsSpan(12, 4);
         var nat64WellKnown = bytes[0] == 0x00 && bytes[1] == 0x64 &&
             bytes[2] == 0xFF && bytes[3] == 0x9B &&
             bytes.AsSpan(4, 8).IndexOfAnyExcept((byte)0) < 0;
-        var nat64LocalUse = bytes[0] == 0x00 && bytes[1] == 0x64 &&
-            bytes[2] == 0xFF && bytes[3] == 0x9B &&
-            bytes[4] == 0x00 && bytes[5] == 0x01;
-        if ((nat64WellKnown || nat64LocalUse) && IsForbiddenIpv4(embedded))
+        if (nat64WellKnown && IsForbiddenIpv4(bytes.AsSpan(12, 4)))
+            return true;
+
+        // 64:ff9b:1::/48 can hide the IPv4 address at several prefix lengths.
+        // Reject the whole prefix instead of guessing.
+        if (bytes[0] == 0x00 && bytes[1] == 0x64 && bytes[2] == 0xFF &&
+            bytes[3] == 0x9B && bytes[4] == 0x00 && bytes[5] == 0x01)
             return true;
 
         if (bytes[0] == 0x20 && bytes[1] == 0x02 &&
@@ -318,6 +321,8 @@ public sealed class McpHttpTransportGuard
 
         if (bytes[0] == 0x20 && bytes[1] == 0x01 && bytes[2] == 0 && bytes[3] == 0)
         {
+            if (IsForbiddenIpv4(bytes.AsSpan(4, 4)))
+                return true;
             Span<byte> client = stackalloc byte[4];
             for (var i = 0; i < 4; i++)
                 client[i] = (byte)(bytes[12 + i] ^ 0xFF);
@@ -327,7 +332,7 @@ public sealed class McpHttpTransportGuard
 
         return (bytes[8] == 0x00 || bytes[8] == 0x02) &&
                bytes[9] == 0x00 && bytes[10] == 0x5E && bytes[11] == 0xFE &&
-               IsForbiddenIpv4(embedded);
+               IsForbiddenIpv4(bytes.AsSpan(12, 4));
     }
 
     private static bool IsForbiddenIpv4(ReadOnlySpan<byte> v4) =>

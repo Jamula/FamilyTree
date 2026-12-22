@@ -64,12 +64,15 @@ internal static class McpHttpTransportGuardAssertions
             BuildPolicy(hosts: new HashSet<string> { "169.254.169.254" }),
             BuildPolicy(hosts: new HashSet<string> { "[64:ff9b::7f00:1]" }),
             BuildPolicy(hosts: new HashSet<string> { "[64:ff9b:1::7f00:1]" }),
+            BuildPolicy(hosts: new HashSet<string> { "[64:ff9b:1:0:7f:0:100:0]" }),
+            BuildPolicy(hosts: new HashSet<string> { "[64:ff9b:1:cb00:71:a00::]" }),
             BuildPolicy(hosts: new HashSet<string> { "[64:ff9b::]" }),
             BuildPolicy(hosts: new HashSet<string> { "[2002:7f00:1::]" }),
             BuildPolicy(hosts: new HashSet<string> { "[2002:a9fe:a9fe::]" }),
             BuildPolicy(hosts: new HashSet<string> { "[2002::]" }),
             BuildPolicy(hosts: new HashSet<string> { "[2001::80ff:fffe]" }),
             BuildPolicy(hosts: new HashSet<string> { "[2001:0:1234:5678::80ff:fffe]" }),
+            BuildPolicy(hosts: new HashSet<string> { "[2001:0:7f00:1::34ff:8ef5]" }),
             BuildPolicy(hosts: new HashSet<string> { "[::5efe:127.0.0.1]" }),
             BuildPolicy(hosts: new HashSet<string> { "[::200:5efe:7f00:1]" }),
             BuildPolicy(hosts: new HashSet<string> { "[::1]" }),
@@ -94,6 +97,8 @@ internal static class McpHttpTransportGuardAssertions
             BuildPolicy(origins: new HashSet<string> { "https://localhost." }),
             BuildPolicy(origins: new HashSet<string> { "https://[::127.0.0.1]" }),
             BuildPolicy(origins: new HashSet<string> { "https://[64:ff9b::7f00:1]" }),
+            BuildPolicy(origins: new HashSet<string> { "https://[64:ff9b:1:0:7f:0:100:0]" }),
+            BuildPolicy(origins: new HashSet<string> { "https://[2001:0:7f00:1::34ff:8ef5]" }),
             BuildPolicy(origins: new HashSet<string> { "null" }),
             BuildPolicy(origins: new HashSet<string>()),
             BuildPolicy(maxRequests: 0),
@@ -184,13 +189,15 @@ internal static class McpHttpTransportGuardAssertions
 
         var publicEmbeddedHost = "[64:ff9b::cb00:710a]";
         var publicSixToFour = "[2002:cb00:710a::]";
+        var publicTeredo = "[2001:0:cb00:710a::34ff:8ef4]";
         var publicGuard = new McpHttpTransportGuard(BuildPolicy(
-            hosts: new HashSet<string> { publicEmbeddedHost, publicSixToFour },
+            hosts: new HashSet<string> { publicEmbeddedHost, publicSixToFour, publicTeredo },
             origins: new HashSet<string> { "https://chat.fictional-example.test" }));
         Check(publicGuard.IsEnabledAndApproved &&
               publicGuard.Evaluate(validRequest with { Host = publicEmbeddedHost }).Allowed &&
-              publicGuard.Evaluate(validRequest with { Host = publicSixToFour }).Allowed,
-            "public NAT64 and 6to4 embeddings remain allowlistable");
+              publicGuard.Evaluate(validRequest with { Host = publicSixToFour }).Allowed &&
+              publicGuard.Evaluate(validRequest with { Host = publicTeredo }).Allowed,
+            "public NAT64, 6to4, and Teredo embeddings remain allowlistable");
 
         Console.WriteLine("PASS MCP HTTP transport guard (default-off, TLS, exact Host/Origin, auth, bounded rate limits)");
     }

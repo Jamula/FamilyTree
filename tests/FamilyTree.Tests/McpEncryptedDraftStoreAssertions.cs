@@ -170,6 +170,11 @@ internal static class McpEncryptedDraftStoreAssertions
                 "blank summary rejected");
             Expect<ArgumentException>(() => store.Stage("user-cap", "person", "ok", "bad\nnote", now),
                 "control char in note rejected");
+            var paired = store.Stage("user-pair", "person", "ok\uD842\uDFB7", "note\uD842\uDFB7", now);
+            var pairedRead = store.List("user-pair").Single();
+            Check(pairedRead.Id == paired.Id && pairedRead.Summary == "ok\uD842\uDFB7" &&
+                  pairedRead.Note == "note\uD842\uDFB7" && store.DeleteUserStorage("user-pair"),
+                "a valid surrogate pair round-trips in encrypted draft text");
             Expect<ArgumentException>(() => store.Stage("user-cap", "person", "bad\uD800summary", null, now),
                 "unpaired surrogate in summary rejected");
             Expect<ArgumentException>(() => store.Stage("user-cap", "person", "ok", "bad\uD800note", now),

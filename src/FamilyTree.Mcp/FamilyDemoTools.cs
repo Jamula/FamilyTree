@@ -42,7 +42,8 @@ public static class FamilyDemoTools
     private static string SearchDemoPeopleCore(string query)
     {
         if (string.IsNullOrWhiteSpace(query)) return "[]";
-        if (query.Length > 80 || query.Any(char.IsControl) || query.Any(char.IsSurrogate))
+        if (query.Length > 80 || query.Any(char.IsControl) ||
+            McpToolErrors.HasUnpairedSurrogate(query))
             throw new ArgumentException("Search text is not accepted.");
         return JsonSerializer.Serialize(SyntheticFamilyCatalog.People
             .Where(p => p.DisplayName.Contains(query.Trim(), StringComparison.OrdinalIgnoreCase))
@@ -85,7 +86,8 @@ public static class FamilyDemoTools
     private static string ProposeDemoPersonCore(string displayName)
     {
         if (string.IsNullOrWhiteSpace(displayName) || displayName.Length > 80 ||
-            displayName.Any(char.IsControl) || displayName.Any(char.IsSurrogate))
+            displayName.Any(char.IsControl) ||
+            McpToolErrors.HasUnpairedSurrogate(displayName))
             throw new ArgumentException("Provide a fictional display name of 1 to 80 characters.");
         return JsonSerializer.Serialize(DemoProposalQueue.Stage(
             "person", displayName.Trim()));

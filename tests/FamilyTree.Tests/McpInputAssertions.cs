@@ -13,7 +13,14 @@ internal static class McpInputAssertions
             "control character");
         Deny(() => DemoProposalQueue.Stage("person", "bad\uD800name"),
             "unpaired surrogate");
+        var paired = DemoProposalQueue.Stage("person", "ok\uD842\uDFB7");
+        Check(paired.Summary == "ok\uD842\uDFB7" && !paired.Approved,
+            "a valid surrogate pair remains inert draft text");
         Console.WriteLine("PASS synthetic MCP draft input bounds");
+    }
+    private static void Check(bool value, string reason)
+    {
+        if (!value) throw new InvalidOperationException(reason);
     }
     private static void Deny(Action action, string reason)
     {

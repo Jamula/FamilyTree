@@ -345,7 +345,8 @@ public sealed class EncryptedPerUserDraftStore
     private static bool IsValidDraftInput(string? kind, string? summary, string? note) =>
         (kind == "person" || kind == "update" || kind == "relationship") &&
         !string.IsNullOrWhiteSpace(summary) && summary.Length <= 256 &&
-        !summary.Any(char.IsControl) && !summary.Any(char.IsSurrogate) &&
+        !summary.Any(char.IsControl) && !McpToolErrors.HasUnpairedSurrogate(summary) &&
         (note is null || (note.Length <= 256 &&
-                          !note.Any(char.IsControl) && !note.Any(char.IsSurrogate)));
+                          !note.Any(char.IsControl) &&
+                          !McpToolErrors.HasUnpairedSurrogate(note)));
 }
