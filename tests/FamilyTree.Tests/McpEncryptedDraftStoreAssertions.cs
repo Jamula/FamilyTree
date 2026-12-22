@@ -170,6 +170,10 @@ internal static class McpEncryptedDraftStoreAssertions
                 "blank summary rejected");
             Expect<ArgumentException>(() => store.Stage("user-cap", "person", "ok", "bad\nnote", now),
                 "control char in note rejected");
+            Expect<ArgumentException>(() => store.Stage("user-cap", "person", "bad\uD800summary", null, now),
+                "unpaired surrogate in summary rejected");
+            Expect<ArgumentException>(() => store.Stage("user-cap", "person", "ok", "bad\uD800note", now),
+                "unpaired surrogate in note rejected");
             Expect<ArgumentException>(() => store.Stage(" ", "person", "ok", null, now),
                 "blank userId rejected");
 

@@ -286,8 +286,48 @@ public sealed class McpHttpTransportGuard
             bytes[10] == 0xFF && bytes[11] == 0xFF;
         var isIpv4Translated = prefixZero && bytes[8] == 0xFF && bytes[9] == 0xFF &&
             bytes[10] == 0 && bytes[11] == 0;
-        return (isIpv4Compatible || isIpv4Mapped || isIpv4Translated) &&
-               IsForbiddenIpv4(bytes.AsSpan(12, 4));
+        if ((isIpv4Compatible || isIpv4Mapped || isIpv4Translated) &&
+            IsForbiddenIpv4(bytes.AsSpan(12, 4)))
+            return true;
+
+        return IsForbiddenTransitionEmbedding(bytes);
+    }
+
+    /// <summary>
+    /// Rejects NAT64, 6to4, Teredo, and ISATAP forms that embed an already
+    /// forbidden IPv4 address. Public embeddings of other addresses stay allowed.
+    /// </summary>
+    private static bool IsForbiddenTransitionEmbedding(byte[] bytes)
+    {
+        if (bytes.Length != 16)
+            return false;
+
+        var embedded = bytes.AsSpan(12, 4);
+        var nat64WellKnown = bytes[0] == 0x00 && bytes[1] == 0x64 &&
+            bytes[2] == 0xFF && bytes[3] == 0x9B &&
+            bytes.AsSpan(4, 8).IndexOfAnyExcept((byte)0) < 0;
+        var nat64LocalUse = bytes[0] == 0x00 && bytes[1] == 0x64 &&
+            bytes[2] == 0xFF && bytes[3] == 0x9B &&
+            bytes[4] == 0x00 && bytes[5] == 0x01;
+        if ((nat64WellKnown || nat64LocalUse) && IsForbiddenIpv4(embedded))
+            return true;
+
+        if (bytes[0] == 0x20 && bytes[1] == 0x02 &&
+            IsForbiddenIpv4(bytes.AsSpan(2, 4)))
+            return true;
+
+        if (bytes[0] == 0x20 && bytes[1] == 0x01 && bytes[2] == 0 && bytes[3] == 0)
+        {
+            Span<byte> client = stackalloc byte[4];
+            for (var i = 0; i < 4; i++)
+                client[i] = (byte)(bytes[12 + i] ^ 0xFF);
+            if (IsForbiddenIpv4(client))
+                return true;
+        }
+
+        return (bytes[8] == 0x00 || bytes[8] == 0x02) &&
+               bytes[9] == 0x00 && bytes[10] == 0x5E && bytes[11] == 0xFE &&
+               IsForbiddenIpv4(embedded);
     }
 
     private static bool IsForbiddenIpv4(ReadOnlySpan<byte> v4) =>

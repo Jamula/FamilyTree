@@ -171,6 +171,12 @@ internal static class McpProposalWorkflowAssertions
             McpProposalAction.CreatePerson, "bad\nsummary"), now).Succeeded, "control char summary denied");
         Check(!workflow.StageProposal(session, new McpProposalRequest(
             McpProposalAction.CreatePerson, "ok", "bad\tnote"), now).Succeeded, "control char note denied");
+        var surrogateSummary = workflow.StageProposal(session, new McpProposalRequest(
+            McpProposalAction.CreatePerson, "bad\uD800summary"), now);
+        Check(!surrogateSummary.Succeeded &&
+              surrogateSummary.PublicError == McpToolErrors.Redact() &&
+              surrogateSummary.ReasonCode == "invalid_proposal",
+            "unpaired surrogate summary denied without echoing the payload");
         Check(!workflow.StageProposal(session, new McpProposalRequest(
             McpProposalAction.UpdatePerson, "missing target", null, null), now).Succeeded,
             "update without target id denied");

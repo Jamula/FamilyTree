@@ -15,7 +15,7 @@ public sealed class DemoDraftBuffer
     {
         if ((kind != "person" && kind != "relationship") ||
             string.IsNullOrWhiteSpace(summary) || summary.Length > 256 ||
-            summary.Any(char.IsControl))
+            summary.Any(char.IsControl) || summary.Any(char.IsSurrogate))
             throw new ArgumentException("Invalid fictional proposal.");
 
         lock (_gate)

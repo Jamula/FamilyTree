@@ -11,6 +11,8 @@ internal static class McpInputAssertions
             "oversize draft");
         Deny(() => DemoProposalQueue.Stage("person", "line\ncontrol"),
             "control character");
+        Deny(() => DemoProposalQueue.Stage("person", "bad\uD800name"),
+            "unpaired surrogate");
         Console.WriteLine("PASS synthetic MCP draft input bounds");
     }
     private static void Deny(Action action, string reason)
