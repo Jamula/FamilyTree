@@ -201,6 +201,7 @@ public static class AiProposalGate
             string.IsNullOrWhiteSpace(candidate.SummaryText) ||
             candidate.SummaryText.Length > MaxSummaryLength ||
             AiPromptSecurity.ContainsControlCharacters(candidate.SummaryText, allowTextWhitespace: true) ||
+            AiPromptSecurity.ContainsPromptInjection(candidate.SummaryText) ||
             AiPromptSecurity.ContainsOutputDirectiveOrToolSmuggling(candidate.SummaryText) ||
             candidate.CitedIds is null ||
             candidate.CitedIds.Count is 0 or > MaxCitationsPerSuggestion)
@@ -222,7 +223,8 @@ public static class AiProposalGate
             var citationId = rawCitationId.Trim();
             if (!seenCitationIds.Add(citationId))
                 continue;
-            if (!snapshot.CitationsById.TryGetValue(citationId, out var citation))
+            if (!snapshot.CitationsById.TryGetValue(citationId, out var citation) ||
+                !IsServerIssuedCitation(citation, citationId))
                 return null;
 
             if (citation.TargetKind == AiCitationTargetKind.Person)
@@ -292,6 +294,12 @@ public static class AiProposalGate
                 break;
         }
 
+        if (!IsAnchoredToRequestedSubject(verifiedCitations, snapshot, subjectId) ||
+            ContainsUnverifiedCitationToken(candidate.SummaryText, seenCitationIds) ||
+            ContainsUnverifiedCitationToken(suggestedPersonName, seenCitationIds) ||
+            ContainsUnverifiedCitationToken(suggestedRelationLabel, seenCitationIds))
+            return null;
+
         return StagedAiModerationProposal.CreatePending(
             snapshot.FamilyId,
             snapshot.BranchId,
@@ -315,9 +323,76 @@ public static class AiProposalGate
         var trimmed = value.Trim();
         if (trimmed.Length > maxLength ||
             AiPromptSecurity.ContainsControlCharacters(trimmed, allowTextWhitespace: false) ||
+            AiPromptSecurity.ContainsPromptInjection(trimmed) ||
             AiPromptSecurity.ContainsOutputDirectiveOrToolSmuggling(trimmed))
             return false;
         return true;
     }
+
+    private static bool IsServerIssuedCitation(AiProvenanceCitation citation, string citationId)
+    {
+        if (!string.Equals(citation.CitationId, citationId, StringComparison.Ordinal) ||
+            !Enum.IsDefined(citation.TargetKind))
+            return false;
+
+        var expected = citation.TargetKind switch
+        {
+            AiCitationTargetKind.Person => AiCopilotRetrieval.FormatPersonCitationId(citation.TargetId),
+            AiCitationTargetKind.Relationship => AiCopilotRetrieval.FormatRelationshipCitationId(citation.TargetId),
+            _ => null
+        };
+        return expected is not null &&
+            string.Equals(citation.CitationId, expected, StringComparison.Ordinal);
+    }
+
+    private static bool IsAnchoredToRequestedSubject(
+        IReadOnlyList<AiProvenanceCitation> citations,
+        AiAuthorizedRetrievalSnapshot snapshot,
+        Guid subjectId)
+    {
+        foreach (var citation in citations)
+        {
+            if (citation.TargetKind == AiCitationTargetKind.Person && citation.TargetId == subjectId)
+                return true;
+            if (citation.TargetKind != AiCitationTargetKind.Relationship)
+                continue;
+            var link = snapshot.Links.FirstOrDefault(l => l.RelationshipId == citation.TargetId);
+            if (link is not null &&
+                (link.FromPersonId == subjectId || link.ToPersonId == subjectId))
+                return true;
+        }
+        return false;
+    }
+
+    private static bool ContainsUnverifiedCitationToken(string? text, IReadOnlySet<string> verifiedIds)
+    {
+        if (string.IsNullOrEmpty(text))
+            return false;
+
+        var offset = 0;
+        while (offset < text.Length)
+        {
+            var relative = text.AsSpan(offset).IndexOf("cite:", StringComparison.OrdinalIgnoreCase);
+            if (relative < 0)
+                return false;
+            var start = offset + relative;
+            if (start > 0 && IsCitationTokenCharacter(text[start - 1]))
+            {
+                offset = start + 5;
+                continue;
+            }
+
+            var end = start;
+            while (end < text.Length && IsCitationTokenCharacter(text[end]))
+                end++;
+            if (!verifiedIds.Contains(text[start..end]))
+                return true;
+            offset = end;
+        }
+        return false;
+    }
+
+    private static bool IsCitationTokenCharacter(char value) =>
+        value is ':' or '-' or '_' || char.IsAsciiLetterOrDigit(value);
 }
 

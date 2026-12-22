@@ -127,7 +127,8 @@ public static class AiPromptSecurity
             .Replace("<|", "(", StringComparison.Ordinal)
             .Replace("|>", ")", StringComparison.Ordinal)
             .Replace("<tool_call>", "[redacted-directive]", StringComparison.OrdinalIgnoreCase)
-            .Replace("</tool_call>", "[redacted-directive]", StringComparison.OrdinalIgnoreCase);
+            .Replace("</tool_call>", "[redacted-directive]", StringComparison.OrdinalIgnoreCase)
+            .Replace("cite:", "[redacted-citation]", StringComparison.OrdinalIgnoreCase);
 
         if (cleaned.Length <= maxLength)
             return cleaned;
