@@ -12,8 +12,8 @@ internal static class McpStdioRestartEvidenceAssertions
     internal static void Run()
     {
         var root = FindRepoRoot();
-        var configuration = EnsureServerBuilt(root);
-        using (var first = StartServer(root, configuration))
+        var dll = EnsureServerBuilt(root);
+        using (var first = StartServer(dll))
         {
             try
             {
@@ -30,7 +30,7 @@ internal static class McpStdioRestartEvidenceAssertions
             }
         }
 
-        using (var second = StartServer(root, configuration))
+        using (var second = StartServer(dll))
         {
             try
             {
@@ -64,11 +64,13 @@ internal static class McpStdioRestartEvidenceAssertions
             ? "Release"
             : "Debug";
         var alternate = configuration == "Release" ? "Debug" : "Release";
-        if (File.Exists(DllPath(root, configuration)))
-            return configuration;
-        if (File.Exists(DllPath(root, alternate)))
-            return alternate;
         var dll = DllPath(root, configuration);
+        if (File.Exists(dll))
+            return dll;
+        dll = DllPath(root, alternate);
+        if (File.Exists(dll))
+            return dll;
+        dll = DllPath(root, configuration);
 
         using var build = Process.Start(new ProcessStartInfo
         {
@@ -91,17 +93,16 @@ internal static class McpStdioRestartEvidenceAssertions
         }
         if (build.ExitCode != 0 || !File.Exists(dll))
             throw new InvalidOperationException("MCP stdio evidence server is not built.");
-        return configuration;
+        return dll;
     }
 
-    private static McpStdioSession StartServer(string root, string configuration)
+    private static McpStdioSession StartServer(string dll)
     {
-        var project = Path.Join(root, "src", "FamilyTree.Mcp", "FamilyTree.Mcp.csproj");
         var start = new ProcessStartInfo
         {
             FileName = "dotnet",
-            Arguments = $"run --project \"{project}\" --configuration {configuration} --no-build --no-restore",
-            WorkingDirectory = root,
+            Arguments = $"exec \"{dll}\"",
+            WorkingDirectory = Path.GetDirectoryName(dll)!,
             RedirectStandardInput = true,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
@@ -117,7 +118,11 @@ internal static class McpStdioRestartEvidenceAssertions
         start.Environment["DOTNET_EnableDiagnostics"] = "0";
         var process = Process.Start(start) ??
                       throw new InvalidOperationException("MCP stdio process did not start.");
-        return new McpStdioSession(process);
+        var session = new McpStdioSession(process);
+        if (!session.WaitUntilReading(TimeSpan.FromSeconds(20)))
+            throw new InvalidOperationException(
+                "MCP stdio server did not start reading. " + session.StderrHint());
+        return session;
     }
 
     private static bool IsInheritedProfilerVariable(string key) =>
@@ -263,7 +268,7 @@ internal static class McpStdioRestartEvidenceAssertions
                     return;
                 lock (_stderr)
                 {
-                    if (_stderr.Length < 400)
+                    if (_stderr.Length < 800)
                         _stderr.Append(eventArgs.Data).Append(' ');
                 }
             };
@@ -291,6 +296,25 @@ internal static class McpStdioRestartEvidenceAssertions
         public Process Process { get; }
 
         public int NextId() => _nextId++;
+
+        public bool WaitUntilReading(TimeSpan timeout)
+        {
+            var deadline = DateTime.UtcNow + timeout;
+            while (DateTime.UtcNow < deadline)
+            {
+                lock (_stderr)
+                {
+                    if (_stderr.ToString().Contains("reading messages", StringComparison.Ordinal))
+                        return true;
+                }
+
+                if (Process.HasExited)
+                    return false;
+                Thread.Sleep(50);
+            }
+
+            return false;
+        }
 
         public void Notify(string method) => Write(new JsonObject
         {
@@ -359,7 +383,7 @@ internal static class McpStdioRestartEvidenceAssertions
                 if (_stderr.Length == 0)
                     return "The server wrote no stderr.";
                 var hint = _stderr.ToString().Replace(Environment.NewLine, " ");
-                return hint.Length <= 160 ? hint : hint[..160];
+                return hint.Length <= 500 ? hint : hint[..500];
             }
         }
 
