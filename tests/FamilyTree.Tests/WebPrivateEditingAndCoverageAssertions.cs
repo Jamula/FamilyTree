@@ -1,3 +1,5 @@
+using System.Diagnostics;
+using System.Diagnostics.Metrics;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Runtime.CompilerServices;
@@ -8,6 +10,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using FamilyTree.Api;
+using FamilyTree.ServiceDefaults;
 using FamilyTree.Domain;
 using FamilyTree.Persistence;
 using FamilyTree.SyntheticDemo;
@@ -39,6 +42,7 @@ internal static class WebPrivateEditingAndCoverageAssertions
 
     internal static async Task RunAsync()
     {
+        await VerifyMutationWorkflowTelemetryAsync();
         await VerifyPrivateWebEditingModerationClaimsAndReloadAsync();
         await VerifyLiveApiLoopbackIntegrationAsync();
         await VerifyApiClientBranchCoverageAsync();
@@ -395,6 +399,93 @@ internal static class WebPrivateEditingAndCoverageAssertions
 
             return Task.FromResult(Json(HttpStatusCode.NotFound, ""));
         }
+    }
+
+    private static async Task VerifyMutationWorkflowTelemetryAsync()
+    {
+        const string secret = "synthetic-secret-label-9f3c1a";
+        var tags = new List<string>();
+        using var metrics = new MeterListener();
+        metrics.InstrumentPublished = (instrument, listener) =>
+        {
+            if (instrument.Meter.Name == FamilyTelemetry.SourceName)
+                listener.EnableMeasurementEvents(instrument);
+        };
+        metrics.SetMeasurementEventCallback<long>((instrument, _, recorded, _) =>
+        {
+            lock (tags)
+            {
+                if (recorded.Length == 0)
+                    tags.Add(instrument.Name);
+                foreach (var tag in recorded)
+                    tags.Add(instrument.Name + "|" + tag.Key + "=" + tag.Value);
+            }
+        });
+        metrics.Start();
+        using var activities = new ActivityListener
+        {
+            ShouldListenTo = source => source.Name == FamilyTelemetry.SourceName,
+            Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllDataAndRecorded,
+            ActivityStopped = activity =>
+            {
+                lock (tags)
+                    foreach (var tag in activity.TagObjects)
+                        tags.Add("span|" + tag.Key + "=" + tag.Value);
+            }
+        };
+        ActivitySource.AddActivityListener(activities);
+
+        var allowed = await PrivateApiMutationEndpoints.ExecuteAuthorizationAsync(
+            () => Task.FromResult<IResult>(Results.NoContent()));
+        Check(allowed is IStatusCodeHttpResult { StatusCode: StatusCodes.Status204NoContent },
+            "authorization success remains no content");
+        var denied = await PrivateApiMutationEndpoints.ExecuteAuthorizationAsync(
+            () => Task.FromResult<IResult>(Results.StatusCode(StatusCodes.Status404NotFound)));
+        Check(denied is IStatusCodeHttpResult { StatusCode: StatusCodes.Status404NotFound },
+            "authorization rejection remains not found");
+        await ExpectAsync<UnauthorizedAccessException>(() =>
+            PrivateApiMutationEndpoints.ExecuteAuthorizationAsync(() =>
+                Task.FromException<IResult>(new UnauthorizedAccessException(secret))));
+        await ExpectAsync<InvalidOperationException>(() =>
+            PrivateApiMutationEndpoints.ExecuteAuthorizationAsync(() =>
+                Task.FromException<IResult>(new InvalidOperationException(secret))));
+
+        var approved = await PrivateApiMutationEndpoints.ExecuteModerationAsync(() =>
+            Task.FromResult((Results.NoContent(), ModerationOutcome.Approved, 1L)));
+        Check(approved is IStatusCodeHttpResult { StatusCode: StatusCodes.Status204NoContent },
+            "approved review remains no content");
+        await PrivateApiMutationEndpoints.ExecuteModerationAsync(() =>
+            Task.FromResult((Results.NoContent(), ModerationOutcome.Rejected, 1L)));
+        await PrivateApiMutationEndpoints.ExecuteModerationAsync(() =>
+            Task.FromResult((Results.NoContent(), ModerationOutcome.Reverted, 1L)));
+        var malformed = await PrivateApiMutationEndpoints.ExecuteModerationAsync(() =>
+            Task.FromResult((Results.StatusCode(StatusCodes.Status404NotFound), ModerationOutcome.Denied, 0L)));
+        Check(malformed is IStatusCodeHttpResult { StatusCode: StatusCodes.Status404NotFound },
+            "malformed review remains not found");
+        await ExpectAsync<UnauthorizedAccessException>(() =>
+            PrivateApiMutationEndpoints.ExecuteModerationAsync(() =>
+                Task.FromException<(IResult, ModerationOutcome, long)>(
+                    new UnauthorizedAccessException(secret))));
+        await ExpectAsync<InvalidDataException>(() =>
+            PrivateApiMutationEndpoints.ExecuteModerationAsync(() =>
+                Task.FromException<(IResult, ModerationOutcome, long)>(
+                    new InvalidDataException(secret))));
+
+        metrics.RecordObservableInstruments();
+        string[] recorded;
+        lock (tags)
+            recorded = tags.ToArray();
+        Check(recorded.Any(tag => tag.Contains("familytree.outcome=allowed", StringComparison.Ordinal)) &&
+            recorded.Any(tag => tag.Contains("familytree.outcome=denied", StringComparison.Ordinal)) &&
+            recorded.Any(tag => tag.Contains("familytree.outcome=failed", StringComparison.Ordinal)) &&
+            recorded.Any(tag => tag.Contains("familytree.moderation_outcome=approved", StringComparison.Ordinal)) &&
+            recorded.Any(tag => tag.Contains("familytree.moderation_outcome=rejected", StringComparison.Ordinal)) &&
+            recorded.Any(tag => tag.Contains("familytree.moderation_outcome=reverted", StringComparison.Ordinal)) &&
+            recorded.Contains("familytree.moderation.audit_events"),
+            "mutation permission, visibility, review, quarantine, and undo emit bounded workflow labels");
+        Check(recorded.All(tag => !tag.Contains(secret, StringComparison.Ordinal) &&
+            !tag.Contains("00000000-0000-0000-0000", StringComparison.Ordinal)),
+            "mutation telemetry contains no identifiers or exception text");
     }
 
     private static async Task VerifyPrivateWebEditingModerationClaimsAndReloadAsync()
