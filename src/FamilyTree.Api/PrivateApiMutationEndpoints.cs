@@ -371,23 +371,15 @@ internal static class PrivateApiMutationEndpoints
 
     internal static async Task<IResult> ExecuteAuthorizationAsync(Func<Task<IResult>> action)
     {
-        var timer = Stopwatch.StartNew();
-        using var activity = FamilyTelemetry.StartWorkflow(FamilyWorkload.Authorization);
         try
         {
             var result = await action();
-            RecordAuthorization(activity, IsSuccess(result), timer.Elapsed);
+            FamilyTelemetry.RecordAuthorizationCounter(IsSuccess(result));
             return result;
         }
         catch (UnauthorizedAccessException)
         {
-            RecordAuthorization(activity, false, timer.Elapsed);
-            throw;
-        }
-        catch (Exception exception) when (exception is not (OutOfMemoryException or AccessViolationException))
-        {
-            FamilyTelemetry.CompleteWorkflowSpan(activity, FamilyOutcome.Failed);
-            FamilyTelemetry.RecordWorkflow(FamilyWorkload.Authorization, FamilyOutcome.Failed, timer.Elapsed);
+            FamilyTelemetry.RecordAuthorizationCounter(false);
             throw;
         }
     }
@@ -429,12 +421,6 @@ internal static class PrivateApiMutationEndpoints
 
     private static bool IsSuccess(IResult result) =>
         result is IStatusCodeHttpResult status && status.StatusCode is >= 200 and < 300;
-
-    private static void RecordAuthorization(Activity? activity, bool allowed, TimeSpan elapsed)
-    {
-        FamilyTelemetry.CompleteWorkflowSpan(activity, allowed ? FamilyOutcome.Allowed : FamilyOutcome.Denied);
-        FamilyTelemetry.RecordAuthorizationDecision(allowed, elapsed);
-    }
 
     private static void RecordMutationModeration(
         Activity? activity, ModerationOutcome outcome, TimeSpan elapsed, long auditEvents)

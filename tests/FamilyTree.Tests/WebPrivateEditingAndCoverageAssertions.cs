@@ -451,9 +451,20 @@ internal static class WebPrivateEditingAndCoverageAssertions
         await ExpectAsync<UnauthorizedAccessException>(() =>
             PrivateApiMutationEndpoints.ExecuteAuthorizationAsync(() =>
                 Task.FromException<IResult>(new UnauthorizedAccessException(secret))));
+        string[] authorizationTags;
+        lock (tags)
+            authorizationTags = tags.ToArray();
         await ExpectAsync<InvalidOperationException>(() =>
             PrivateApiMutationEndpoints.ExecuteAuthorizationAsync(() =>
                 Task.FromException<IResult>(new InvalidOperationException(secret))));
+        lock (tags)
+            Check(tags.SequenceEqual(authorizationTags),
+                "unexpected permission failures do not emit a second authorization workflow");
+        Check(PrivateApiEndpoints.ClassifyRegisteredWriteException(
+                new UnauthorizedAccessException(secret)) == FamilyOutcome.Denied &&
+            PrivateApiEndpoints.ClassifyRegisteredWriteException(
+                new InvalidOperationException(secret)) == FamilyOutcome.Failed,
+            "registered writes keep denial for unauthorized callers and failure for storage exceptions");
 
         var approved = await PrivateApiMutationEndpoints.ExecuteModerationAsync(() =>
             Task.FromResult((Results.NoContent(), ModerationOutcome.Approved, 1L)));
@@ -480,8 +491,11 @@ internal static class WebPrivateEditingAndCoverageAssertions
         string[] recorded;
         lock (tags)
             recorded = tags.ToArray();
-        Check(recorded.Any(tag => tag.Contains("familytree.workload=authorization", StringComparison.Ordinal) &&
-                tag.Contains("familytree.outcome=failed", StringComparison.Ordinal)) &&
+        Check(authorizationTags.Any(tag => tag.StartsWith("familytree.authorization.decisions|", StringComparison.Ordinal) &&
+                tag.Contains("familytree.outcome=allowed", StringComparison.Ordinal)) &&
+            authorizationTags.Any(tag => tag.StartsWith("familytree.authorization.decisions|", StringComparison.Ordinal) &&
+                tag.Contains("familytree.outcome=denied", StringComparison.Ordinal)) &&
+            authorizationTags.All(tag => !tag.StartsWith("familytree.workflow.operations|", StringComparison.Ordinal)) &&
             recorded.Any(tag => tag.Contains("familytree.outcome=allowed", StringComparison.Ordinal)) &&
             recorded.Any(tag => tag.Contains("familytree.outcome=denied", StringComparison.Ordinal)) &&
             recorded.Any(tag => tag.Contains("familytree.outcome=failed", StringComparison.Ordinal)) &&

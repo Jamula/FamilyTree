@@ -146,9 +146,18 @@ public static class FamilyTelemetry
     {
         if (elapsed < TimeSpan.Zero)
             throw new ArgumentOutOfRangeException(nameof(elapsed));
+        RecordAuthorizationCounter(allowed);
+        RecordWorkflow(FamilyWorkload.Authorization, allowed ? FamilyOutcome.Allowed : FamilyOutcome.Denied, elapsed);
+    }
+
+    /// <summary>
+    /// Record only the authorization decision counter. Workflow spans and
+    /// workflow metrics stay with the caller that already owns that activity.
+    /// </summary>
+    public static void RecordAuthorizationCounter(bool allowed)
+    {
         var outcome = allowed ? FamilyOutcome.Allowed : FamilyOutcome.Denied;
         AuthDecisionCounter.Add(1, new TagList { { "familytree.outcome", ToLabel(outcome) } });
-        RecordWorkflow(FamilyWorkload.Authorization, outcome, elapsed);
     }
 
     /// <summary>
