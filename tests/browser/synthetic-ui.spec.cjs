@@ -36,6 +36,32 @@ test('explorer preserves tree settings when recentering and reloading', async ({
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
 });
 
+test('explorer keyboard skip and recenter survive reload', async ({ page }) => {
+  await page.goto('/demo');
+  const skip = page.getByRole('link', { name: 'Skip to visible people' });
+  const heading = page.getByRole('heading', { name: 'Visible fictional people' });
+  const people = page.getByRole('table', { name: 'Keyboard-accessible generation list' });
+  const next = people.locator('tbody tr:not([aria-current]) a').first();
+  const nextName = (await next.textContent()).replace('Center on ', '');
+
+  await page.keyboard.press('Tab');
+  await expect(skip).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(heading).toBeFocused();
+  await page.keyboard.press('Tab');
+  if (!(await next.evaluate(element => element === document.activeElement))) {
+    await page.keyboard.press('Tab');
+  }
+  await expect(next).toBeFocused();
+  await page.keyboard.press('Shift+Tab');
+  await page.keyboard.press('Tab');
+  await expect(next).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(people.locator('tr[aria-current="true"]')).toContainText(nextName);
+  await page.reload();
+  await expect(people.locator('tr[aria-current="true"]')).toContainText(nextName);
+});
+
 test('fictional review requires a proposal before rejection', async ({ page }) => {
   await page.goto('/demo/workbench');
   const propose = page.getByRole('button', { name: '1. Propose invented person' });
