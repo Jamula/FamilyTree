@@ -382,6 +382,11 @@ internal static class PrivateApiMutationEndpoints
             FamilyTelemetry.RecordAuthorizationCounter(false);
             throw;
         }
+        catch (Exception exception) when (exception is not (OutOfMemoryException or AccessViolationException))
+        {
+            FamilyTelemetry.RecordAuthorizationCounter(false);
+            throw;
+        }
     }
 
     internal static async Task<IResult> ExecuteModerationAsync(

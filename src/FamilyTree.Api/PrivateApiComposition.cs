@@ -508,8 +508,18 @@ internal static class PrivateApiEndpoints
                 }
                 var trees = new PrivateTreeReadService(
                     new SingleTransactionTreeReadSource(families, options));
-                var tree = await trees.GetAsync(viewer.Value, familyId, branchId, centerId,
-                    options, context.RequestAborted);
+                AuthorizedTreeProjection? tree;
+                try
+                {
+                    tree = await trees.GetAsync(viewer.Value, familyId, branchId, centerId,
+                        options, context.RequestAborted);
+                }
+                catch (Exception exception) when (exception is not (OutOfMemoryException or AccessViolationException))
+                {
+                    RecordBoundedWorkflow(FamilyWorkload.GraphTraversal, FamilyOutcome.Failed,
+                        timer.Elapsed, activity);
+                    throw;
+                }
                 var outcome = tree is null ? FamilyOutcome.Denied : FamilyOutcome.Allowed;
                 RecordBoundedWorkflow(FamilyWorkload.GraphTraversal, outcome, timer.Elapsed, activity);
                 return tree is null ? Results.StatusCode(StatusCodes.Status404NotFound) :
@@ -724,6 +734,12 @@ internal static class PrivateApiEndpoints
                 timer.Elapsed, activity);
             return Results.StatusCode(StatusCodes.Status404NotFound);
         }
+        catch (Exception exception) when (exception is not (OutOfMemoryException or AccessViolationException))
+        {
+            RecordBoundedWorkflow(FamilyWorkload.Authorization, FamilyOutcome.Failed,
+                timer.Elapsed, activity);
+            throw;
+        }
     }
 
     internal static async Task<IResult> ExecuteWriteAsync(HttpContext context,
@@ -761,6 +777,12 @@ internal static class PrivateApiEndpoints
             RecordBoundedWorkflow(FamilyWorkload.Authorization,
                 ClassifyRegisteredWriteException(exception), timer.Elapsed, activity);
             return Results.StatusCode(StatusCodes.Status404NotFound);
+        }
+        catch (Exception exception) when (exception is not (OutOfMemoryException or AccessViolationException))
+        {
+            RecordBoundedWorkflow(FamilyWorkload.Authorization, FamilyOutcome.Failed,
+                timer.Elapsed, activity);
+            throw;
         }
     }
 

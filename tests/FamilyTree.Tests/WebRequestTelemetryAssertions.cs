@@ -77,6 +77,7 @@ internal static class WebRequestTelemetryAssertions
                 span.TagObjects.All(tag => !ContainsSensitiveText(tag.Value?.ToString()))),
             "request and exception data excluded");
         Console.WriteLine("PASS Web request telemetry outcomes and privacy");
+        await ApiRequestTelemetryAssertions.RunAsync();
     }
 
     private static void Check(bool condition, string message)

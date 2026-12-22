@@ -31,32 +31,7 @@ public static class ApiApplication
         }
         
         // Local, privacy-filtered diagnostics only. No exporter is configured.
-        app.Use(async (context, next) =>
-        {
-            var operation = FamilyTelemetry.ClassifyPath(context.Request.Path.Value);
-            var stopwatch = Stopwatch.StartNew();
-            using var activity = FamilyTelemetry.Start(operation);
-            // Default to failure if downstream middleware throws before writing a status.
-            // We must not record a false success for an unhandled exception.
-            var statusCode = StatusCodes.Status500InternalServerError;
-            try
-            {
-                await next(context);
-                statusCode = context.Response.StatusCode;
-            }
-            finally
-            {
-                FamilyTelemetry.Record(operation, statusCode, stopwatch.Elapsed);
-                if (statusCode >= 500)
-                {
-                    var outcome = ClassifyHttpWorkflowOutcome(statusCode);
-                    using var workflow = FamilyTelemetry.StartWorkflow(FamilyWorkload.Authorization);
-                    FamilyTelemetry.CompleteWorkflowSpan(workflow, outcome);
-                    FamilyTelemetry.RecordWorkflow(FamilyWorkload.Authorization, outcome,
-                        stopwatch.Elapsed);
-                }
-            }
-        });
+        app.UseBoundedRequestTelemetry();
         
         
         // Only explicitly marked routes may pass in opt-in loopback development.
@@ -141,4 +116,36 @@ public static class ApiApplication
         statusCode >= 500 ? FamilyOutcome.Failed :
         statusCode >= 400 ? FamilyOutcome.Denied :
         FamilyOutcome.Allowed;
+
+    internal static void UseBoundedRequestTelemetry(this IApplicationBuilder app)
+    {
+        app.Use(async (context, next) =>
+        {
+            var operation = FamilyTelemetry.ClassifyPath(context.Request.Path.Value);
+            var stopwatch = Stopwatch.StartNew();
+            using var activity = FamilyTelemetry.Start(operation);
+            // Default to failure if downstream middleware throws before writing a status.
+            // We must not record a false success for an unhandled exception.
+            var statusCode = StatusCodes.Status500InternalServerError;
+            try
+            {
+                await next(context);
+                statusCode = context.Response.StatusCode;
+            }
+            finally
+            {
+                if (activity is not null && statusCode >= StatusCodes.Status500InternalServerError)
+                    activity.SetStatus(ActivityStatusCode.Error, description: null);
+                FamilyTelemetry.Record(operation, statusCode, stopwatch.Elapsed);
+                if (statusCode >= 500)
+                {
+                    var outcome = ClassifyHttpWorkflowOutcome(statusCode);
+                    using var workflow = FamilyTelemetry.StartWorkflow(FamilyWorkload.Authorization);
+                    FamilyTelemetry.CompleteWorkflowSpan(workflow, outcome);
+                    FamilyTelemetry.RecordWorkflow(FamilyWorkload.Authorization, outcome,
+                        stopwatch.Elapsed);
+                }
+            }
+        });
+    }
 }

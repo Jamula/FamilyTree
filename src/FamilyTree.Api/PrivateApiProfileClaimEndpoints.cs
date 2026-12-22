@@ -110,6 +110,12 @@ internal static class PrivateApiProfileClaimEndpoints
                 FamilyOutcome.Denied, timer.Elapsed, activity);
             throw;
         }
+        catch (Exception exception) when (exception is not (OutOfMemoryException or AccessViolationException))
+        {
+            PrivateApiEndpoints.RecordBoundedWorkflow(FamilyWorkload.Moderation,
+                FamilyOutcome.Failed, timer.Elapsed, activity);
+            throw;
+        }
     }
 
     private static ProfileClaimResponse ToResponse(SqliteFamilyStore.StoredProfileClaim claim) =>
