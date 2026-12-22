@@ -105,13 +105,24 @@ internal static class PrivateApiGedcomEndpoints
                     {
                         var request = await PrivateApiEndpoints
                             .TryReadJsonAsync<GedcomRelationshipVisibilityRequest>(context);
-                        if (request is null || request.RecipientPrincipalId == Guid.Empty)
-                            return Results.StatusCode(StatusCodes.Status404NotFound);
                         var timer = Stopwatch.StartNew();
-                        families.GrantLegacyGedcomRelationshipVisibility(familyId, branchId,
-                            principalId, request.RecipientPrincipalId, relationshipId);
-                        FamilyTelemetry.RecordAuthorizationDecision(true, timer.Elapsed);
-                        return Results.NoContent();
+                        if (request is null || request.RecipientPrincipalId == Guid.Empty)
+                        {
+                            FamilyTelemetry.RecordAuthorizationDecision(false, timer.Elapsed);
+                            return Results.StatusCode(StatusCodes.Status404NotFound);
+                        }
+                        try
+                        {
+                            families.GrantLegacyGedcomRelationshipVisibility(familyId, branchId,
+                                principalId, request.RecipientPrincipalId, relationshipId);
+                            FamilyTelemetry.RecordAuthorizationDecision(true, timer.Elapsed);
+                            return Results.NoContent();
+                        }
+                        catch (Exception exception) when (exception is not (OutOfMemoryException or AccessViolationException))
+                        {
+                            FamilyTelemetry.RecordAuthorizationDecision(false, timer.Elapsed);
+                            throw;
+                        }
                     })).WithMetadata(PrivateApiBoundary.EnabledPrivateEndpoint.Instance);
 
         app.MapDelete($"{gedcomPath}/relationships/{{relationshipId:guid}}/visibility/{{recipientId:guid}}",
@@ -122,10 +133,18 @@ internal static class PrivateApiGedcomEndpoints
                     context, providers, membership, antiforgery, principalId =>
                     {
                         var timer = Stopwatch.StartNew();
-                        families.RevokeLegacyGedcomRelationshipVisibility(familyId, branchId,
-                            principalId, recipientId, relationshipId);
-                        FamilyTelemetry.RecordAuthorizationDecision(true, timer.Elapsed);
-                        return Task.FromResult(Results.NoContent());
+                        try
+                        {
+                            families.RevokeLegacyGedcomRelationshipVisibility(familyId, branchId,
+                                principalId, recipientId, relationshipId);
+                            FamilyTelemetry.RecordAuthorizationDecision(true, timer.Elapsed);
+                            return Task.FromResult(Results.NoContent());
+                        }
+                        catch (Exception exception) when (exception is not (OutOfMemoryException or AccessViolationException))
+                        {
+                            FamilyTelemetry.RecordAuthorizationDecision(false, timer.Elapsed);
+                            throw;
+                        }
                     })).WithMetadata(PrivateApiBoundary.EnabledPrivateEndpoint.Instance);
 
         app.MapPost($"{gedcomPath}/import/preview",
@@ -146,8 +165,18 @@ internal static class PrivateApiGedcomEndpoints
 
                         var timer = Stopwatch.StartNew();
                         using var activity = FamilyTelemetry.StartWorkflow(FamilyWorkload.GedcomImport);
-                        var preview = GedcomInteroperability.PreviewText(
-                            request.GedcomText, candidates, context.RequestAborted);
+                        GedcomImportPreviewResult preview;
+                        try
+                        {
+                            preview = GedcomInteroperability.PreviewText(
+                                request.GedcomText, candidates, context.RequestAborted);
+                        }
+                        catch (Exception exception) when (exception is not (OutOfMemoryException or AccessViolationException))
+                        {
+                            RecordClassifiedGedcomException(
+                                activity, FamilyWorkload.GedcomImport, exception, timer.Elapsed);
+                            throw;
+                        }
 
                         if (!preview.Valid || preview.Document is null)
                         {
@@ -304,6 +333,11 @@ internal static class PrivateApiGedcomEndpoints
                             RecordModerationTelemetry(activity, ModerationOutcome.Failed, timer.Elapsed, 0);
                             throw;
                         }
+                        catch (Exception ex) when (ex is not (OutOfMemoryException or AccessViolationException))
+                        {
+                            RecordModerationTelemetry(activity, ModerationOutcome.Failed, timer.Elapsed, 0);
+                            throw;
+                        }
                     })).WithMetadata(PrivateApiBoundary.EnabledPrivateEndpoint.Instance);
 
         app.MapGet($"{gedcomPath}/export",
@@ -314,17 +348,17 @@ internal static class PrivateApiGedcomEndpoints
                     {
                         var timer = Stopwatch.StartNew();
                         using var activity = FamilyTelemetry.StartWorkflow(FamilyWorkload.GedcomExport);
-                        var exportRequest = families.LoadAuthorizedGedcomExportRequest(
-                            viewer, familyId, branchId, context.RequestAborted);
-                        if (exportRequest is null)
-                        {
-                            RecordGedcomTelemetry(activity, FamilyWorkload.GedcomExport,
-                                FamilyOutcome.Denied, GedcomFailureCategory.Unauthorized, timer.Elapsed);
-                            return Results.StatusCode(StatusCodes.Status404NotFound);
-                        }
-
                         try
                         {
+                            var exportRequest = families.LoadAuthorizedGedcomExportRequest(
+                                viewer, familyId, branchId, context.RequestAborted);
+                            if (exportRequest is null)
+                            {
+                                RecordGedcomTelemetry(activity, FamilyWorkload.GedcomExport,
+                                    FamilyOutcome.Denied, GedcomFailureCategory.Unauthorized, timer.Elapsed);
+                                return Results.StatusCode(StatusCodes.Status404NotFound);
+                            }
+
                             var exported = await GedcomAuthorizedExporter.ExportAuthorizedAsync(
                                 exportRequest, context.RequestAborted);
                             var checkedExport = EnsureExportRoundTrips(

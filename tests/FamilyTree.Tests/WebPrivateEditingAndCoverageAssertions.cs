@@ -458,8 +458,15 @@ internal static class WebPrivateEditingAndCoverageAssertions
             PrivateApiMutationEndpoints.ExecuteAuthorizationAsync(() =>
                 Task.FromException<IResult>(new InvalidOperationException(secret))));
         lock (tags)
-            Check(tags.SequenceEqual(authorizationTags),
-                "unexpected permission failures do not emit a second authorization workflow");
+        {
+            var added = tags.Skip(authorizationTags.Length).ToArray();
+            Check(tags.Take(authorizationTags.Length).SequenceEqual(authorizationTags) &&
+                added.Length == 1 &&
+                added[0] == "familytree.authorization.decisions|familytree.outcome=denied" &&
+                added.All(tag => !tag.StartsWith("familytree.workflow.operations|", StringComparison.Ordinal) &&
+                    !tag.StartsWith("span|", StringComparison.Ordinal)),
+                "unexpected permission failures record one denied decision and no second authorization workflow");
+        }
         Check(PrivateApiEndpoints.ClassifyRegisteredWriteException(
                 new UnauthorizedAccessException(secret)) == FamilyOutcome.Denied &&
             PrivateApiEndpoints.ClassifyRegisteredWriteException(
