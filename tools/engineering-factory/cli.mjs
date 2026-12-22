@@ -21,12 +21,12 @@ const CONSUMER_WORKFLOWS = Object.freeze({
   'softwarefactory-automode-enqueue.yml': {
     job: 'automode-shadow',
     workflow: 'reusable-automode-enqueue.yml',
-    inputs: { factory_ref: 'pin', policy_path: '.github/softwarefactory-policy.json', enabled: 'false' }
+    inputs: { factory_ref: 'pin', policy_path: '.github/softwarefactory-policy.json', enabled: false }
   },
   'softwarefactory-board-pages.yml': {
     job: 'board-pages',
     workflow: 'reusable-board-pages.yml',
-    inputs: { factory_ref: 'pin', policy_path: '.github/softwarefactory-policy.json', enabled: 'false' }
+    inputs: { factory_ref: 'pin', policy_path: '.github/softwarefactory-policy.json', enabled: false }
   },
   'softwarefactory-kpi-telemetry.yml': {
     job: 'kpi-telemetry',
@@ -34,8 +34,8 @@ const CONSUMER_WORKFLOWS = Object.freeze({
     inputs: {
       factory_ref: 'pin',
       policy_path: '.github/softwarefactory-policy.json',
-      enabled: 'false',
-      share_with_software_factory: 'false'
+      enabled: false,
+      share_with_software_factory: false
     }
   }
 });
@@ -120,6 +120,8 @@ function yamlScalar(text) {
   }
   const plain = value.replace(/\s+#.*$/, '').trim();
   if (/^[!&*[\]{},|>%'"\x60@]/.test(plain) || /^[-?:](?:\s|$)/.test(plain) || /:(?:\s|$)/.test(plain)) return INVALID_YAML;
+  if (plain === 'false') return false;
+  if (plain === 'true') return true;
   return plain;
 }
 
@@ -150,7 +152,7 @@ function yamlMapping(text) {
       const spaces = /^ */.exec(line)[0].length;
       if (spaces < indent) break;
       if (spaces !== indent || line[spaces] === '\t' || line.includes('\t')) return INVALID_YAML;
-      const match = /^ *(?:(["'])([A-Za-z0-9_.-]+)\1|([A-Za-z0-9_.-]+)) *: *(.*)$/.exec(line);
+      const match = /^ *(?:(["'])([A-Za-z0-9_.-]+)\1|([A-Za-z0-9_.-]+)) *:(?=\s|$) *(.*)$/.exec(line);
       if (!match) return INVALID_YAML;
       const key = match[2] ?? match[3];
       const raw = match[4];
@@ -195,7 +197,7 @@ function yamlMapping(text) {
 function yamlMap(value) { return value instanceof Map ? value : null; }
 function yamlText(value) { return typeof value === 'string' ? value : value?.quoted ?? null; }
 function yamlCondition(value) {
-  return value === 'false' || /^\$\{\{\s*false\s*\}\}$/.test(yamlText(value) ?? '');
+  return value === false || /^\$\{\{\s*false\s*\}\}$/.test(yamlText(value) ?? '');
 }
 
 function inspectConsumerWorkflow(text, expected) {
@@ -213,8 +215,10 @@ function inspectConsumerWorkflow(text, expected) {
     triggers.get('workflow_dispatch') === null;
   const inputValues = {};
   for (const [key, expectedValue] of Object.entries(expected.inputs)) {
-    const actual = yamlText(inputs.get(key));
-    inputValues[key] = expectedValue === 'pin' ? actual === pin && pin !== null : actual === expectedValue;
+    const actual = inputs.get(key);
+    const text = yamlText(actual);
+    inputValues[key] = expectedValue === 'pin' ? text === pin && pin !== null :
+      typeof expectedValue === 'boolean' ? actual === expectedValue : text === expectedValue;
   }
   const allowedInputs = Object.keys(expected.inputs);
   const inputsValid = Object.keys(inputValues).every(key => inputValues[key]) &&
@@ -231,6 +235,53 @@ function inspectConsumerWorkflow(text, expected) {
     inputsValid,
     ok: valid
   };
+}
+
+function callsSoftwareFactory(text) {
+  const keys = [];
+  const lines = text.split(/\r?\n/);
+  const rootIndent = lines.filter(line => line.trim() && !line.trim().startsWith('#') &&
+    !/^\s*(?:---|\.\.\.)(?:\s+#.*)?\s*$/.test(line))
+    .reduce((indent, line) => Math.min(indent, /^ */.exec(line)[0].length), Infinity);
+  let blockIndent = null;
+  for (const line of lines) {
+    if (!line.trim() || line.trim().startsWith('#')) continue;
+    const indent = /^ */.exec(line)[0].length;
+    if (blockIndent !== null) {
+      if (indent > blockIndent) continue;
+      blockIndent = null;
+    }
+    const sequence = /^ *-(?: +|$)/.test(line);
+    const match = /^ *(?:- +)?(?:(["'])([A-Za-z0-9_.-]+)\1|([A-Za-z0-9_.-]+)) *: *(.*)$/.exec(line);
+    const keyIndent = indent + (sequence ? 2 : 0);
+    while (keys.length && keys[keys.length - 1].indent >= keyIndent) keys.pop();
+    if (sequence) {
+      if (keys.length && keys[keys.length - 1].key === 'steps') {
+        keys.push({ key: '-', indent });
+      } else if (keys.length && keys[keys.length - 1].key === '-') {
+        keys.pop();
+      }
+    }
+    if (!match) continue;
+    const key = match[2] ?? match[3];
+    const raw = match[4];
+    if (/^[|>](?:[+-]|[1-9]|[+-][1-9]|[1-9][+-])?\s*(?:#.*)?$/.test(raw)) {
+      blockIndent = keyIndent;
+      continue;
+    }
+    const parent = keys[keys.length - 1];
+    const grandparent = keys[keys.length - 2];
+    const directJobUse = grandparent?.key === 'jobs' && grandparent.indent === rootIndent && key === 'uses';
+    const stepUse = parent?.key === '-' && grandparent?.key === 'steps' &&
+      keys[keys.length - 3]?.indent > rootIndent && keys[keys.length - 4]?.key === 'jobs';
+    if (key === 'uses' && (directJobUse || stepUse)) {
+      const scalar = /^(?:"([^"]+)"|'([^']+)')\s*(?:#.*)?$/.exec(raw);
+      const value = scalar ? (scalar[1] ?? scalar[2]) : raw.replace(/\s+#.*$/, '').trim();
+      if (/^Jamula\/SoftwareFactory\/\.github\/workflows\/[^@\s]+(?:@.*)?$/i.test(value)) return true;
+    }
+    if (!raw.trim() || raw.trim().startsWith('#')) keys.push({ key, indent: keyIndent });
+  }
+  return false;
 }
 
 async function consumerReadiness(policyPath, workflowsDirectory, readFileImpl, readdirImpl) {
@@ -276,14 +327,22 @@ async function consumerReadiness(policyPath, workflowsDirectory, readFileImpl, r
   }
   const expectedFiles = Object.keys(CONSUMER_WORKFLOWS);
   if (files !== null) {
-    for (const file of files.filter(name => /^softwarefactory-.*\.ya?ml$/.test(name))) {
-      if (!expectedFiles.includes(file)) {
+    for (const file of files.filter(name => /\.ya?ml$/i.test(name) && !expectedFiles.includes(name))) {
+      try {
+        const text = await readFileImpl(join(workflowsDirectory, file), 'utf8');
+        if (callsSoftwareFactory(text)) {
+          blockers.push({
+            id: 'UNEXPECTED_WORKFLOW',
+            owner: 'Jamula/FamilyTree owner',
+            action: `Review unexpected SoftwareFactory caller ${file}; the readiness check recognizes only the four disabled callers.`
+          });
+        }
+      } catch (error) {
         blockers.push({
-          id: 'UNEXPECTED_WORKFLOW',
+          id: 'WORKFLOW_READ_FAILED',
           owner: 'Jamula/FamilyTree owner',
-          action: 'Review unexpected SoftwareFactory-prefixed consumer workflows; the readiness check recognizes only the four disabled callers.'
+          action: `Restore a readable workflow to inspect SoftwareFactory callers in ${file} (${readFailure(error)}).`
         });
-        break;
       }
     }
   }

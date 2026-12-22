@@ -20,12 +20,16 @@ Exit `0` means the expected disabled, pinned, zero-spend, read-only state is
 intact, **not** that rollout is approved: `ok: true`, `ready: false`, and
 `mutationsExecuted: 0`. Unsafe or missing wiring and invalid policy return
 nonzero. The offline checker parses a strict YAML mapping subset (including
-spaces before colons); duplicate mappings, unsupported flow syntax, and
-malformed documents fail closed. Block-scalar contents are opaque and cannot
-override the actual trigger, job condition, or caller inputs; invalid block
-indentation and misplaced document markers are rejected. The JSON includes `command: "readiness"`,
-`repository: "Jamula/FamilyTree"`, `policy` (disabled mode, kill switch, spend
-cap, checks and coverage), `workflows` (each has `enabled: false` and
+spaces before colons); a colon must be followed by whitespace or end-of-line.
+Duplicate mappings, unsupported flow syntax, and malformed documents fail
+closed. Block-scalar contents are opaque and cannot override the actual
+trigger, job condition, or caller inputs; invalid block indentation and
+misplaced document markers are rejected. Disabled caller inputs require
+unquoted boolean `false`; quoted `"false"` and `'false'` are rejected.
+The job condition accepts unquoted `false` or a GitHub expression evaluating
+to `false` (`${{ false }}`), including a quoted expression. The JSON includes
+`command: "readiness"`, `repository: "Jamula/FamilyTree"`, `policy` (disabled
+mode, kill switch, spend cap, checks and coverage), `workflows` (each has `enabled: false` and
 `pinned: true`), and `blockers`. The checked-in policy has `mode: "disabled"`,
 `killSwitch: true`, `maxSpendUsd: 0`, `build-test` (app ID `15368`), and
 coverage targets `95` lines / `90` branches. The four callers remain

@@ -100,6 +100,7 @@ test('CLI readiness verifies the checked-in disabled, pinned consumer wiring off
   assert.deepEqual(calls, [
     'softwarefactory-policy.json',
     '.github/workflows',
+    'ci.yml',
     'softwarefactory-shadow-replay.yml',
     'softwarefactory-automode-enqueue.yml',
     'softwarefactory-board-pages.yml',
@@ -137,7 +138,7 @@ async function readinessFixture({ policy = null, workflow = {}, files = workflow
       }
       const replacement = workflow[name];
       if (replacement instanceof Error) throw replacement;
-      return replacement === undefined ? source.get(name) : replacement(source.get(name));
+      return replacement === undefined ? source.get(name) : typeof replacement === 'string' ? replacement : replacement(source.get(name));
     }
   });
 }
@@ -261,6 +262,77 @@ test('CLI readiness parses workflow mappings without confusing whitespace or blo
   assert.equal(JSON.parse(realInput.out.join('\n')).workflows[workflowNames[1]].inputsValid, false);
 });
 
+test('CLI readiness requires separation after unquoted mapping keys and preserves disabled conditions', async () => {
+  const replay = workflowNames[0];
+  const malformed = [
+    ['condition', text => text.replace('if: ${{ false }}', 'if:${{ false }}')],
+    ['spaced condition key', text => text.replace('if: ${{ false }}', 'if :${{ false }}')],
+    ['root mapping', text => text.replace('jobs:', 'jobs:ignored')],
+    ['nested mapping', text => text.replace('  replay:', '  replay:ignored')],
+    ['trigger', text => text.replace('  workflow_dispatch:', '  workflow_dispatch:ignored')],
+    ['uses', text => text.replace('uses: Jamula/', 'uses:Jamula/')]
+  ];
+  for (const [name, transform] of malformed) {
+    const run = await readinessFixture({ workflow: { [replay]: transform } });
+    assert.equal(await runCli(['readiness'], run.io), 1, name);
+    const report = JSON.parse(run.out.join('\n'));
+    assert.equal(report.ok, false, name);
+    assert.equal(report.workflows[replay].ok, false, name);
+  }
+
+  const invalidInput = await readinessFixture({
+    workflow: { [workflowNames[1]]: text => text.replace('enabled: false', 'enabled:false') }
+  });
+  assert.equal(await runCli(['readiness'], invalidInput.io), 1);
+  assert.equal(JSON.parse(invalidInput.out.join('\n')).workflows[workflowNames[1]].inputsValid, false);
+
+  for (const condition of ['false', '${{false}}', '${{  false  }}', '"${{ false }}"', "'${{ false }}'", 'false # disabled']) {
+    const run = await readinessFixture({
+      workflow: { [replay]: text => text.replace('if: ${{ false }}', `if:  ${condition}`) }
+    });
+    assert.equal(await runCli(['readiness'], run.io), 0, condition);
+    const workflow = JSON.parse(run.out.join('\n')).workflows[replay];
+    assert.equal(workflow.ok, true, condition);
+    assert.equal(workflow.enabled, false, condition);
+  }
+});
+
+test('CLI readiness requires unquoted boolean false for every disabled input', async () => {
+  const targets = [
+    [workflowNames[1], 'enabled'],
+    [workflowNames[2], 'enabled'],
+    [workflowNames[3], 'enabled'],
+    [workflowNames[3], 'share_with_software_factory']
+  ];
+  for (const [file, key] of targets) {
+    for (const value of ['"false"', "'false'", '"false" # disabled', "'false' # disabled", '${{ false }}', 'true', '"true"']) {
+      const run = await readinessFixture({
+        workflow: { [file]: text => text.replace(`${key}: false`, `${key}: ${value}`) }
+      });
+      assert.equal(await runCli(['readiness'], run.io), 1, `${file} ${key}: ${value}`);
+      const report = JSON.parse(run.out.join('\n'));
+      assert.equal(report.ok, false, `${file} ${key}: ${value}`);
+      assert.equal(report.workflows[file].ok, false, `${file} ${key}: ${value}`);
+      assert.equal(report.workflows[file].inputsValid, false, `${file} ${key}: ${value}`);
+    }
+  }
+
+  const valid = await readinessFixture({
+    workflow: {
+      [workflowNames[1]]: text => text.replace('enabled: false', 'enabled :  false # explicitly disabled'),
+      [workflowNames[2]]: text => text.replace('enabled: false', 'enabled: false # explicitly disabled'),
+      [workflowNames[3]]: text => text.replace('enabled: false', 'enabled:  false')
+        .replace('share_with_software_factory: false', 'share_with_software_factory : false # explicitly disabled')
+    }
+  });
+  assert.equal(await runCli(['readiness'], valid.io), 0);
+  for (const file of workflowNames.slice(1)) {
+    const workflow = JSON.parse(valid.out.join('\n')).workflows[file];
+    assert.equal(workflow.inputsValid, true, file);
+    assert.equal(workflow.ok, true, file);
+  }
+});
+
 test('CLI readiness fails closed for malformed YAML that resembles the supported subset', async () => {
   const replay = workflowNames[0];
   const malformed = [
@@ -296,7 +368,10 @@ test('CLI readiness fails closed for missing, unexpected, or unreadable wiring a
   assert.equal(await runCli(['readiness'], missing.io), 1);
   assert.ok(JSON.parse(missing.out.join('\n')).blockers.some(entry => entry.id === 'WORKFLOW_MISSING'));
 
-  const extra = await readinessFixture({ files: [...workflowNames, 'softwarefactory-extra.yml'] });
+  const extra = await readinessFixture({
+    files: [...workflowNames, 'softwarefactory-extra.yml'],
+    workflow: { 'softwarefactory-extra.yml': 'jobs:\n  live:\n    uses: Jamula/SoftwareFactory/.github/workflows/live.yml@main\n' }
+  });
   assert.equal(await runCli(['readiness'], extra.io), 1);
   assert.ok(JSON.parse(extra.out.join('\n')).blockers.some(entry => entry.id === 'UNEXPECTED_WORKFLOW'));
 
@@ -310,6 +385,93 @@ test('CLI readiness fails closed for missing, unexpected, or unreadable wiring a
 
   const overridden = await readinessFixture();
   assert.equal(await runCli(['readiness', '--policy', 'custom/softwarefactory-policy.json', '--workflows', 'custom/workflows'], overridden.io), 0);
+});
+
+test('CLI readiness discovers SoftwareFactory callers in unprefixed workflow YAML only', async () => {
+  const ref = 'e4f970140a047d2231da93d0417f4841b87ea589';
+  const caller = `name: Factory live
+on:
+  push:
+jobs:
+  live:
+    uses: Jamula/SoftwareFactory/.github/workflows/reusable-automode-enqueue.yml@${ref}
+    with:
+      enabled: true
+`;
+  for (const file of ['factory-live.yml', 'factory-live.yaml', 'softwarefactory-extra.yml']) {
+    const run = await readinessFixture({ files: [...workflowNames, file], workflow: { [file]: caller } });
+    assert.equal(await runCli(['readiness'], run.io), 1, file);
+    const report = JSON.parse(run.out.join('\n'));
+    assert.equal(report.ok, false, file);
+    assert.equal(report.ready, false, file);
+    assert.equal(report.mutationsExecuted, 0, file);
+    assert.equal(Object.keys(report.workflows).length, 4, file);
+    assert.ok(Object.values(report.workflows).every(workflow => workflow.ok), file);
+    assert.ok(report.blockers.some(blocker => blocker.id === 'UNEXPECTED_WORKFLOW' && blocker.action.includes(file)), file);
+  }
+
+  const quoted = await readinessFixture({
+    files: [...workflowNames, 'factory-live.yml'],
+    workflow: { 'factory-live.yml': caller.replace('jobs:', '"jobs":').replace('    uses:', '    "uses" :')
+      .replace(`Jamula/SoftwareFactory/.github/workflows/reusable-automode-enqueue.yml@${ref}`,
+        `"jamula/softwarefactory/.github/workflows/reusable-automode-enqueue.yml@${ref}" # caller`) }
+  });
+  assert.equal(await runCli(['readiness'], quoted.io), 1);
+  assert.ok(JSON.parse(quoted.out.join('\n')).blockers.some(blocker => blocker.id === 'UNEXPECTED_WORKFLOW'));
+
+  const disabled = await readinessFixture({
+    files: [...workflowNames, 'factory-disabled.yml'],
+    workflow: { 'factory-disabled.yml': caller.replace('  push:', '  workflow_dispatch:').replace('    with:', '    if: ${{ false }}\n    with:').replace('enabled: true', 'enabled: false') }
+  });
+  assert.equal(await runCli(['readiness'], disabled.io), 1);
+  assert.ok(JSON.parse(disabled.out.join('\n')).blockers.some(blocker => blocker.id === 'UNEXPECTED_WORKFLOW'));
+
+  const step = await readinessFixture({
+    files: [...workflowNames, 'factory-step.yml'],
+    workflow: { 'factory-step.yml': 'jobs:\n  local:\n    steps:\n      - name: Factory\n        uses: Jamula/SoftwareFactory/.github/workflows/live.yml@${{ github.sha }}\n' }
+  });
+  assert.equal(await runCli(['readiness'], step.io), 1);
+  assert.ok(JSON.parse(step.out.join('\n')).blockers.some(blocker => blocker.id === 'UNEXPECTED_WORKFLOW'));
+
+  const unrelated = `name: Jamula/SoftwareFactory
+on: push
+env:
+  uses: Jamula/SoftwareFactory/.github/workflows/not-a-caller.yml@main
+jobs:
+  local:
+    runs-on: ubuntu-latest
+    steps:
+      # uses: Jamula/SoftwareFactory/.github/workflows/comment.yml@main
+      - name: Jamula/SoftwareFactory/.github/workflows/name.yml@main
+        run: |
+          uses: Jamula/SoftwareFactory/.github/workflows/script.yml@main
+      - uses: actions/checkout@main
+      - run: echo done
+    env:
+      uses: Jamula/SoftwareFactory/.github/workflows/env.yml@main
+`;
+  const names = ['softwarefactory-extra.yml', 'softwarefactory-extra.yaml', 'ci.yaml', 'factory-notes.txt'];
+  const reads = [];
+  const safe = await readinessFixture({
+    files: [...workflowNames, ...names],
+    workflow: Object.fromEntries(names.map(name => [name, name.endsWith('.txt') ? caller : unrelated]))
+  });
+  const originalRead = safe.io.readFile;
+  safe.io.readFile = (path, encoding) => {
+    reads.push(basename(path));
+    return originalRead(path, encoding);
+  };
+  assert.equal(await runCli(['readiness'], safe.io), 0);
+  assert.equal(JSON.parse(safe.out.join('\n')).ok, true);
+  assert.ok(names.filter(name => name.endsWith('.yml') || name.endsWith('.yaml')).every(name => reads.includes(name)));
+  assert.ok(!reads.includes('factory-notes.txt'));
+
+  const denied = await readinessFixture({
+    files: [...workflowNames, 'factory-live.yml'],
+    workflow: { 'factory-live.yml': Object.assign(new Error('denied'), { code: 'EACCES' }) }
+  });
+  assert.equal(await runCli(['readiness'], denied.io), 1);
+  assert.ok(JSON.parse(denied.out.join('\n')).blockers.some(blocker => blocker.id === 'WORKFLOW_READ_FAILED' && blocker.action.includes('factory-live.yml')));
 });
 
 test('CLI validate-policy validates example policies, repo policy, and rejects invalid policies', async () => {
