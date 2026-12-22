@@ -1,6 +1,14 @@
+using System.Net;
+using System.Text;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using FamilyTree.Domain;
 using FamilyTree.Web;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.DependencyInjection;
 
 internal static class PrivateTreeUiAssertions
 {
@@ -14,6 +22,7 @@ internal static class PrivateTreeUiAssertions
         VerifyKeyboardSemanticsAndHiddenMarkup();
         VerifyMembershipControls();
         VerifyUnavailableContentIsGeneric();
+        VerifyRejectedCenterDoesNotPersist().GetAwaiter().GetResult();
     }
 
     private static void VerifyDepthAndKeyboardControls()
@@ -88,7 +97,13 @@ internal static class PrivateTreeUiAssertions
             html.Contains("aria-describedby='diagram-instructions'", StringComparison.Ordinal) &&
             html.Contains("aria-label='Scrollable family diagram, visual summary only'",
                 StringComparison.Ordinal) &&
-            !html.Contains("tabindex='0' aria-label='Center on", StringComparison.Ordinal),
+            html.Contains("tabindex='0'", StringComparison.Ordinal) &&
+            html.Contains("touch-action:pan-x pan-y", StringComparison.Ordinal) &&
+            html.Contains("Arrow keys scroll the focused diagram.", StringComparison.Ordinal) &&
+            html.Contains("The visible people and relationship tables are the screen-reader alternative.",
+                StringComparison.Ordinal) &&
+            !html.Contains("tabindex='0' aria-label='Center on", StringComparison.Ordinal) &&
+            !html.Contains("<script", StringComparison.OrdinalIgnoreCase),
             "private diagram does not expose person links that are not rendered");
         Ensure(html.Contains("<button type='submit'>Center on Synthetic center</button>",
                 StringComparison.Ordinal) &&
@@ -120,7 +135,9 @@ internal static class PrivateTreeUiAssertions
             !html.Contains(HiddenEdgeId.ToString("D"), StringComparison.Ordinal) &&
             !html.Contains(FarPersonId.ToString("D"), StringComparison.Ordinal) &&
             !html.Contains(FarEdgeId.ToString("D"), StringComparison.Ordinal) &&
-            !html.Contains("aria-hidden", StringComparison.Ordinal),
+            !html.Contains("aria-hidden", StringComparison.Ordinal) &&
+            !html.Contains("Friend connection", StringComparison.Ordinal) &&
+            !html.Contains("visually-hidden", StringComparison.Ordinal),
             "unauthorized people and edges are absent from markup, not merely hidden");
         AssertNamedReachableControls(html);
     }
@@ -169,8 +186,25 @@ internal static class PrivateTreeUiAssertions
             html.Contains("<label for='membership-revoke'>Member ID</label>",
                 StringComparison.Ordinal) &&
             html.Contains("name='confirmRevoke' type='checkbox' value='true' required",
-                StringComparison.Ordinal),
+                StringComparison.Ordinal) &&
+            !html.Contains("Promote administrator", StringComparison.Ordinal),
             "membership forms are labelled, keyboard-submittable, and require explicit revoke confirmation");
+        var promoted = PrivateTreeRoutes.RenderWorkspace(
+            new PrivateTreeApiStatus(true, Array.Empty<string>(), true,
+                new HashSet<PrivateTreeMembershipAction>
+                {
+                    PrivateTreeMembershipAction.PromoteAdministrator
+                }),
+            "synthetic-csrf-token", FamilyId, BranchId, null, null, 1, 1);
+        Ensure(promoted.Contains("<label for='membership-promote'>Member ID</label>",
+                StringComparison.Ordinal) &&
+            promoted.Contains("name='membershipAction' value='promote'", StringComparison.Ordinal) &&
+            promoted.Contains("name='confirmPromote' type='checkbox' value='true' required",
+                StringComparison.Ordinal) &&
+            promoted.Contains(">Promote administrator</button>", StringComparison.Ordinal) &&
+            !promoted.Contains("Approve member", StringComparison.Ordinal) &&
+            !promoted.Contains("Revoke member", StringComparison.Ordinal),
+            "administrator promotion is shown only when advertised and requires confirmation");
 
         var unsupported = PrivateTreeRoutes.RenderWorkspace(
             new PrivateTreeApiStatus(true, Array.Empty<string>(), true),
@@ -340,6 +374,224 @@ internal static class PrivateTreeUiAssertions
                 RelationKind.Parent))
             .ToArray();
         return new AuthorizedTreeProjection(personIds[8], nodes, edges, []);
+    }
+
+    private static async Task VerifyRejectedCenterDoesNotPersist()
+    {
+        var allowed = Guid.Parse("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa1");
+        var rejected = Guid.Parse("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbb2");
+        var edgeId = Guid.Parse("cccccccc-cccc-cccc-cccc-ccccccccccc3");
+        var handler = new DenialApiHandler(allowed, rejected, edgeId);
+        using var api = new HttpClient(handler);
+        var builder = WebApplication.CreateBuilder(new WebApplicationOptions
+        {
+            EnvironmentName = "Development"
+        });
+        builder.WebHost.UseTestServer();
+        builder.Services.AddAntiforgery(antiforgery =>
+        {
+            antiforgery.Cookie.Name = "FamilyTreeWebAntiforgery";
+            antiforgery.Cookie.SecurePolicy = CookieSecurePolicy.SameAsRequest;
+        });
+        builder.Services.AddSingleton(new PrivateTreeModeOptions(true, new Uri("https://localhost:5043/")));
+        builder.Services.AddSingleton(api);
+        builder.Services.AddSingleton<PrivateTreeApiClient>();
+        await using var app = builder.Build();
+        app.Use(async (context, next) =>
+        {
+            context.Connection.RemoteIpAddress = IPAddress.Loopback;
+            await next(context);
+        });
+        PrivateTreeRoutes.Map(app);
+        await app.StartAsync();
+        using var client = app.GetTestClient();
+        const string session = "__Host-FamilyTreeSession=synthetic-verified-ticket";
+        using var initial = await GetPrivateAsync(client, session);
+        var initialHtml = await initial.Content.ReadAsStringAsync();
+        var token = FormToken(initialHtml);
+        var antiCookie = Cookie(initial, "FamilyTreeWebAntiforgery");
+        Ensure(initial.StatusCode == HttpStatusCode.OK &&
+            initialHtml.Contains("name='above' value='4'", StringComparison.Ordinal) &&
+            initialHtml.Contains("name='below' value='4'", StringComparison.Ordinal) &&
+            initialHtml.Contains("value='true' selected>Show", StringComparison.Ordinal) &&
+            initialHtml.Contains("value='false' selected>Hide", StringComparison.Ordinal),
+            "private view defaults depth to 4/4 with spouses and siblings on and social off");
+
+        using var saved = await PostTreeAsync(client, handler, token, antiCookie, session, allowed, 4, 4);
+        var savedHtml = await saved.Content.ReadAsStringAsync();
+        var viewCookie = Cookie(saved, "FamilyTreePrivateView");
+        Ensure(saved.StatusCode == HttpStatusCode.OK &&
+            savedHtml.Contains("Synthetic Tree Center", StringComparison.Ordinal) &&
+            savedHtml.Contains("value='false' selected>Hide", StringComparison.Ordinal) &&
+            !viewCookie.Contains(allowed.ToString(), StringComparison.OrdinalIgnoreCase),
+            "authorized center is stored in an opaque private view cookie");
+        using (var reloaded = await GetPrivateAsync(client, session + "; " + viewCookie))
+        {
+            var reloadHtml = await reloaded.Content.ReadAsStringAsync();
+            Ensure(reloaded.StatusCode == HttpStatusCode.OK &&
+                reloadHtml.Contains("Current center: Synthetic Tree Center", StringComparison.Ordinal) &&
+                reloadHtml.Contains("<option value='4' selected>4</option>", StringComparison.Ordinal),
+                "selected center survives private view reload");
+        }
+
+        handler.Deny = true;
+        var context = new DefaultHttpContext();
+        context.Request.Scheme = "https";
+        context.Request.Host = new HostString("localhost");
+        context.Connection.RemoteIpAddress = IPAddress.Loopback;
+        context.Request.Headers.Cookie = session;
+        var reader = new PrivateTreeApiClient(api,
+            new PrivateTreeModeOptions(true, new Uri("https://localhost:5043/")));
+        handler.Status = HttpStatusCode.Forbidden;
+        var forbiddenRead = await reader.ReadTreeAsync(context,
+            DenialApiHandler.FamilyId, DenialApiHandler.BranchId, rejected, CancellationToken.None);
+        handler.Status = HttpStatusCode.NotFound;
+        var unknownRead = await reader.ReadTreeAsync(context,
+            DenialApiHandler.FamilyId, DenialApiHandler.BranchId, rejected, CancellationToken.None);
+        Ensure(forbiddenRead.Kind == PrivateTreeApiResultKind.NotFound &&
+            unknownRead.Kind == forbiddenRead.Kind &&
+            forbiddenRead.Value is null && unknownRead.Value is null,
+            "tree reads collapse forbidden and unknown centers to the same empty result");
+
+        using var forbidden = await PostTreeAsync(client, handler, token, antiCookie, session, rejected,
+            4, 4, HttpStatusCode.Forbidden);
+        using var unknown = await PostTreeAsync(client, handler, token, antiCookie, session, rejected,
+            4, 4, HttpStatusCode.NotFound);
+        var forbiddenHtml = Normalize(await forbidden.Content.ReadAsStringAsync());
+        var unknownHtml = Normalize(await unknown.Content.ReadAsStringAsync());
+        Ensure(forbidden.StatusCode == unknown.StatusCode && forbiddenHtml == unknownHtml &&
+            !unknownHtml.Contains(rejected.ToString(), StringComparison.OrdinalIgnoreCase) &&
+            !unknownHtml.Contains(edgeId.ToString(), StringComparison.OrdinalIgnoreCase) &&
+            !unknownHtml.Contains("Synthetic Hidden Relative", StringComparison.Ordinal) &&
+            !SetsViewCookie(forbidden) && !SetsViewCookie(unknown),
+            "forbidden and unknown centers have the same body and do not persist a view cookie");
+
+        handler.DenyAllowed = true;
+        using var revoked = await PostTreeAsync(client, handler, token, antiCookie,
+            session + "; " + viewCookie, allowed, 4, 4, HttpStatusCode.NotFound);
+        var revokedHtml = await revoked.Content.ReadAsStringAsync();
+        Ensure(revoked.StatusCode == forbidden.StatusCode &&
+            Normalize(revokedHtml) == unknownHtml &&
+            !revokedHtml.Contains(allowed.ToString(), StringComparison.OrdinalIgnoreCase) &&
+            !revokedHtml.Contains("Synthetic Tree Center", StringComparison.Ordinal) &&
+            revoked.Headers.TryGetValues("Set-Cookie", out var cleared) &&
+            cleared.Any(cookie => cookie.Contains("FamilyTreePrivateView=;", StringComparison.Ordinal)),
+            "a private tree NotFound for the stored center is cleared and rendered like an unknown center");
+        await app.StopAsync();
+    }
+
+    private static bool SetsViewCookie(HttpResponseMessage response) =>
+        response.Headers.TryGetValues("Set-Cookie", out var cookies) &&
+        cookies.Any(cookie => cookie.StartsWith("FamilyTreePrivateView=", StringComparison.Ordinal) &&
+            !cookie.Contains("FamilyTreePrivateView=;", StringComparison.Ordinal));
+
+    private static string Normalize(string html) => Regex.Replace(html,
+        "(?<=name='__RequestVerificationToken' value=')[^']+", "TOKEN");
+
+    private static async Task<HttpResponseMessage> GetPrivateAsync(HttpClient client, string cookie)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, "https://localhost/private");
+        request.Headers.TryAddWithoutValidation("Cookie", cookie);
+        return await client.SendAsync(request);
+    }
+
+    private static async Task<HttpResponseMessage> PostTreeAsync(
+        HttpClient client, DenialApiHandler handler, string token, string antiCookie, string session,
+        Guid center, int above, int below, HttpStatusCode? denial = null)
+    {
+        if (denial is { } status)
+            handler.Status = status;
+        using var request = new HttpRequestMessage(HttpMethod.Post, "https://localhost/private")
+        {
+            Content = new FormUrlEncodedContent(new Dictionary<string, string>
+            {
+                ["__RequestVerificationToken"] = token,
+                ["action"] = "tree",
+                ["familyId"] = DenialApiHandler.FamilyId.ToString("D"),
+                ["branchId"] = DenialApiHandler.BranchId.ToString("D"),
+                ["centerId"] = center.ToString("D"),
+                ["above"] = above.ToString(),
+                ["below"] = below.ToString()
+            })
+        };
+        request.Headers.TryAddWithoutValidation("Cookie", session + "; " + antiCookie);
+        return await client.SendAsync(request);
+    }
+
+    private static string Cookie(HttpResponseMessage response, string name)
+    {
+        var header = response.Headers.GetValues("Set-Cookie")
+            .First(value => value.StartsWith(name + "=", StringComparison.Ordinal));
+        return header.Split(';', 2)[0];
+    }
+
+    private static string FormToken(string html)
+    {
+        const string prefix = "name='__RequestVerificationToken' value='";
+        var start = html.IndexOf(prefix, StringComparison.Ordinal);
+        if (start < 0)
+            throw new InvalidOperationException("Antiforgery form token not rendered.");
+        start += prefix.Length;
+        return WebUtility.HtmlDecode(html[start..html.IndexOf('\'', start)]);
+    }
+
+    private sealed class DenialApiHandler(Guid allowed, Guid rejected, Guid edgeId) : HttpMessageHandler
+    {
+        internal static readonly Guid FamilyId = Guid.Parse("dddddddd-dddd-dddd-dddd-ddddddddddd4");
+        internal static readonly Guid BranchId = Guid.Parse("eeeeeeee-eeee-eeee-eeee-eeeeeeeeeee5");
+        internal HttpStatusCode Status { get; set; } = HttpStatusCode.NotFound;
+        internal bool Deny { get; set; }
+        internal bool DenyAllowed { get; set; }
+
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var path = request.RequestUri?.AbsolutePath ?? "";
+            if (path == "/auth/providers")
+                return Json(HttpStatusCode.OK, """{"providers":["google"]}""");
+            if (path == "/auth/session")
+                return Json(HttpStatusCode.OK, """{"authenticated":true}""");
+            if (path == "/api/v1/capabilities")
+                return Json(HttpStatusCode.OK, "{}");
+            if (path == "/api/v1/csrf")
+            {
+                var csrf = new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(
+                        """{"requestToken":"synthetic-api-csrf-token"}""", Encoding.UTF8, "application/json")
+                };
+                csrf.Headers.TryAddWithoutValidation("Set-Cookie",
+                    "__Host-FamilyTreeAntiforgery=synthetic-api-csrf-cookie; Path=/; Secure; HttpOnly");
+                return Task.FromResult(csrf);
+            }
+            if (path == "/api/v1/me")
+                return Json(HttpStatusCode.OK,
+                    """{"principalId":"21829b29-6bf7-4e31-b983-9fb54b76aa49"}""");
+            if (path.Contains("/tree/", StringComparison.Ordinal))
+            {
+                var center = path.Split('/').Last();
+                var denied = Deny && (DenyAllowed ||
+                    center.Equals(rejected.ToString("D"), StringComparison.OrdinalIgnoreCase));
+                if (denied)
+                    return Json(Status,
+                        "{\"personId\":\"" + center + "\",\"name\":\"Synthetic Hidden Relative\",\"edgeId\":\"" +
+                        edgeId.ToString("D") + "\"}");
+                if (!center.Equals(allowed.ToString("D"), StringComparison.OrdinalIgnoreCase))
+                    return Json(HttpStatusCode.NotFound, "");
+                return Json(HttpStatusCode.OK, JsonSerializer.Serialize(
+                    new AuthorizedTreeProjection(allowed,
+                        [new AuthorizedTreeNode(allowed, "Synthetic Tree Center", 0)],
+                        [], []),
+                    new JsonSerializerOptions(JsonSerializerDefaults.Web)));
+            }
+            return Json(HttpStatusCode.NotFound, "");
+        }
+
+        private static Task<HttpResponseMessage> Json(HttpStatusCode status, string body) =>
+            Task.FromResult(new HttpResponseMessage(status)
+            {
+                Content = new StringContent(body, Encoding.UTF8, "application/json")
+            });
     }
 
     private static void Ensure(bool condition, string message)

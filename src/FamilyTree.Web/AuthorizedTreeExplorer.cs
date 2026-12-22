@@ -55,11 +55,24 @@ public static class AuthorizedTreeExplorer
 
     private static string Render(AuthorizedTreeProjection tree, TreeOptions options, string search)
     {
+        var visible = VisiblePeople(tree);
+        var visibleIds = visible.Select(node => node.PersonId).ToHashSet();
+        var edges = tree.Edges.Where(edge =>
+            Shown(edge.Kind, options) &&
+            visibleIds.Contains(edge.FromPersonId) &&
+            visibleIds.Contains(edge.ToPersonId) &&
+            edge.FromPersonId != edge.ToPersonId).ToArray();
+        var siblings = options.SiblingBranches
+            ? tree.SiblingConnections.Where(connection =>
+                visibleIds.Contains(connection.FirstPersonId) &&
+                visibleIds.Contains(connection.SecondPersonId) &&
+                connection.FirstPersonId != connection.SecondPersonId).ToArray()
+            : Array.Empty<InferredSiblingConnection>();
         var graph = new PersonTreeProjection(tree.CenterPersonId,
-            tree.Nodes.Select(n => new PersonTreeNode(new Person(n.PersonId, n.DisplayName),
-                n.Generation)).ToArray(),
-            tree.Edges.Select(e => new Relationship(e.RelationshipId, e.FromPersonId,
-                e.ToPersonId, e.Kind)).ToArray(), tree.SiblingConnections);
+            visible.Select(node => new PersonTreeNode(new Person(node.PersonId, node.DisplayName),
+                node.Generation)).ToArray(),
+            edges.Select(edge => new Relationship(edge.RelationshipId, edge.FromPersonId,
+                edge.ToPersonId, edge.Kind)).ToArray(), siblings);
         var html = new StringBuilder();
         html.Append("<!doctype html><html lang='en'><head><meta charset='utf-8'>")
             .Append("<meta name='viewport' content='width=device-width,initial-scale=1'>")
@@ -68,14 +81,16 @@ public static class AuthorizedTreeExplorer
             .Append("form{display:flex;flex-wrap:wrap;gap:.9rem;margin:1.5rem 0}")
             .Append("label{display:grid;gap:.3rem}select,input,button{font:inherit;padding:.5rem .75rem;min-height:44px;min-width:44px;box-sizing:border-box}")
             .Append("a{display:inline-flex;align-items:center;min-height:44px}")
-            .Append("a:focus-visible,button:focus-visible,select:focus-visible,input:focus-visible")
+            .Append("a:focus-visible,button:focus-visible,select:focus-visible,input:focus-visible,")
+            .Append(".tree-scroll:focus")
             .Append("{outline:3px solid #185abc;outline-offset:3px}")
+            .Append(".tree-scroll{touch-action:pan-x pan-y}")
             .Append(".skip{position:absolute;left:-10000px}.skip:focus{position:static}")
             .Append("</style></head><body><main>")
             .Append("<a class='skip' href='#visible-people'>Skip to visible people</a>")
             .Append("<h1>Family tree</h1><form method='get' action=''>")
             .Append("<label for='center'>Center person<select id='center' name='center'>");
-        foreach (var node in tree.Nodes)
+        foreach (var node in visible)
         {
             html.Append("<option value='").Append(node.PersonId.ToString("D")).Append("'")
                 .Append(node.PersonId == tree.CenterPersonId ? " selected" : "")
@@ -92,11 +107,11 @@ public static class AuthorizedTreeExplorer
         html.Append("<label for='search'>Search visible people<input id='search' name='search' value='")
             .Append(WebUtility.HtmlEncode(search)).Append("'></label>")
             .Append("<button type='submit'>Explore family</button></form>")
-            .Append("<p>Use Tab to reach person links, or tap a link. The list below is an alternative to scrolling the diagram.</p>")
+            .Append("<p>Arrow keys scroll the focused diagram. The visible people and relationship tables are the screen-reader alternative. Use Tab to reach person links, or tap a link.</p>")
             .Append(FictionalSvgTree.Render(graph, options, "", false, search: search))
             .Append("<h2 id='visible-people' tabindex='-1'>Visible people</h2><table><caption>Keyboard-accessible generation list</caption>")
             .Append("<thead><tr><th scope='col'>Person</th><th scope='col'>Relative generation</th></tr></thead><tbody>");
-        var matches = tree.Nodes.Where(n =>
+        var matches = visible.Where(n =>
             n.DisplayName.Contains(search, StringComparison.OrdinalIgnoreCase)).ToArray();
         foreach (var node in matches)
         {
@@ -118,19 +133,22 @@ public static class AuthorizedTreeExplorer
         if (matches.Length == 0)
             html.Append("<tr><td colspan='2' role='status'>No visible people matched this search.</td></tr>");
         html.Append("</tbody></table>");
-        AppendVisibleRelationships(html, tree);
+        AppendVisibleRelationships(html, visible, edges, siblings);
         return html.Append("</main></body></html>").ToString();
 
-        static void AppendVisibleRelationships(StringBuilder html, AuthorizedTreeProjection tree)
+        static void AppendVisibleRelationships(StringBuilder html,
+            IReadOnlyList<AuthorizedTreeNode> nodes,
+            IReadOnlyList<AuthorizedTreeEdge> edges,
+            IReadOnlyList<InferredSiblingConnection> siblings)
         {
-            var names = new Dictionary<Guid, string>(tree.Nodes.Count);
-            foreach (var node in tree.Nodes)
+            var names = new Dictionary<Guid, string>(nodes.Count);
+            foreach (var node in nodes)
                 names.TryAdd(node.PersonId, node.DisplayName);
             html.Append("<h2 id='visible-relationships'>Visible relationships</h2>")
                 .Append("<table><caption>Relationships among visible people. This list is the keyboard and screen-reader alternative to diagram lines.</caption>")
                 .Append("<thead><tr><th scope='col'>Kind</th><th scope='col'>From</th><th scope='col'>To</th></tr></thead><tbody>");
             var wrote = false;
-            foreach (var edge in tree.Edges)
+            foreach (var edge in edges)
             {
                 if (!names.TryGetValue(edge.FromPersonId, out var from) ||
                     !names.TryGetValue(edge.ToPersonId, out var to))
@@ -141,7 +159,7 @@ public static class AuthorizedTreeExplorer
                     .Append("</td><td>").Append(WebUtility.HtmlEncode(to))
                     .Append("</td></tr>");
             }
-            foreach (var connection in tree.SiblingConnections)
+            foreach (var connection in siblings)
             {
                 if (!names.TryGetValue(connection.FirstPersonId, out var first) ||
                     !names.TryGetValue(connection.SecondPersonId, out var second))
@@ -166,4 +184,17 @@ public static class AuthorizedTreeExplorer
                 .Append("</select></label>");
         }
     }
+
+    private static AuthorizedTreeNode[] VisiblePeople(AuthorizedTreeProjection tree) =>
+        tree.Nodes.Where(node => node.PersonId != Guid.Empty &&
+            !string.IsNullOrWhiteSpace(node.DisplayName)).ToArray();
+
+    private static bool Shown(RelationKind kind, TreeOptions options) => kind switch
+    {
+        RelationKind.Spouse or RelationKind.Partner => options.Spouses,
+        RelationKind.Sibling => options.SiblingBranches,
+        RelationKind.Friend or RelationKind.Neighbor or RelationKind.Mentor or
+            RelationKind.Other => options.SocialConnections,
+        _ => true
+    };
 }

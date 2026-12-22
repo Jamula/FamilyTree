@@ -48,16 +48,17 @@ public static class FictionalSvgTree
 
         var html = new StringBuilder();
         html.Append("<h2>Family diagram</h2>");
+        html.Append("<p id='diagram-instructions'>Arrow keys scroll the focused diagram. ");
+        html.Append("The visible people and relationship tables are the screen-reader alternative. ");
         if (recenterLinks)
         {
-            html.Append("<p>Use a person link to recenter the diagram. On mobile, scroll the ");
-            html.Append("diagram sideways. A complete keyboard-accessible table follows.</p>");
+            html.Append("Use a person link to recenter the diagram. On mobile, scroll the ");
+            html.Append("diagram sideways with one finger.</p>");
         }
         else
         {
-            html.Append("<p id='diagram-instructions'>This diagram is a visual summary with no person links. ");
-            html.Append("Recenter from the visible people table with the keyboard or by touch. ");
-            html.Append("On mobile, scroll the diagram sideways.</p>");
+            html.Append("This diagram is a visual summary with no person links. ");
+            html.Append("Recenter from the visible people table with the keyboard or by touch.</p>");
         }
         html.Append("<div class='tree-scroll' tabindex='0' role='region' ");
         html.Append(fictional
@@ -65,9 +66,8 @@ public static class FictionalSvgTree
             : recenterLinks
                 ? "aria-label='Scrollable family diagram' "
                 : "aria-label='Scrollable family diagram, visual summary only' ");
-        if (!recenterLinks)
-            html.Append("aria-describedby='diagram-instructions' ");
-        html.Append("style='overflow:auto;max-width:100%;border:1px solid #aaa;padding:.3rem'>");
+        html.Append("aria-describedby='diagram-instructions' ");
+        html.Append("style='overflow:auto;max-width:100%;border:1px solid #aaa;padding:.3rem;touch-action:pan-x pan-y'>");
         html.Append("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 ")
             .Append(width).Append(' ').Append(height)
             .Append("' width='").Append(width).Append("' height='").Append(height)
@@ -85,15 +85,23 @@ public static class FictionalSvgTree
         // together and bend their paths independently, so an ordinary parent
         // edge cannot hide a dotted friendship or sibling connection.
         var explicitEdges = tree.Relationships
-            .Where(edge => positions.ContainsKey(edge.FromPersonId) &&
-                positions.ContainsKey(edge.ToPersonId))
+            .Where(edge => Shown(edge.Kind, options) &&
+                positions.ContainsKey(edge.FromPersonId) &&
+                positions.ContainsKey(edge.ToPersonId) &&
+                displayNames.ContainsKey(edge.FromPersonId) &&
+                displayNames.ContainsKey(edge.ToPersonId))
             .Select(edge => (From: edge.FromPersonId, To: edge.ToPersonId,
-                Kind: edge.Kind, Inferred: false));
+                Kind: edge.Kind, Inferred: false))
+            .ToArray();
         var inferredEdges = tree.InferredSiblingConnections
-            .Where(edge => positions.ContainsKey(edge.FirstPersonId) &&
-                positions.ContainsKey(edge.SecondPersonId))
+            .Where(edge => options.SiblingBranches &&
+                positions.ContainsKey(edge.FirstPersonId) &&
+                positions.ContainsKey(edge.SecondPersonId) &&
+                displayNames.ContainsKey(edge.FirstPersonId) &&
+                displayNames.ContainsKey(edge.SecondPersonId))
             .Select(edge => (From: edge.FirstPersonId, To: edge.SecondPersonId,
-                Kind: RelationKind.Sibling, Inferred: true));
+                Kind: RelationKind.Sibling, Inferred: true))
+            .ToArray();
         var groups = explicitEdges.Concat(inferredEdges)
             .GroupBy(edge => edge.From.CompareTo(edge.To) < 0
                 ? (edge.From, edge.To) : (edge.To, edge.From));
@@ -149,6 +157,9 @@ public static class FictionalSvgTree
                     RelationKind.Spouse or RelationKind.Partner => "12 5",
                     _ => "2 6"
                 };
+                if (!displayNames.TryGetValue(edge.From, out var fromName) ||
+                    !displayNames.TryGetValue(edge.To, out var toName))
+                    continue;
                 static string Decimal(double value) =>
                     value.ToString("0.##", CultureInfo.InvariantCulture);
                 html.Append("<path d='M ").Append(fromX).Append(' ').Append(fromY)
@@ -163,8 +174,8 @@ public static class FictionalSvgTree
                         : edge.Kind.ToString()))
                     .Append(fictional ? " connection between fictional people"
                         : " connection between visible people");
-                html.Append(": ").Append(WebUtility.HtmlEncode(displayNames[edge.From]))
-                    .Append(" and ").Append(WebUtility.HtmlEncode(displayNames[edge.To]));
+                html.Append(": ").Append(WebUtility.HtmlEncode(fromName))
+                    .Append(" and ").Append(WebUtility.HtmlEncode(toName));
                 html.Append("</title></path>");
             }
         }
@@ -200,19 +211,50 @@ public static class FictionalSvgTree
                 .Append(NodeHeight).Append("' rx='10' stroke='#465c93' ")
                 .Append("fill='").Append(node.Person.Id == tree.CenterPersonId ? "#deede5" : "#f7f9fc")
                 .Append("' stroke-width='2'/>");
+            var current = node.Person.Id == tree.CenterPersonId;
+            if (current)
+                html.Append("<text x='").Append(x + NodeWidth / 2)
+                    .Append("' y='").Append(y + 16)
+                    .Append("' font-family='system-ui' font-size='11' fill='#1f2937' ")
+                    .Append("text-anchor='middle'>current center</text>");
             html.Append("<text x='").Append(x + NodeWidth / 2)
-                .Append("' y='").Append(y + 31)
+                .Append("' y='").Append(current ? y + 36 : y + 31)
                 .Append("' font-family='system-ui' font-size='13' fill='#1f2937' ")
                 .Append("text-anchor='middle'>").Append(shortName).Append("</text>");
-            html.Append("<title>").Append(escaped).Append(" (generation ")
-                .Append(node.Generation).Append(")</title>")
+            html.Append("<title>").Append(escaped);
+            if (current)
+                html.Append(" (current center)");
+            html.Append(" (generation ").Append(node.Generation).Append(")</title>")
                 .Append(recenterLinks ? "</a>" : "</g>");
         }
 
         html.Append("</svg></div>");
-        html.Append("<p><small>Solid green: parent. Long-dashed blue: partner. ");
-        html.Append("Short-dashed blue: sibling. Dotted blue: inferred sibling. ");
-        html.Append("Dotted gray: social association. Each link also has a text description.</small></p>");
+        html.Append("<p><small>");
+        var legend = new List<string>();
+        if (explicitEdges.Any(edge => edge.Kind == RelationKind.Parent))
+            legend.Add("Solid green: parent");
+        if (explicitEdges.Any(edge => edge.Kind is RelationKind.Spouse or RelationKind.Partner))
+            legend.Add("Long-dashed blue: partner");
+        if (explicitEdges.Any(edge => edge.Kind == RelationKind.Sibling && !edge.Inferred))
+            legend.Add("Short-dashed blue: sibling");
+        if (inferredEdges.Any())
+            legend.Add("Dotted blue: inferred sibling");
+        if (explicitEdges.Any(edge => edge.Kind is RelationKind.Friend or RelationKind.Neighbor
+                or RelationKind.Mentor or RelationKind.Other))
+            legend.Add("Dotted gray: social association");
+        html.Append(legend.Count == 0
+            ? "No diagram lines are drawn."
+            : string.Join(". ", legend) + ". Each drawn link also has a text description.");
+        html.Append("</small></p>");
         return html.ToString();
     }
+
+    private static bool Shown(RelationKind kind, TreeOptions options) => kind switch
+    {
+        RelationKind.Spouse or RelationKind.Partner => options.Spouses,
+        RelationKind.Sibling => options.SiblingBranches,
+        RelationKind.Friend or RelationKind.Neighbor or RelationKind.Mentor or
+            RelationKind.Other => options.SocialConnections,
+        _ => true
+    };
 }

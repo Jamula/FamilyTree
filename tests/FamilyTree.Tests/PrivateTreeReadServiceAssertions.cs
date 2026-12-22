@@ -1,4 +1,5 @@
 using System.Runtime.CompilerServices;
+using System.Text.Json;
 using FamilyTree.Domain;
 
 internal static class PrivateTreeReadServiceAssertions
@@ -59,6 +60,49 @@ internal static class PrivateTreeReadServiceAssertions
         Check(Read(viewer, family, branch, hidden.Id) is null &&
               Read(viewer, family, branch, Guid.NewGuid()) is null,
             "unknown and unauthorized center responses equivalent");
+        var depthCenter = new Person(Guid.NewGuid(), "Synthetic Center");
+        var depthParent = new Person(Guid.NewGuid(), "Synthetic Parent", IsLiving: false);
+        var depthSibling = new Person(Guid.NewGuid(), "Synthetic Sibling");
+        var depthPartner = new Person(Guid.NewGuid(), "Synthetic Partner", IsLiving: false);
+        var depthParentEdge = Relationship.Create(depthParent.Id, depthCenter.Id,
+            RelationKind.Parent, "synthetic-contact@example.test");
+        var depthSiblingEdge = Relationship.Create(depthParent.Id, depthSibling.Id, RelationKind.Parent);
+        var depthSpouseEdge = Relationship.Create(depthCenter.Id, depthParent.Id,
+            RelationKind.Spouse, "synthetic-photo-token");
+        var depthPartnerEdge = Relationship.Create(depthCenter.Id, depthPartner.Id,
+            RelationKind.Partner, "synthetic-photo-token");
+        var depthPeople = new[] { depthCenter, depthParent, depthSibling, depthPartner };
+        var depthEdges = new[] { depthParentEdge, depthSiblingEdge, depthSpouseEdge, depthPartnerEdge };
+        source.Snapshot = new TrustedTreeReadSnapshot(viewer, family, branch, true,
+            depthPeople, depthEdges,
+            [new BranchVisibilityGrant(viewer, family, branch, MembershipState.Active,
+                depthPeople.Select(person => person.Id).ToHashSet(),
+                depthEdges.Select(edge => edge.Id).ToHashSet())],
+            new FieldPrivacyPolicy(family, depthPeople.Select(person =>
+                new FamilyFieldGrant(viewer, family, person.Id, MembershipState.Active,
+                    new HashSet<ProfileField> { ProfileField.DisplayName, ProfileField.Photograph,
+                        ProfileField.Contact })).ToArray()));
+        var limited = Read(viewer, family, branch, depthCenter.Id,
+            new TreeOptions(0, 0, true, true, true));
+        var limitedPayload = JsonSerializer.Serialize(limited);
+        Check(limited is not null &&
+              limited.Nodes.Select(node => node.PersonId).ToHashSet()
+                  .SetEquals(new[] { depthCenter.Id, depthSibling.Id, depthPartner.Id }) &&
+              limited.Edges.All(edge => edge.FromPersonId != depthParent.Id &&
+                  edge.ToPersonId != depthParent.Id) &&
+              limited.SiblingConnections.Any(link =>
+                  (link.FirstPersonId == depthCenter.Id && link.SecondPersonId == depthSibling.Id) ||
+                  (link.FirstPersonId == depthSibling.Id && link.SecondPersonId == depthCenter.Id)) &&
+              limitedPayload.Contains(depthPartner.DisplayName, StringComparison.Ordinal) &&
+              !limitedPayload.Contains(depthParent.DisplayName, StringComparison.Ordinal) &&
+              !limitedPayload.Contains(depthParent.Id.ToString(), StringComparison.OrdinalIgnoreCase) &&
+              !limitedPayload.Contains("synthetic-photo-token", StringComparison.Ordinal) &&
+              !limitedPayload.Contains("synthetic-contact@example.test", StringComparison.Ordinal) &&
+              !limitedPayload.Contains("IsLiving", StringComparison.Ordinal) &&
+              !limitedPayload.Contains("true", StringComparison.OrdinalIgnoreCase) &&
+              !limitedPayload.Contains("false", StringComparison.OrdinalIgnoreCase),
+            "service projection omits out-of-depth parents and undisclosed fields");
+        source.Snapshot = good;
         Check(Read(Guid.NewGuid(), family, branch, center.Id) is null &&
               Read(viewer, Guid.NewGuid(), branch, center.Id) is null &&
               Read(viewer, family, Guid.NewGuid(), center.Id) is null,

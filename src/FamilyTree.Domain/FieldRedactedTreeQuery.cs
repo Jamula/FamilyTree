@@ -39,12 +39,25 @@ public static class FieldRedactedTreeQuery
             viewer, centerId, people, relationships, options, both, cancellationToken);
         if (graph is null) return null;
 
-        return new(graph.CenterPersonId,
-            graph.Nodes.Select(n => new AuthorizedTreeNode(n.Person.Id,
-                n.Person.DisplayName, n.Generation)).ToArray(),
-            graph.Relationships.Select(e => new AuthorizedTreeEdge(e.Id,
-                e.FromPersonId,e.ToPersonId,e.Kind)).ToArray(),
-            graph.InferredSiblingConnections.ToArray());
+        // A display-name grant does not authorize living status, dates, contacts,
+        // photos, media, or relationship labels. Those values are not copied.
+        var nodes = graph.Nodes
+            .Where(n => trustedFieldPolicy.CanRead(viewer, n.Person.Id, ProfileField.DisplayName))
+            .Select(n => new AuthorizedTreeNode(n.Person.Id, n.Person.DisplayName, n.Generation))
+            .ToArray();
+        if (!nodes.Any(n => n.PersonId == graph.CenterPersonId))
+            return null;
+
+        var visible = nodes.Select(n => n.PersonId).ToHashSet();
+        return new(graph.CenterPersonId, nodes,
+            graph.Relationships
+                .Where(e => visible.Contains(e.FromPersonId) && visible.Contains(e.ToPersonId))
+                .Select(e => new AuthorizedTreeEdge(e.Id, e.FromPersonId, e.ToPersonId, e.Kind))
+                .ToArray(),
+            graph.InferredSiblingConnections
+                .Where(pair => visible.Contains(pair.FirstPersonId) &&
+                    visible.Contains(pair.SecondPersonId))
+                .ToArray());
     }
 
     private sealed class FieldAndBranchAuthorization(Guid principal,

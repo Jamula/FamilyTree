@@ -55,8 +55,10 @@ public static class SyntheticTreeExplorer
         html.Append("a{display:inline-flex;align-items:center;min-height:44px}");
         html.Append("table{width:100%;border-collapse:collapse}td,th{padding:.65rem;border-bottom:1px solid #aaa;text-align:left}");
         html.Append("small{color:#555}caption{text-align:left;margin:.5rem 0}");
-        html.Append("a:focus-visible,button:focus-visible,select:focus-visible,input:focus-visible");
+        html.Append("a:focus-visible,button:focus-visible,select:focus-visible,input:focus-visible,");
+        html.Append(".tree-scroll:focus");
         html.Append("{outline:3px solid #185abc;outline-offset:3px}");
+        html.Append(".tree-scroll{touch-action:pan-x pan-y}");
         html.Append(".skip{position:absolute;left:-10000px}.skip:focus{position:static}");
         html.Append("</style></head><body><main>");
         html.Append("<a class='skip' href='#visible-people'>Skip to visible people</a>");
@@ -81,9 +83,9 @@ public static class SyntheticTreeExplorer
         Toggle("social","Include social connections",options.SocialConnections);
         html.Append("<button type='submit'>Explore family</button></form>");
         html.Append("<details><summary>Keyboard and touch navigation</summary>");
-        html.Append("<p>Select a person or use a row's Center link. Keyboard users can Tab");
-        html.Append(" through center links, and touch users can tap links.");
-        html.Append(" The table is an accessible alternative to pan/zoom.</p></details>");
+        html.Append("<p>Arrow keys scroll the focused diagram. The visible people and relationship tables are the screen-reader alternative. ");
+        html.Append("Select a person or use a row's Center link. Keyboard users can Tab");
+        html.Append(" through center links, and touch users can tap links.</p></details>");
         html.Append(FictionalSvgTree.Render(tree, options));
         html.Append("<h2 id='visible-people' tabindex='-1'>Visible fictional people</h2>");
         html.Append("<table><caption>Keyboard-accessible generation list</caption><thead>");
