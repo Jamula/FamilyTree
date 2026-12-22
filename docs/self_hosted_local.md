@@ -217,6 +217,32 @@ key (`FAMILYTREE_PRIVATE_API_ENCRYPTION_KEY`), identity HMAC key
 ([private_api_local_setup.md](private_api_local_setup.md)) must also be backed
 up separately to reopen encrypted field payloads and sessions.
 
+## Observed synthetic evidence
+
+On 2026-12-22, at source revision
+`49e24e95089bff2442b750154834e0e5b20e9ffb`, the local recovery image was built
+with `docker compose --profile recovery build recovery`. The restore stage used
+the public `dotnet-public` feed. A synthetic database was created outside the
+repository with `SqliteFamilyStore.CreateFictionalFamily` (an empty fictional
+family, no people, and no real records) and a disposable 32-byte key. The
+non-root recovery container then:
+
+- created an encrypted backup (`Encrypted backup created.`, exit 0);
+- restored it into the isolated restore volume (`Database restored.`, exit 0);
+- rejected a wrong key (`Recovery failed; verify the paths, key and snapshot.`,
+  exit 2) without leaving a restored file;
+- rejected a second restore onto the existing isolated database (exit 2).
+
+The backup began with the `FTSQLBK1` header. The restored file began with the
+SQLite format header and matched the source size (86,016 bytes). Temporary
+volumes and the disposable key were deleted afterward. The same revision's
+in-process `FamilyTree.RecoveryTests` run printed `PASS SQLite recovery, WAL,
+authentication, rollback, path safety and restart tests`. Windows symbolic-link
+assertions were skipped because this host does not hold that privilege.
+
+This evidence does not start the private API, prove the Windows ACL and symlink
+gates in #109, authorize real family data, or close #16.
+
 ## Limitations and remaining release gates
 
 - The isolated `EncryptedLocalSnapshotStore` prototype

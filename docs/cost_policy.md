@@ -2,6 +2,8 @@
 
 ## Binding limits
 
+**Data portability and account deletion are never hosting charges.** Every tier, including self-hosted, must keep GEDCOM and archive export and self-service deletion fee-free. `PortableExportPolicy.ValidatePortabilityFee` rejects any non-zero fee or paid-tier gate. Candidate hosted quotas are not an approved price list.
+
 **Hosting and production infrastructure: $0 incremental recurring and $0 incremental one-time spend.** FamilyTree must remain runnable in a local or self-hosted mode with no mandatory paid managed services. Do not provision paid Azure/Cloudflare compute, databases, object storage, monitoring, CDN, hosted AI inference, managed email, or similar infrastructure without explicit advance owner approval of the particular service and amount.
 
 **Development and engineering tooling: separate, shared budget.** GitHub Actions, GitHub Code Quality, Copilot, security scanning, coding agents, developer subscriptions, and other engineering tools are development expenses, **not** FamilyTree hosting fees. Such expenses may be incurred within the owner's existing tools and entitlements and allocated across the projects that benefit. The user has authorized considering these costs amortized across projects, **not** an unlimited or unspecified new purchase. Before activating a new paid plan, enabling overage billing, or increasing a paid license/credit limit, present pricing and seek explicit owner approval.

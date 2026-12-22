@@ -7,6 +7,7 @@
 | Hosting/production | Cloud compute, hosted database, runtime storage, production monitoring, paid inference | $0 until explicitly approved otherwise; no overages |
 | Development tooling | GitHub Actions, Code Quality, Copilot, developer subscriptions, test services | Shared engineering expense; existing entitlements allowed, new paid changes require specific approval |
 | Local/self-hosted | .NET, Aspire, local SQLite, loopback OpenTelemetry | No managed hosting cost; user-supplied hardware/electricity are not represented as a cloud invoice |
+| Portability and deletion | GEDCOM or archive export, self-service account deletion | Always $0. Never an exit fee, paid-tier gate, or overage |
 | Domain/other existing shared items | Registrar, organization's existing utilities | Account separately as applicable; do not invent or reclassify charges as FamilyTree usage |
 
 ## Amortize engineering tools accurately

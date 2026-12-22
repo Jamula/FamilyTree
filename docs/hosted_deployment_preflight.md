@@ -96,6 +96,10 @@ The local self-hosted stack (`Dockerfile` + `compose.yaml`, documented in
 over dedicated named volumes (`familytree-data`, `familytree-backups`,
 `familytree-restore`) and an external read-only 32-byte key file.
 
+A local synthetic container drill is recorded in
+[self_hosted_local.md](self_hosted_local.md#observed-synthetic-evidence). It
+does not satisfy #109 or any hosted-release gate.
+
 The isolated `EncryptedLocalSnapshotStore` prototype
 ([encrypted_local_snapshot.md](encrypted_local_snapshot.md)) remains a
 development prototype and is not used by the Compose recovery workflow.
