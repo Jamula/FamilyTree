@@ -115,7 +115,15 @@ internal static class AuthorizedTreeExplorerHttpAssertions
                 "keyboard links have accessible names and visible edges are named in text");
             Check(body.Contains("name='above' type='number' min='0' max='8' value='4'", StringComparison.Ordinal) &&
                 body.Contains("name='below' type='number' min='0' max='8' value='4'", StringComparison.Ordinal) &&
-                body.Contains("tabindex='0'", StringComparison.Ordinal),
+                body.Contains("&amp;above=4&amp;below=4&amp;spouses=yes&amp;siblings=yes&amp;social=no", StringComparison.Ordinal) &&
+                body.Contains("id='social'", StringComparison.Ordinal) &&
+                body.Contains("value='no' selected", StringComparison.Ordinal) &&
+                body.Contains("tabindex='0'", StringComparison.Ordinal) &&
+                body.Contains("touch-action:pan-x pan-y pinch-zoom", StringComparison.Ordinal) &&
+                body.Contains("Arrow keys scroll the focused diagram.", StringComparison.Ordinal) &&
+                body.Contains("The visible people and relationship tables are the screen-reader alternative.", StringComparison.Ordinal) &&
+                body.Contains(">current center</text>", StringComparison.Ordinal) &&
+                !body.Contains("<script", StringComparison.OrdinalIgnoreCase),
                 "default depth and keyboard navigation rendered");
             var skip = body.IndexOf("<a class='skip' href='#visible-people'>Skip to visible people</a>", StringComparison.Ordinal);
             var diagram = body.IndexOf("<svg ", StringComparison.Ordinal);
@@ -192,8 +200,18 @@ internal static class AuthorizedTreeExplorerHttpAssertions
                 "edges or sibling links to people outside the projection are omitted from markup");
             using var denied = await client.GetAsync("/test-tree?center=" + hidden.Id);
             using var unknown = await client.GetAsync("/test-tree?center=" + Guid.NewGuid());
+            var deniedBody = await denied.Content.ReadAsStringAsync();
+            var unknownBody = await unknown.Content.ReadAsStringAsync();
+            var deniedHeaders = string.Join(" ", denied.Headers.Select(header =>
+                header.Key + "=" + string.Join(",", header.Value)));
+            var unknownHeaders = string.Join(" ", unknown.Headers.Select(header =>
+                header.Key + "=" + string.Join(",", header.Value)));
             Check(denied.StatusCode == HttpStatusCode.NotFound && unknown.StatusCode == denied.StatusCode &&
-                await denied.Content.ReadAsStringAsync() == await unknown.Content.ReadAsStringAsync(),
+                deniedBody == unknownBody && deniedHeaders == unknownHeaders &&
+                !deniedBody.Contains(hidden.Id.ToString(), StringComparison.Ordinal) &&
+                !deniedBody.Contains(hiddenEdge.Id.ToString(), StringComparison.Ordinal) &&
+                !deniedBody.Contains("Fictional Hidden", StringComparison.Ordinal) &&
+                !deniedHeaders.Contains(hidden.Id.ToString(), StringComparison.OrdinalIgnoreCase),
                 "forbidden and unknown centers have identical responses");
             await app.StopAsync();
         }

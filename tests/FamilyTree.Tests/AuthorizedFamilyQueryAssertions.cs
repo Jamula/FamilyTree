@@ -1,4 +1,5 @@
 using System.Runtime.CompilerServices;
+using System.Text.Json;
 using FamilyTree.Domain;
 
 internal static class AuthorizedFamilyQueryAssertions
@@ -13,10 +14,12 @@ internal static class AuthorizedFamilyQueryAssertions
         var hiddenMember = new Person(Guid.NewGuid(), "Ada Hidden");
         var otherTenant = new Person(Guid.NewGuid(), "Ada Other Family");
         var noFieldGrant = new Person(Guid.NewGuid(), "Ada Redacted");
-        var people = new[] { publicMember, hiddenMember, otherTenant, noFieldGrant };
+        var photoOnly = new Person(Guid.NewGuid(), "Synthetic Photo");
+        var named = new Person(Guid.NewGuid(), "Synthetic Named");
+        var people = new[] { publicMember, hiddenMember, otherTenant, noFieldGrant, photoOnly, named };
         var grants = new[] {
             new ScopedFamilyGrant(viewer, memberFamily, MembershipState.Active,
-                new HashSet<Guid> { publicMember.Id, noFieldGrant.Id },
+                new HashSet<Guid> { publicMember.Id, noFieldGrant.Id, photoOnly.Id, named.Id },
                 new HashSet<Guid>()),
             new ScopedFamilyGrant(viewer, otherFamily, MembershipState.Active,
                 new HashSet<Guid> { otherTenant.Id },
@@ -32,7 +35,12 @@ internal static class AuthorizedFamilyQueryAssertions
             new FamilyFieldGrant(viewer, memberFamily, hiddenMember.Id,
                 MembershipState.Active, new HashSet<ProfileField> { ProfileField.DisplayName }),
             new FamilyFieldGrant(viewer, memberFamily, otherTenant.Id,
-                MembershipState.Active, new HashSet<ProfileField> { ProfileField.DisplayName })
+                MembershipState.Active, new HashSet<ProfileField> { ProfileField.DisplayName }),
+            new FamilyFieldGrant(viewer, memberFamily, photoOnly.Id,
+                MembershipState.Active, new HashSet<ProfileField> { ProfileField.Photograph, ProfileField.Contact }),
+            new FamilyFieldGrant(viewer, memberFamily, named.Id,
+                MembershipState.Active, new HashSet<ProfileField> {
+                    ProfileField.DisplayName, ProfileField.Photograph, ProfileField.Contact })
         });
         var auth = new MembershipScopedAuthorization(memberFamily, grants);
         var result = AuthorizedFamilyQuery.SearchAsync(viewer, people, "Ada", auth, fields)
@@ -55,9 +63,33 @@ internal static class AuthorizedFamilyQueryAssertions
             .GetAwaiter().GetResult().Count == 0, "unknown principal denied");
         Check(AuthorizedFamilyQuery.GetAsync(viewer, hiddenMember.Id, people, auth, fields)
             .GetAwaiter().GetResult() is null &&
+              AuthorizedFamilyQuery.GetAsync(viewer, noFieldGrant.Id, people, auth, fields)
+            .GetAwaiter().GetResult() is null &&
+              AuthorizedFamilyQuery.GetAsync(viewer, photoOnly.Id, people, auth, fields)
+            .GetAwaiter().GetResult() is null &&
               AuthorizedFamilyQuery.GetAsync(viewer, Guid.NewGuid(), people, auth, fields)
             .GetAwaiter().GetResult() is null,
-            "hidden and unknown lookups return identical result");
+            "hidden, contact-only, photo-only, and unknown lookups return identical null");
+        var namedResult = AuthorizedFamilyQuery.GetAsync(viewer, named.Id, people, auth, fields)
+            .GetAwaiter().GetResult();
+        var namedJson = JsonSerializer.Serialize(namedResult);
+        Check(namedResult is not null && namedResult.PersonId == named.Id &&
+              namedResult.DisplayName == named.DisplayName &&
+              !namedJson.Contains("Photograph", StringComparison.Ordinal) &&
+              !namedJson.Contains("Contact", StringComparison.Ordinal) &&
+              !namedJson.Contains("IsLiving", StringComparison.Ordinal),
+            "display-name grant does not serialize media, contact, or living status");
+        Check(AuthorizedFamilyQuery.SearchAsync(viewer, people, "Synthetic", auth, fields)
+            .GetAwaiter().GetResult().Select(person => person.PersonId).ToHashSet()
+            .SetEquals(new[] { named.Id }),
+            "photo-only names are not searchable without a display-name grant");
+        Check(AuthorizedFamilyQuery.SearchAsync(viewer, people, "Photo", auth, fields)
+            .GetAwaiter().GetResult().Count == 0 &&
+              AuthorizedFamilyQuery.SearchAsync(viewer, people, "Hidden", auth, fields)
+            .GetAwaiter().GetResult().Count == 0 &&
+              AuthorizedFamilyQuery.SearchAsync(viewer, people, "Unknown", auth, fields)
+            .GetAwaiter().GetResult().Count == 0,
+            "denied and unknown searches are both empty");
         Check(AuthorizedFamilyQuery.SearchAsync(viewer, people, "A", auth, fields)
             .GetAwaiter().GetResult().Count == 0, "one-character enumeration denied");
         Check(AuthorizedFamilyQuery.SearchAsync(viewer, people, new string('x', 81), auth, fields)

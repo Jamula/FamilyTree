@@ -12,11 +12,11 @@ public sealed class GedcomAuthorizedPersonSlice
 {
     private const string IncompleteWarning =
         "Incomplete single-person, name-only projection and reconciliation; dates, events, sources, links and media are omitted. Not a backup or approval.";
-    private readonly PrivateTreeReadService _read;
+    private readonly SqliteTreeReadSource _source;
 
     public GedcomAuthorizedPersonSlice(SqliteTreeReadSource source)
     {
-        _read = new PrivateTreeReadService(source ?? throw new ArgumentNullException(nameof(source)));
+        _source = source ?? throw new ArgumentNullException(nameof(source));
     }
 
     public async Task<SyntheticGedcomExport?> ExportAsync(Guid verifiedViewer, Guid family,
@@ -58,9 +58,9 @@ public sealed class GedcomAuthorizedPersonSlice
     private async Task<AuthorizedTreeNode?> ReadAsync(Guid viewer, Guid family, Guid branch,
         Guid person, CancellationToken cancellationToken)
     {
-        var projection = await _read.GetAsync(viewer, family, branch, person,
-            new TreeOptions(), cancellationToken);
+        // Name-only preview and export must not walk the authorized neighborhood.
+        var summary = await _source.GetPersonAsync(viewer, family, branch, person, cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
-        return projection?.Nodes.SingleOrDefault(node => node.PersonId == person);
+        return summary is null ? null : new AuthorizedTreeNode(summary.PersonId, summary.DisplayName, 0);
     }
 }

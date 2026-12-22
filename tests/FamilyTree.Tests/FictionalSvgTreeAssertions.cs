@@ -24,8 +24,15 @@ internal static class FictionalSvgTreeAssertions
               !html.Contains("<script>", StringComparison.Ordinal),
             "SVG text and accessible attribute values encode markup");
         Check(html.Contains("tabindex='0'", StringComparison.Ordinal) &&
-              html.Contains("aria-label='Center on ", StringComparison.Ordinal),
-            "people are accessible keyboard recenter links");
+              html.Contains("aria-label='Center on ", StringComparison.Ordinal) &&
+              html.Contains("touch-action:pan-x pan-y pinch-zoom", StringComparison.Ordinal) &&
+              html.Contains("Arrow keys scroll the focused diagram.", StringComparison.Ordinal) &&
+              html.Contains("The visible people and relationship tables are the screen-reader alternative.",
+                  StringComparison.Ordinal) &&
+              html.Contains(">current center</text>", StringComparison.Ordinal) &&
+              !html.Contains("<script", StringComparison.OrdinalIgnoreCase) &&
+              !html.Contains("aria-hidden", StringComparison.Ordinal),
+            "diagram is keyboard focusable, pannable, and names the current center in text");
         Check(html.Contains("&amp;above=2", StringComparison.Ordinal) &&
               html.Contains("&amp;below=5", StringComparison.Ordinal) &&
               html.Contains("&amp;spouses=no", StringComparison.Ordinal) &&
@@ -67,6 +74,22 @@ internal static class FictionalSvgTreeAssertions
         Check(FictionalSvgTree.Render(inferredTree, new TreeOptions(0, 0))
               .Contains("stroke-dasharray='3 4'", StringComparison.Ordinal),
             "authorized inferred siblings are connected when parents are hidden by depth");
+        var hidden = new Person(Guid.NewGuid(), "Synthetic hidden relative");
+        var hiddenEdge = Relationship.Create(center.Id, hidden.Id, RelationKind.Parent);
+        var hiddenSocial = Relationship.Create(center.Id, child.Id, RelationKind.Friend);
+        var leaked = new PersonTreeProjection(center.Id,
+            [new PersonTreeNode(center, 0), new PersonTreeNode(child, 1)],
+            [hiddenEdge, hiddenSocial],
+            [new InferredSiblingConnection(hidden.Id, center.Id)]);
+        var leakedHtml = FictionalSvgTree.Render(leaked, new TreeOptions(1, 1, true, true, false));
+        Check(!leakedHtml.Contains(hidden.Id.ToString(), StringComparison.Ordinal) &&
+              !leakedHtml.Contains(hiddenEdge.Id.ToString(), StringComparison.Ordinal) &&
+              !leakedHtml.Contains(hiddenSocial.Id.ToString(), StringComparison.Ordinal) &&
+              !leakedHtml.Contains("Synthetic hidden relative", StringComparison.Ordinal) &&
+              !leakedHtml.Contains("Friend connection", StringComparison.Ordinal) &&
+              !leakedHtml.Contains("aria-hidden", StringComparison.Ordinal) &&
+              !leakedHtml.Contains("visually-hidden", StringComparison.Ordinal),
+            "hidden edges are omitted from SVG titles and markup, not visually hidden");
         Check(FictionalSvgTree.Render(null, options).Contains(
             "No fictional people available", StringComparison.Ordinal),
             "absent synthetic projection has safe empty state");

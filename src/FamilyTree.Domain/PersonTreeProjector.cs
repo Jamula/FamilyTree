@@ -132,6 +132,53 @@ public static class PersonTreeProjector
         Traverse(parentsOf, options.GenerationsAbove, above: true);
         Traverse(childrenOf, options.GenerationsBelow, above: false);
 
+        // Ancestor distance uses only authorized parent edges. A longer path must
+        // not be shortened by a spouse, sibling, or social toggle.
+        var beyondAncestors = new HashSet<Guid>();
+        var ancestorFrontier = new HashSet<Guid> { centerPersonId };
+        var seenAncestors = new HashSet<Guid> { centerPersonId };
+        for (var depth = 1; ancestorFrontier.Count > 0; depth++)
+        {
+            var nextAncestors = new HashSet<Guid>();
+            foreach (var personId in ancestorFrontier)
+            {
+                if (!parentsOf.TryGetValue(personId, out var ancestorIds))
+                    continue;
+                foreach (var ancestor in ancestorIds.Where(seenAncestors.Add))
+                {
+                    if (depth > options.GenerationsAbove)
+                        beyondAncestors.Add(ancestor);
+                    nextAncestors.Add(ancestor);
+                }
+            }
+            ancestorFrontier = nextAncestors;
+        }
+
+        // Descendant distance uses only authorized parent edges. A longer path
+        // must not be shortened by a spouse, sibling, or social toggle.
+        var beyondDescendants = new HashSet<Guid>();
+        var descendantFrontier = new HashSet<Guid> { centerPersonId };
+        var seenDescendants = new HashSet<Guid> { centerPersonId };
+        for (var depth = 1; descendantFrontier.Count > 0; depth++)
+        {
+            var nextDescendants = new HashSet<Guid>();
+            foreach (var personId in descendantFrontier)
+            {
+                if (!childrenOf.TryGetValue(personId, out var childIds))
+                    continue;
+                foreach (var child in childIds.Where(seenDescendants.Add))
+                {
+                    if (depth > options.GenerationsBelow)
+                        beyondDescendants.Add(child);
+                    nextDescendants.Add(child);
+                }
+            }
+            descendantFrontier = nextDescendants;
+        }
+
+        bool OutsideRequestedDepth(Guid personId) =>
+            beyondAncestors.Contains(personId) || beyondDescendants.Contains(personId);
+
         var inferredSiblings = new HashSet<(Guid, Guid)>();
         if (options.SiblingBranches)
         {
@@ -139,7 +186,8 @@ public static class PersonTreeProjector
             {
                 if (explicitSiblingsOf.TryGetValue(personId, out var explicitNeighbors))
                     foreach (var sibling in explicitNeighbors)
-                        included.TryAdd(sibling, generation);
+                        if (!OutsideRequestedDepth(sibling))
+                            included.TryAdd(sibling, generation);
 
                 if (!parentsOf.TryGetValue(personId, out var parents))
                     continue;
@@ -148,8 +196,13 @@ public static class PersonTreeProjector
                 {
                     if (!childrenOf.TryGetValue(parent, out var children))
                         continue;
-                    foreach (var sibling in children.Where(sibling => sibling != personId))
+                    foreach (var sibling in children)
                     {
+                        // The linking parent stays undisclosed when that parent is
+                        // outside the requested ancestor depth.
+                        if (sibling == personId || sibling == parent ||
+                            OutsideRequestedDepth(sibling))
+                            continue;
                         included.TryAdd(sibling, generation);
                         var pair = OrderedPair(personId, sibling);
                         if (!explicitSiblingPairs.Contains(pair))
@@ -163,7 +216,8 @@ public static class PersonTreeProjector
             foreach (var (personId, generation) in included.ToArray())
                 if (spousesOf.TryGetValue(personId, out var partners))
                     foreach (var partner in partners)
-                        included.TryAdd(partner, generation);
+                        if (!OutsideRequestedDepth(partner))
+                            included.TryAdd(partner, generation);
 
         if (options.SocialConnections)
         {
@@ -171,8 +225,14 @@ public static class PersonTreeProjector
             foreach (var (personId, generation) in included.ToArray())
                 if (socialOf.TryGetValue(personId, out var acquaintances))
                     foreach (var acquaintance in acquaintances)
-                        included.TryAdd(acquaintance, generation);
+                        if (!OutsideRequestedDepth(acquaintance))
+                            included.TryAdd(acquaintance, generation);
         }
+
+        foreach (var personId in beyondAncestors)
+            included.Remove(personId);
+        foreach (var personId in beyondDescendants)
+            included.Remove(personId);
 
         var nodes = included.Select(x => new PersonTreeNode(byId[x.Key], x.Value))
             .OrderBy(x => x.Generation).ThenBy(x => x.Person.DisplayName, StringComparer.Ordinal)
@@ -180,17 +240,21 @@ public static class PersonTreeProjector
 
         var permittedLinks = allowedEdges
             .Where(e => included.ContainsKey(e.FromPersonId) && included.ContainsKey(e.ToPersonId))
+            .Where(e => !OutsideRequestedDepth(e.FromPersonId) &&
+                !OutsideRequestedDepth(e.ToPersonId))
             .Where(e => e.Kind switch
             {
+                RelationKind.Parent => true,
                 RelationKind.Spouse or RelationKind.Partner => options.Spouses,
                 RelationKind.Sibling => options.SiblingBranches,
                 RelationKind.Friend or RelationKind.Neighbor or RelationKind.Mentor or RelationKind.Other
                     => options.SocialConnections,
-                _ => true
+                _ => false
             }).ToArray();
 
         var inferred = inferredSiblings
-            .Where(pair => included.ContainsKey(pair.Item1) && included.ContainsKey(pair.Item2))
+            .Where(pair => included.ContainsKey(pair.Item1) && included.ContainsKey(pair.Item2) &&
+                !OutsideRequestedDepth(pair.Item1) && !OutsideRequestedDepth(pair.Item2))
             .Select(pair => new InferredSiblingConnection(pair.Item1, pair.Item2))
             .OrderBy(pair => pair.FirstPersonId)
             .ThenBy(pair => pair.SecondPersonId)

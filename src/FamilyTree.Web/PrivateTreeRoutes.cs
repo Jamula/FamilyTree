@@ -24,7 +24,7 @@ public static class PrivateTreeRoutes
     [
         "__RequestVerificationToken", "action", "familyId", "branchId",
         "query", "centerId", "above", "below", "spouses", "siblings", "social",
-        "membershipAction", "targetId", "confirmRevoke",
+        "membershipAction", "targetId", "confirmRevoke", "confirmPromote",
         "displayName", "isLiving", "proposalId", "decision",
         "fromPersonId", "toPersonId", "relationKind", "associationCategory",
         "citation", "relationLabel", "startDate", "endDate",
@@ -209,19 +209,25 @@ public static class PrivateTreeRoutes
                 var tree = await api.ReadTreeAsync(context, familyId, branchId,
                     centerId, context.RequestAborted,
                     above.Value, below.Value, spouses.Value, siblings.Value, social.Value);
-                if (tree.Kind == PrivateTreeApiResultKind.Success && tree.Value is not null)
+                var accepted = tree.Kind == PrivateTreeApiResultKind.Success &&
+                    tree.Value is { } projection &&
+                    projection.CenterPersonId == centerId &&
+                    projection.Nodes.Any(node => node.PersonId == centerId);
+                if (accepted)
                     SetViewCookie(context, new SavedTreeView(familyId, branchId, centerId,
                         above.Value, below.Value, spouses.Value, siblings.Value, social.Value));
+                else if (tree.Kind == PrivateTreeApiResultKind.NotFound)
+                    ClearViewCookieIfStoredCenter(context, centerId);
                 return Results.Content(RenderWorkspace(status, antiforgeryToken,
                     familyId, branchId, null, null, above.Value, below.Value,
-                    tree.Kind != PrivateTreeApiResultKind.Success,
-                    tree.Value, spouses: spouses.Value, siblings: siblings.Value,
+                    !accepted, accepted ? tree.Value : null,
+                    spouses: spouses.Value, siblings: siblings.Value,
                     social: social.Value),
                     "text/html; charset=utf-8");
             case "membership":
                 if (!HasShape(form, ["__RequestVerificationToken", "action", "familyId",
                         "branchId", "above", "below", "membershipAction", "targetId"],
-                        "confirmRevoke"))
+                        "confirmRevoke", "confirmPromote"))
                     return Results.BadRequest();
                 if (!Single(form, "membershipAction", out var membershipActionText) ||
                     !TryReadMembershipAction(membershipActionText, out var membershipAction) ||
@@ -231,7 +237,12 @@ public static class PrivateTreeRoutes
                     (!Single(form, "confirmRevoke", out var revokeConfirmed) ||
                      revokeConfirmed != "true") ||
                     membershipAction != PrivateTreeMembershipAction.RevokeMember &&
-                    form.ContainsKey("confirmRevoke"))
+                    form.ContainsKey("confirmRevoke") ||
+                    membershipAction == PrivateTreeMembershipAction.PromoteAdministrator &&
+                    (!Single(form, "confirmPromote", out var promoteConfirmed) ||
+                     promoteConfirmed != "true") ||
+                    membershipAction != PrivateTreeMembershipAction.PromoteAdministrator &&
+                    form.ContainsKey("confirmPromote"))
                     return Results.BadRequest();
                 if (!status.SupportsMembership(membershipAction))
                     return Results.Content(RenderWorkspace(status, antiforgeryToken,
@@ -917,7 +928,9 @@ public static class PrivateTreeRoutes
                 .Append(focusCenter ? " autofocus" : "")
                 .Append(">Current center: ")
                 .Append(WebUtility.HtmlEncode(centerNode.DisplayName))
-                .Append(". This diagram has no person links. Use Tab or a tap on a Center on button to recenter.</p>");
+                .Append(". This diagram has no person links. Arrow keys scroll the focused diagram. ")
+                .Append("The visible people and relationship tables are the screen-reader alternative. ")
+                .Append("Use Tab or a tap on a Center on button to recenter.</p>");
         html.Append("<a class='skip' href='#visible-people'>Skip to visible people</a>");
         html.Append(FictionalSvgTree.Render(graph, options, "/private", false,
             recenterLinks: false));
@@ -926,7 +939,8 @@ public static class PrivateTreeRoutes
         AppendHidden(html, "action", "tree");
         AppendHidden(html, "familyId", familyId.ToString("D"));
         AppendHidden(html, "branchId", branchId.ToString("D"));
-        AppendHidden(html, "centerId", tree.CenterPersonId.ToString("D"));
+        if (centerNode is not null)
+            AppendHidden(html, "centerId", centerNode.PersonId.ToString("D"));
         AppendDepthSelect(html, "above", "Generations above", above);
         AppendDepthSelect(html, "below", "Generations below", below);
         AppendDisplayToggles(html, spouses, siblings, social, "tree");
@@ -969,18 +983,24 @@ public static class PrivateTreeRoutes
         var wrote = false;
         foreach (var edge in edges)
         {
+            if (!names.TryGetValue(edge.FromPersonId, out var from) ||
+                !names.TryGetValue(edge.ToPersonId, out var to))
+                continue;
             wrote = true;
             html.Append("<tr><td>").Append(edge.Kind)
-                .Append("</td><td>").Append(WebUtility.HtmlEncode(names[edge.FromPersonId]))
-                .Append("</td><td>").Append(WebUtility.HtmlEncode(names[edge.ToPersonId]))
+                .Append("</td><td>").Append(WebUtility.HtmlEncode(from))
+                .Append("</td><td>").Append(WebUtility.HtmlEncode(to))
                 .Append("</td></tr>");
         }
         foreach (var connection in siblingConnections)
         {
+            if (!names.TryGetValue(connection.FirstPersonId, out var first) ||
+                !names.TryGetValue(connection.SecondPersonId, out var second))
+                continue;
             wrote = true;
             html.Append("<tr><td>Inferred sibling</td><td>")
-                .Append(WebUtility.HtmlEncode(names[connection.FirstPersonId]))
-                .Append("</td><td>").Append(WebUtility.HtmlEncode(names[connection.SecondPersonId]))
+                .Append(WebUtility.HtmlEncode(first))
+                .Append("</td><td>").Append(WebUtility.HtmlEncode(second))
                 .Append("</td></tr>");
         }
         if (!wrote)
@@ -1525,6 +1545,9 @@ public static class PrivateTreeRoutes
         if (supportedActions.Contains(PrivateTreeMembershipAction.ApproveMember))
             AppendMembershipForm(html, token, "approve", "Approve member",
                 "Member ID", familyId, branchId, above, below, spouses, siblings, social);
+        if (supportedActions.Contains(PrivateTreeMembershipAction.PromoteAdministrator))
+            AppendMembershipForm(html, token, "promote", "Promote administrator",
+                "Member ID", familyId, branchId, above, below, spouses, siblings, social);
         if (supportedActions.Contains(PrivateTreeMembershipAction.RevokeMember))
             AppendMembershipForm(html, token, "revoke", "Revoke member",
                 "Member ID", familyId, branchId, above, below, spouses, siblings, social);
@@ -1584,6 +1607,8 @@ public static class PrivateTreeRoutes
             .Append("' name='targetId' type='text' inputmode='text' autocomplete='off' required>");
         if (action == "revoke")
             html.Append("<label><input name='confirmRevoke' type='checkbox' value='true' required>Confirm revocation</label>");
+        if (action == "promote")
+            html.Append("<label><input name='confirmPromote' type='checkbox' value='true' required>Confirm administrator promotion</label>");
         html
             .Append("<button type='submit'>").Append(buttonLabel).Append("</button></form>");
     }
@@ -1613,8 +1638,10 @@ public static class PrivateTreeRoutes
             .Append("a{display:inline-flex;align-items:center;min-height:44px;padding:0 .25rem}")
             .Append("table{width:100%;border-collapse:collapse}th,td{padding:.55rem;text-align:left;border-bottom:1px solid #aaa}")
             .Append("caption{text-align:left;margin:.5rem 0}")
-            .Append("a:focus-visible,button:focus-visible,input:focus-visible,select:focus-visible")
+            .Append("a:focus-visible,button:focus-visible,input:focus-visible,select:focus-visible,")
+            .Append(".tree-scroll:focus")
             .Append("{outline:3px solid #185abc;outline-offset:3px}")
+            .Append(".tree-scroll{touch-action:pan-x pan-y pinch-zoom}")
             .Append("#current-center:focus{outline:3px solid #185abc;outline-offset:3px}")
             .Append(".skip{position:absolute;left:-10000px}.skip:focus{position:static}")
             .Append("</style></head><body><a class='skip' href='#main-content'>Skip to main content</a><main id='main-content' tabindex='-1'>");
@@ -1811,6 +1838,12 @@ public static class PrivateTreeRoutes
             ClearViewCookie(context);
     }
 
+    private static void ClearViewCookieIfStoredCenter(HttpContext context, Guid rejectedCenter)
+    {
+        if (TryReadViewCookie(context, out var saved) && saved.CenterId == rejectedCenter)
+            ClearViewCookie(context);
+    }
+
     private static bool HasShape(
         IFormCollection form, string[] required, params string[] optional) =>
         required.All(form.ContainsKey) &&
@@ -1836,6 +1869,7 @@ public static class PrivateTreeRoutes
             "invite" => PrivateTreeMembershipAction.Invite,
             "accept" => PrivateTreeMembershipAction.AcceptInvitation,
             "approve" => PrivateTreeMembershipAction.ApproveMember,
+            "promote" => PrivateTreeMembershipAction.PromoteAdministrator,
             "revoke" => PrivateTreeMembershipAction.RevokeMember,
             _ => (PrivateTreeMembershipAction)(-1)
         };

@@ -1,8 +1,10 @@
+using System.Diagnostics;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
 using FamilyTree.Domain;
+using FamilyTree.ServiceDefaults;
 
 namespace FamilyTree.Web;
 
@@ -38,6 +40,7 @@ public enum PrivateTreeMembershipAction
     Invite,
     AcceptInvitation,
     ApproveMember,
+    PromoteAdministrator,
     RevokeMember
 }
 
@@ -245,6 +248,33 @@ public sealed class PrivateTreeApiClient(HttpClient http, PrivateTreeModeOptions
         int above = 4, int below = 4,
         bool spouses = true, bool siblings = true, bool social = false)
     {
+        var timer = Stopwatch.StartNew();
+        using var activity = FamilyTelemetry.StartWorkflow(FamilyWorkload.GraphTraversal);
+        var outcome = FamilyOutcome.Failed;
+        try
+        {
+            var result = await ReadTreeCoreAsync(context, familyId, branchId, centerId,
+                cancellationToken, above, below, spouses, siblings, social);
+            outcome = result.Kind switch
+            {
+                PrivateTreeApiResultKind.Success => FamilyOutcome.Allowed,
+                PrivateTreeApiResultKind.NotFound => FamilyOutcome.Denied,
+                _ => FamilyOutcome.Failed
+            };
+            return result;
+        }
+        finally
+        {
+            FamilyTelemetry.CompleteWorkflowSpan(activity, outcome);
+            FamilyTelemetry.RecordWorkflow(FamilyWorkload.GraphTraversal, outcome, timer.Elapsed);
+        }
+    }
+
+    private async Task<PrivateTreeApiResult<AuthorizedTreeProjection>> ReadTreeCoreAsync(
+        HttpContext context, Guid familyId, Guid branchId, Guid centerId,
+        CancellationToken cancellationToken,
+        int above, int below, bool spouses, bool siblings, bool social)
+    {
         if (!CanConnect(context) || familyId == Guid.Empty || branchId == Guid.Empty ||
             centerId == Guid.Empty || above is < 0 or > 8 || below is < 0 or > 8)
             return Unavailable<AuthorizedTreeProjection>();
@@ -257,7 +287,9 @@ public sealed class PrivateTreeApiClient(HttpClient http, PrivateTreeModeOptions
         using var response = await SendGetSafeAsync(path, GetSessionCookie(context), cancellationToken);
         if (response is null)
             return Unavailable<AuthorizedTreeProjection>();
-        if (response.StatusCode == HttpStatusCode.NotFound)
+        // Unknown and forbidden centers are the same result. Do not read a
+        // denial body; it must not become a projection, name, or identifier.
+        if (response.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.Forbidden)
             return NotFound<AuthorizedTreeProjection>();
         if (response.StatusCode != HttpStatusCode.OK)
             return Unavailable<AuthorizedTreeProjection>();
@@ -290,6 +322,8 @@ public sealed class PrivateTreeApiClient(HttpClient http, PrivateTreeModeOptions
                 (HttpMethod.Post, $"api/v1/families/{familyId:D}/invitations/{targetId:D}/accept", null),
             PrivateTreeMembershipAction.ApproveMember =>
                 (HttpMethod.Post, $"api/v1/families/{familyId:D}/members/{targetId:D}/approve", null),
+            PrivateTreeMembershipAction.PromoteAdministrator =>
+                (HttpMethod.Post, $"api/v1/families/{familyId:D}/members/{targetId:D}/promote", null),
             _ =>
                 (HttpMethod.Delete, $"api/v1/families/{familyId:D}/members/{targetId:D}", null)
         };
@@ -661,6 +695,7 @@ public sealed class PrivateTreeApiClient(HttpClient http, PrivateTreeModeOptions
                 "invite" => PrivateTreeMembershipAction.Invite,
                 "accept" => PrivateTreeMembershipAction.AcceptInvitation,
                 "approve" => PrivateTreeMembershipAction.ApproveMember,
+                "promote" => PrivateTreeMembershipAction.PromoteAdministrator,
                 "revoke" => PrivateTreeMembershipAction.RevokeMember,
                 _ => (PrivateTreeMembershipAction?)null
             });

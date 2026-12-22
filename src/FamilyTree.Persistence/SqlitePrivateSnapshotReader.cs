@@ -77,14 +77,14 @@ public sealed partial class SqliteFamilyStore
                 [centerPerson], [], [singleGrant], singleFields);
         }
 
-        // Bound hop distance by requested tree reach so narrow projections never materialize distant nodes.
-        var maxHops = Math.Max(options.GenerationsAbove, options.GenerationsBelow) +
-            (options.SiblingBranches ? 2 : 0) +
-            (options.Spouses ? 1 : 0) +
-            (options.SocialConnections ? 1 : 0);
-        var adjacency = new Dictionary<Guid, List<Guid>>();
+        // Parent and child edges are loaded before any shortcut hop cap. A depth-0
+        // social edge must not hide the longer parent path that classifies that
+        // person as beyond the requested generation. The projector applies depth.
+        var parentAdjacency = new Dictionary<Guid, List<Guid>>();
+        var shortcutAdjacency = new Dictionary<Guid, List<Guid>>();
         foreach (var link in candidateLinks)
         {
+            var adjacency = link.Kind == RelationKind.Parent ? parentAdjacency : shortcutAdjacency;
             if (!adjacency.TryGetValue(link.FromPersonId, out var fromNeighbors))
                 adjacency[link.FromPersonId] = fromNeighbors = [];
             fromNeighbors.Add(link.ToPersonId);
@@ -94,18 +94,43 @@ public sealed partial class SqliteFamilyStore
         }
 
         var reachable = new HashSet<Guid> { center };
-        var frontier = new Queue<(Guid Id, int Depth)>();
-        frontier.Enqueue((center, 0));
-        while (frontier.Count > 0 && reachable.Count < MaxSnapshotPeople)
+        var parentFrontier = new Queue<Guid>();
+        parentFrontier.Enqueue(center);
+        while (parentFrontier.Count > 0 && reachable.Count < MaxSnapshotPeople)
         {
-            var (current, depth) = frontier.Dequeue();
-            if (depth >= maxHops || !adjacency.TryGetValue(current, out var neighbors))
+            var current = parentFrontier.Dequeue();
+            if (!parentAdjacency.TryGetValue(current, out var parents))
                 continue;
-            foreach (var neighbor in neighbors.Where(reachable.Add))
+            foreach (var neighbor in parents.Where(reachable.Add))
             {
-                frontier.Enqueue((neighbor, depth + 1));
+                parentFrontier.Enqueue(neighbor);
                 if (reachable.Count >= MaxSnapshotPeople)
                     break;
+            }
+        }
+
+        var shortcutHops = Math.Max(options.GenerationsAbove, options.GenerationsBelow) +
+            (options.SiblingBranches ? 2 : 0) +
+            (options.Spouses ? 1 : 0) +
+            (options.SocialConnections ? 1 : 0);
+        if (shortcutHops > 0 && reachable.Count < MaxSnapshotPeople)
+        {
+            var shortcutSeen = new HashSet<Guid>(reachable);
+            var frontier = new Queue<(Guid Id, int Depth)>();
+            foreach (var id in reachable)
+                frontier.Enqueue((id, 0));
+            while (frontier.Count > 0 && reachable.Count < MaxSnapshotPeople)
+            {
+                var (current, depth) = frontier.Dequeue();
+                if (depth >= shortcutHops || !shortcutAdjacency.TryGetValue(current, out var neighbors))
+                    continue;
+                foreach (var neighbor in neighbors.Where(shortcutSeen.Add))
+                {
+                    reachable.Add(neighbor);
+                    frontier.Enqueue((neighbor, depth + 1));
+                    if (reachable.Count >= MaxSnapshotPeople)
+                        break;
+                }
             }
         }
 
@@ -195,6 +220,8 @@ public sealed partial class SqliteFamilyStore
         if (visiblePeople.Count == 0)
             return null;
 
+        // Unreadable approved metadata must fail the export. Defaulting a missing
+        // pedigree to birth would relabel an adoptive or foster link.
         var pedigreeByRelId = LoadBranchGedcomPedigreesInTx(con, tx, family, branch);
         var exportLinks = new List<GedcomExportRelationship>();
         var authorizedLinkIds = new HashSet<Guid>();
@@ -227,9 +254,13 @@ public sealed partial class SqliteFamilyStore
 
         var branchGrant = new BranchVisibilityGrant(
             viewer, family, branch, MembershipState.Active, authorizedPersonIds, authorizedLinkIds);
-        var fieldGrants = authorizedPersonIds
-            .Select(id => new FamilyFieldGrant(
-                viewer, family, id, MembershipState.Active,
+        // Person and display-name visibility do not authorize dates, life events,
+        // citations, sources, or minor details. Those facts stay omitted until a
+        // persisted field grant exists. IsMinor is left unknown-denied by not
+        // copying event facts that the exporter would otherwise release.
+        var fieldGrants = visiblePeople
+            .Select(person => new FamilyFieldGrant(
+                viewer, family, person.Person.Id, MembershipState.Active,
                 new HashSet<ProfileField> { ProfileField.DisplayName }))
             .ToArray();
         tx.Commit();
@@ -578,6 +609,13 @@ public sealed partial class SqliteFamilyStore
                     .Select(p => p.Link).ToList()
                 : [];
         }
+
+        // Missing relationship storage yields no links; it must not throw.
+        if (Scalar<long>(con, tx, """
+                SELECT COUNT(*) FROM sqlite_master
+                WHERE type='table' AND name='relationships';
+                """) != 1)
+            return [];
 
         var pedigrees = LoadBranchGedcomPedigreesInTx(con, tx, family, branch);
         return ReadBranchGedcomLegacyLinksInTx(con, tx, family, branch, viewer, pedigrees, cancellationToken);
