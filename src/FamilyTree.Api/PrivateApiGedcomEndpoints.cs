@@ -108,18 +108,10 @@ internal static class PrivateApiGedcomEndpoints
                         if (request is null || request.RecipientPrincipalId == Guid.Empty)
                             return Results.StatusCode(StatusCodes.Status404NotFound);
                         var timer = Stopwatch.StartNew();
-                        try
-                        {
-                            families.GrantLegacyGedcomRelationshipVisibility(familyId, branchId,
-                                principalId, request.RecipientPrincipalId, relationshipId);
-                            FamilyTelemetry.RecordAuthorizationDecision(true, timer.Elapsed);
-                            return Results.NoContent();
-                        }
-                        catch
-                        {
-                            FamilyTelemetry.RecordAuthorizationDecision(false, timer.Elapsed);
-                            throw;
-                        }
+                        families.GrantLegacyGedcomRelationshipVisibility(familyId, branchId,
+                            principalId, request.RecipientPrincipalId, relationshipId);
+                        FamilyTelemetry.RecordAuthorizationDecision(true, timer.Elapsed);
+                        return Results.NoContent();
                     })).WithMetadata(PrivateApiBoundary.EnabledPrivateEndpoint.Instance);
 
         app.MapDelete($"{gedcomPath}/relationships/{{relationshipId:guid}}/visibility/{{recipientId:guid}}",
@@ -130,18 +122,10 @@ internal static class PrivateApiGedcomEndpoints
                     context, providers, membership, antiforgery, principalId =>
                     {
                         var timer = Stopwatch.StartNew();
-                        try
-                        {
-                            families.RevokeLegacyGedcomRelationshipVisibility(familyId, branchId,
-                                principalId, recipientId, relationshipId);
-                            FamilyTelemetry.RecordAuthorizationDecision(true, timer.Elapsed);
-                            return Task.FromResult(Results.NoContent());
-                        }
-                        catch
-                        {
-                            FamilyTelemetry.RecordAuthorizationDecision(false, timer.Elapsed);
-                            throw;
-                        }
+                        families.RevokeLegacyGedcomRelationshipVisibility(familyId, branchId,
+                            principalId, recipientId, relationshipId);
+                        FamilyTelemetry.RecordAuthorizationDecision(true, timer.Elapsed);
+                        return Task.FromResult(Results.NoContent());
                     })).WithMetadata(PrivateApiBoundary.EnabledPrivateEndpoint.Instance);
 
         app.MapPost($"{gedcomPath}/import/preview",
@@ -162,18 +146,8 @@ internal static class PrivateApiGedcomEndpoints
 
                         var timer = Stopwatch.StartNew();
                         using var activity = FamilyTelemetry.StartWorkflow(FamilyWorkload.GedcomImport);
-                        GedcomImportPreviewResult preview;
-                        try
-                        {
-                            preview = GedcomInteroperability.PreviewText(
-                                request.GedcomText, candidates, context.RequestAborted);
-                        }
-                        catch (Exception ex)
-                        {
-                            RecordClassifiedGedcomException(
-                                activity, FamilyWorkload.GedcomImport, ex, timer.Elapsed);
-                            throw;
-                        }
+                        var preview = GedcomInteroperability.PreviewText(
+                            request.GedcomText, candidates, context.RequestAborted);
 
                         if (!preview.Valid || preview.Document is null)
                         {
@@ -326,11 +300,6 @@ internal static class PrivateApiGedcomEndpoints
                             throw;
                         }
                         catch (Exception ex) when (ex is InvalidOperationException or ArgumentException or InvalidDataException)
-                        {
-                            RecordModerationTelemetry(activity, ModerationOutcome.Failed, timer.Elapsed, 0);
-                            throw;
-                        }
-                        catch (Exception)
                         {
                             RecordModerationTelemetry(activity, ModerationOutcome.Failed, timer.Elapsed, 0);
                             throw;
@@ -811,70 +780,22 @@ internal static class PrivateApiGedcomEndpoints
     private static bool ContainsSensitiveEcho(string value) =>
         ContainsSensitiveLocator(value) || ContainsContactInfo(value) || ContainsRawGedcomLine(value);
 
-    private static bool ContainsSensitiveLocator(string value)
-    {
-        if (value.Contains("://", StringComparison.OrdinalIgnoreCase) ||
-            value.Contains('\\') ||
-            value.Contains("..", StringComparison.Ordinal) ||
-            value.Contains("www.", StringComparison.OrdinalIgnoreCase))
-            return true;
-        for (var i = 0; i < value.Length - 2; i++)
-        {
-            if (char.IsAsciiLetter(value[i]) && value[i + 1] == ':' &&
-                (value[i + 2] == '\\' || value[i + 2] == '/'))
-                return true;
-        }
-        if (!value.Contains('/'))
-            return false;
-        if (value.StartsWith('/') ||
-            value.Contains("/etc/", StringComparison.Ordinal) ||
-            value.Contains("/home/", StringComparison.Ordinal) ||
-            value.Contains("/var/", StringComparison.Ordinal) ||
-            value.Contains("/tmp/", StringComparison.Ordinal) ||
-            value.Contains("/Users/", StringComparison.Ordinal) ||
-            value.Contains("/media/", StringComparison.Ordinal))
-            return true;
-        var slash = value.LastIndexOf('/');
-        var dot = value.LastIndexOf('.');
-        if (dot <= slash || dot >= value.Length - 1)
-            return false;
-        var extensionLength = value.Length - dot - 1;
-        return extensionLength is >= 1 and <= 5 && value[(dot + 1)..].All(char.IsAsciiLetter);
-    }
+    private static bool ContainsSensitiveLocator(string value) =>
+        value.Contains("://", StringComparison.OrdinalIgnoreCase) ||
+        value.Contains('\\') ||
+        value.Contains("..", StringComparison.Ordinal) ||
+        value.Contains("www.", StringComparison.OrdinalIgnoreCase) ||
+        value.Contains('/');
 
     private static bool ContainsContactInfo(string value)
     {
         if (value.Contains('@'))
             return true;
-        for (var i = 0; i < value.Length - 4; i++)
-        {
-            if (value[i] == '(' && value[i + 4] == ')' &&
-                char.IsDigit(value[i + 1]) && char.IsDigit(value[i + 2]) && char.IsDigit(value[i + 3]))
-                return true;
-        }
-        if (value.Contains('+'))
-        {
-            var digits = 0;
-            foreach (var ch in value)
-            {
-                if (char.IsDigit(ch))
-                    digits++;
-            }
-            if (digits >= 8)
-                return true;
-        }
-        var run = 0;
+        var digits = 0;
         foreach (var ch in value)
         {
-            if (char.IsDigit(ch))
-            {
-                if (++run >= 10)
-                    return true;
-            }
-            else
-            {
-                run = 0;
-            }
+            if (char.IsDigit(ch) && ++digits >= 7)
+                return true;
         }
         return false;
     }
