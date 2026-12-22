@@ -40,6 +40,8 @@ regardless of filename, including flow mappings at the jobs root or individual
 jobs and folded `uses` scalars. Flow comments are ignored without altering
 quoted content. Quoted Unicode escapes are decoded; continuation values are
 inspected and caller-position anchors or unresolved references fail closed.
+Flow and block mapping keys also decode quoted escapes, including whole-document
+flow mappings; duplicate decoded keys fail closed.
 
 | Caller | Checked-in state |
 |---|---|

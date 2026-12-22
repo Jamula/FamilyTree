@@ -295,9 +295,11 @@ function flowFields(raw) {
   const result = new Map();
   for (const entry of fields) {
     if (!entry.trim()) continue;
-    const match = /^\s*(?:"([^"]+)"|'([^']+)'|([A-Za-z0-9_.-]+))\s*:\s*(.*?)\s*$/.exec(entry);
+    const match = /^\s*(?:"((?:\\.|[^"\\])*)"|'((?:''|[^'])*)'|([A-Za-z0-9_.-]+))\s*:\s*(.*?)\s*$/.exec(entry);
     if (!match) return null;
-    const key = match[1] ?? match[2] ?? match[3];
+    const key = match[1] !== undefined ? decodeQuotedScalar(`"${match[1]}"`) :
+      match[2] !== undefined ? decodeQuotedScalar(`'${match[2]}'`) : match[3];
+    if (key === INVALID_YAML) return null;
     if (result.has(key)) return null;
     result.set(key, match[4]);
   }
@@ -364,6 +366,21 @@ function continuedScalar(lines, index, indent) {
 function callsSoftwareFactory(text) {
   const keys = [];
   const lines = text.split(/\r?\n/);
+  const significant = lines.findIndex(line => line.trim() && !line.trim().startsWith('#') &&
+    !/^\s*(?:---|\.\.\.)(?:\s+#.*)?\s*$/.test(line));
+  if (significant !== -1 && lines[significant].trim().startsWith('{')) {
+    const fields = flowFields(flowText(lines, significant, /^ */.exec(lines[significant])[0].length));
+    if (!fields) return true;
+    const jobs = fields.get('jobs');
+    if (jobs === undefined) return false;
+    if (yamlNodeProperty(jobs)) return true;
+    const jobFields = flowFields(jobs);
+    if (!jobFields) return true;
+    for (const job of jobFields.values()) {
+      if (yamlNodeProperty(job) || (job.trim().startsWith('{') && flowJobCaller(job) !== false)) return true;
+    }
+    return false;
+  }
   const rootIndent = lines.filter(line => line.trim() && !line.trim().startsWith('#') &&
     !/^\s*(?:---|\.\.\.)(?:\s+#.*)?\s*$/.test(line))
     .reduce((indent, line) => Math.min(indent, /^ */.exec(line)[0].length), Infinity);
@@ -376,7 +393,7 @@ function callsSoftwareFactory(text) {
       blockIndent = null;
     }
     const sequence = /^ *-(?: +|$)/.test(line);
-    const match = /^ *(?:- +)?(?:(["'])([A-Za-z0-9_.-]+)\1|([A-Za-z0-9_.-]+)) *: *(.*)$/.exec(line);
+    const match = /^ *(?:- +)?(?:"((?:\\.|[^"\\])*)"|'((?:''|[^'])*)'|([A-Za-z0-9_.-]+)) *: *(.*)$/.exec(line);
     const keyIndent = indent + (sequence ? 2 : 0);
     while (keys.length && keys[keys.length - 1].indent >= keyIndent) keys.pop();
     if (sequence) {
@@ -387,7 +404,9 @@ function callsSoftwareFactory(text) {
       }
     }
     if (!match) continue;
-    const key = match[2] ?? match[3];
+    const key = match[1] !== undefined ? decodeQuotedScalar(`"${match[1]}"`) :
+      match[2] !== undefined ? decodeQuotedScalar(`'${match[2]}'`) : match[3];
+    if (key === INVALID_YAML) return true;
     const raw = match[4];
     const parent = keys[keys.length - 1];
     const grandparent = keys[keys.length - 2];
