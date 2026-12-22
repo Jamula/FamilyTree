@@ -135,8 +135,15 @@ internal static class GedcomImportPreviewSurfaceAssertions
                         new GedcomFamilyParent("CHIL", "@I1@"),
                         new GedcomFamilyParent("WIFE", "bad")
                     ],
-                    [new GedcomFamilyChild("bad", GedcomPedigree.Foster)],
-                    [new GedcomEvent("MARR", "/etc/passwd", null, null, [])],
+                    [
+                        new GedcomFamilyChild("bad", GedcomPedigree.Foster),
+                        new GedcomFamilyChild("@I1@", GedcomPedigree.Adopted, GedcomAdoptedBy.Husband)
+                    ],
+                    [
+                        new GedcomEvent("MARR", "/etc/passwd", null, null, []),
+                        new GedcomEvent("MARR", "4 JUN 1922", "Fictional Harbor", null,
+                            [new GedcomSourceCitation("@S1@", "ledger 4", [])], OccurrenceConfirmed: true)
+                    ],
                     [])
             ],
             [new GedcomSourceRecord("@S1@", new string('T', 501), null, null)]);
@@ -155,8 +162,11 @@ internal static class GedcomImportPreviewSurfaceAssertions
             !json.Contains("www.example.test", StringComparison.Ordinal) &&
             !json.Contains("1234567890", StringComparison.Ordinal) &&
             !json.Contains("/etc/passwd", StringComparison.Ordinal) &&
-            !json.Contains("(555)010-1999", StringComparison.Ordinal),
-            "preview branch sweep redacts unsafe upload fields");
+            !json.Contains("(555)010-1999", StringComparison.Ordinal) &&
+            json.Contains("\"adoptedBy\":\"Husband\"", StringComparison.Ordinal) &&
+            json.Contains("\"occurrenceConfirmed\":true", StringComparison.Ordinal) &&
+            json.Contains("Fictional Harbor", StringComparison.Ordinal),
+            "preview branch sweep redacts unsafe upload fields and keeps adoption detail");
     }
 
     private static void AssertParsedSurface(string json)
@@ -190,8 +200,10 @@ internal static class GedcomImportPreviewSurfaceAssertions
             .Single(evt => evt.GetProperty("kind").GetString() == "BIRT");
         Check(birt.GetProperty("dateText").GetString() == "12 MAR 1901" &&
             birt.GetProperty("place").GetString() == "Fictional Harbor" &&
-            birt.GetProperty("eventType").GetString() == "Civil",
-            "event kind, date, place, and type surfaced");
+            birt.GetProperty("eventType").GetString() == "Civil" &&
+            !birt.GetProperty("occurrenceConfirmed").GetBoolean() &&
+            birt.GetProperty("citations")[0].GetProperty("sourcePointer").GetString() == "@S1@",
+            "event kind, date, place, type, confirmation, and citation surfaced");
         Check(ada.GetProperty("events").EnumerateArray().Any(evt => evt.GetProperty("kind").GetString() == "RESI") &&
             ada.GetProperty("events").EnumerateArray().Any(evt => evt.GetProperty("kind").GetString() == "OCCU"),
             "additional event kinds surfaced");
@@ -201,7 +213,8 @@ internal static class GedcomImportPreviewSurfaceAssertions
             "source citation surfaced");
         Check(ada.GetProperty("childOf").EnumerateArray().Any(link =>
             link.GetProperty("familyPointer").GetString() == "@F1@" &&
-            link.GetProperty("pedigree").GetString() == "Birth"),
+            link.GetProperty("pedigree").GetString() == "Birth" &&
+            link.GetProperty("adoptedBy").GetString() == "Both"),
             "child family link surfaced");
         Check(ada.GetProperty("spouseOf").EnumerateArray().Any(pointer => pointer.GetString() == "@F2@"),
             "spouse family link surfaced");
@@ -267,7 +280,7 @@ internal static class GedcomImportPreviewSurfaceAssertions
             "description", "quotes", "quote", "rawName", "author", "publication",
             "file", "url", "email", "phone", "notes", "note", "mediaPath",
             "birthDateText", "deathDateText", "candidateId", "associations",
-            "adoptionFamilyPointer", "adoptedBy"
+            "adoptionFamilyPointer"
         };
         Walk(element);
         void Walk(JsonElement current)
@@ -318,7 +331,7 @@ internal static class GedcomImportPreviewSurfaceAssertions
                 [new GedcomFamilyParent("WIFE", "@I1@")],
                 [new GedcomFamilyChild("@I1@", GedcomPedigree.Birth)],
                 [new GedcomEvent("MARR", "4 JUN 1922", "https://secret.example/" + SecretUrlToken, SecretNote, [])],
-                [new GedcomSourceCitation("@S1@", SecretNote, [SecretNote])])
+                [new GedcomSourceCitation("@S1@", "https://secret.example/" + SecretUrlToken, [SecretNote])])
         ],
         [
             new GedcomSourceRecord("@S1@", "Fictional Oak Ledger", SecretEmail, SecretPhone),

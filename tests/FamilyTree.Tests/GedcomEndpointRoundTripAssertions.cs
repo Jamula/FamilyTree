@@ -89,6 +89,47 @@ internal static class GedcomEndpointRoundTripAssertions
         Check(PrivateApiGedcomEndpoints.EnsureExportRoundTrips(
             exported, null, CancellationToken.None).GedcomText.Contains("Fictional Ada", StringComparison.Ordinal),
             "null forbidden-echo list still round-trips");
+
+        var escaped = false;
+        try
+        {
+            PrivateApiGedcomEndpoints.EnsureExportRoundTrips(
+                new GedcomAuthorizedExportResult(
+                    ValidGedcom.Replace("\r\n", "\n", StringComparison.Ordinal),
+                    new GedcomExportSidecar(
+                        GedcomAuthorizedExporter.SidecarSchemaVersion, "7.0", [], [], [], [], []),
+                    "{\"path\":\"C:\\\\media\\\\fictional-hidden.jpg\"}",
+                    []),
+                ["C:\\media\\fictional-hidden.jpg"],
+                CancellationToken.None);
+        }
+        catch (InvalidDataException)
+        {
+            escaped = true;
+        }
+        Check(escaped, "JSON-escaped locator in the sidecar fails closed");
+
+        var family = Guid.NewGuid();
+        var branch = Guid.NewGuid();
+        var viewer = Guid.NewGuid();
+        var from = Guid.NewGuid();
+        var to = Guid.NewGuid();
+        var link = new Relationship(Guid.NewGuid(), from, to, RelationKind.Friend,
+            "https://example.test/private");
+        var provenance = RelationshipProvenance.Create(
+            family, branch, link, AssociationCategory.Social, "https://example.test/private");
+        var request = new GedcomAuthorizedExportRequest(
+            viewer, family, branch,
+            [new GedcomExportPerson(new Person(from, "Fictional Ada Oak"),
+                MediaPaths: ["C:\\media\\fictional-hidden.jpg"])],
+            [new GedcomExportRelationship(link, Provenance: provenance)],
+            [],
+            [new BranchVisibilityGrant(viewer, family, branch, MembershipState.Active,
+                new HashSet<Guid> { from, to }, new HashSet<Guid> { link.Id })],
+            new FieldPrivacyPolicy(family, []));
+        Check(PrivateApiGedcomEndpoints.ExportEchoes(request, "https://example.test/private") &&
+            PrivateApiGedcomEndpoints.ExportEchoes(request, "C:\\media\\fictional-hidden.jpg"),
+            "relationship labels and media paths are forbidden export echoes");
         Console.WriteLine("PASS GEDCOM endpoint round-trip and telemetry classification");
     }
 

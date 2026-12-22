@@ -465,10 +465,9 @@ internal static class PrivateApiGedcomEndpoints
             {
                 if (string.IsNullOrEmpty(echo))
                     continue;
-                if (exported.GedcomText.Contains(echo, StringComparison.Ordinal) ||
-                    exported.SidecarJson.Contains(echo, StringComparison.Ordinal) ||
-                    (exported.Warnings?.Any(warning =>
-                        warning is not null && warning.Contains(echo, StringComparison.Ordinal)) ?? false))
+                if (ContainsEcho(exported.GedcomText, echo) ||
+                    ContainsEcho(exported.SidecarJson, echo) ||
+                    (exported.Warnings?.Any(warning => ContainsEcho(warning, echo)) ?? false))
                     throw new InvalidDataException("Authorized export did not round-trip.");
             }
         }
@@ -494,7 +493,28 @@ internal static class PrivateApiGedcomEndpoints
             foreach (var path in person.MediaPaths)
                 AddSensitiveEcho(echoes, path);
         }
+        foreach (var relationship in request.Relationships)
+        {
+            if (relationship?.Link is null)
+                continue;
+            AddSensitiveEcho(echoes, relationship.Link.Label);
+            AddSensitiveEcho(echoes, relationship.Provenance?.Citation);
+        }
         return echoes;
+    }
+
+    internal static bool ExportEchoes(GedcomAuthorizedExportRequest request, string echo) =>
+        CollectForbiddenEchoes(request).Contains(echo);
+
+    private static bool ContainsEcho(string? haystack, string echo)
+    {
+        if (string.IsNullOrEmpty(haystack) || string.IsNullOrEmpty(echo))
+            return false;
+        if (haystack.Contains(echo, StringComparison.Ordinal))
+            return true;
+        var encoded = JsonSerializer.Serialize(echo);
+        return encoded.Length > 2 &&
+            haystack.Contains(encoded[1..^1], StringComparison.Ordinal);
     }
 
     private static void AddSensitiveEcho(List<string> echoes, string? value)
@@ -578,7 +598,7 @@ internal static class PrivateApiGedcomEndpoints
             displayName = summary.DisplayName,
             sex = summary.Sex,
             eventCount = summary.EventCount,
-            events = MapPersonEvents(person.Events),
+            events = MapEvents(person.Events),
             citations = MapCitations(person.Citations.Concat(
                 person.Events.SelectMany(evt => evt.Citations))),
             childOf = MapChildLinks(person.ChildOfFamilies),
@@ -586,17 +606,24 @@ internal static class PrivateApiGedcomEndpoints
         };
     }
 
-    private static Dictionary<string, object?>[] MapPersonEvents(IReadOnlyList<GedcomEvent> events)
+    private static Dictionary<string, object?>[] MapEvents(IReadOnlyList<GedcomEvent> events)
     {
         var mapped = new List<Dictionary<string, object?>>(events.Count);
         foreach (var evt in events)
         {
             if (!IsEventKind(evt.Kind))
                 continue;
-            var item = new Dictionary<string, object?> { ["kind"] = evt.Kind };
+            var item = new Dictionary<string, object?>
+            {
+                ["kind"] = evt.Kind,
+                ["occurrenceConfirmed"] = evt.OccurrenceConfirmed
+            };
             AddGenealogicalText(item, "dateText", evt.DateText);
             AddGenealogicalText(item, "place", evt.Place);
             AddGenealogicalText(item, "eventType", evt.EventType);
+            var citations = MapCitations(evt.Citations);
+            if (citations.Length > 0)
+                item["citations"] = citations;
             mapped.Add(item);
         }
         return mapped.ToArray();
@@ -618,25 +645,13 @@ internal static class PrivateApiGedcomEndpoints
             .Select(child => new Dictionary<string, object?>
             {
                 ["personPointer"] = child.PersonPointer,
-                ["pedigree"] = child.Pedigree.ToString()
+                ["pedigree"] = child.Pedigree.ToString(),
+                ["adoptedBy"] = child.AdoptedBy.ToString()
             })
             .ToArray(),
-        events = MapFamilyEvents(family.Events)
+        events = MapEvents(family.Events),
+        citations = MapCitations(family.Citations)
     };
-
-    private static Dictionary<string, object?>[] MapFamilyEvents(IReadOnlyList<GedcomEvent> events)
-    {
-        var mapped = new List<Dictionary<string, object?>>(events.Count);
-        foreach (var evt in events)
-        {
-            if (!IsEventKind(evt.Kind))
-                continue;
-            var item = new Dictionary<string, object?> { ["kind"] = evt.Kind };
-            AddGenealogicalText(item, "dateText", evt.DateText);
-            mapped.Add(item);
-        }
-        return mapped.ToArray();
-    }
 
     private static Dictionary<string, object?> MapSource(GedcomSourceRecord source)
     {
@@ -674,7 +689,8 @@ internal static class PrivateApiGedcomEndpoints
             mapped.Add(new Dictionary<string, object?>
             {
                 ["familyPointer"] = link.FamilyPointer,
-                ["pedigree"] = link.Pedigree.ToString()
+                ["pedigree"] = link.Pedigree.ToString(),
+                ["adoptedBy"] = link.AdoptedBy.ToString()
             });
         }
         return mapped.ToArray();
