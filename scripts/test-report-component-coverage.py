@@ -42,6 +42,10 @@ SAMPLE = """<coverage line-rate="1" branch-rate="1"><packages>
 <class filename="src/FamilyTree.SyntheticDemo/Catalog.cs"><lines>
 <line number="1" hits="1" branch="true" condition-coverage="100% (1/1)"/>
 </lines></class></classes></package>
+<package name="FamilyTree.RecoveryTool"><classes>
+<class filename="tools/recovery/RecoveryCommand.cs"><lines>
+<line number="1" hits="1" branch="true" condition-coverage="100% (1/1)"/>
+</lines></class></classes></package>
 <package name="FamilyTree.Tests"><classes>
 <class filename="tests/FamilyTree.Tests/Example.cs"><lines><line number="1" hits="1"/>
 </lines></class></classes></package>
@@ -66,6 +70,15 @@ if __name__ == "__main__":
     assert "FamilyTree.Api: lines=100.0% (1 lines)" in output, output
     assert "FamilyTree.Web: lines=100.0% (1 lines)" in output, output
     assert "branches=50.0% (2 conditions)" in output, output
+    assert "FamilyTree.Recovery: lines=100.0% (1 lines)" in output, output
+    missing_recovery = SAMPLE.replace(
+        '<package name="FamilyTree.RecoveryTool"><classes>\n'
+        '<class filename="tools/recovery/RecoveryCommand.cs"><lines>\n'
+        '<line number="1" hits="1" branch="true" condition-coverage="100% (1/1)"/>\n'
+        '</lines></class></classes></package>\n', "")
+    assert missing_recovery != SAMPLE
+    missing_output = check(missing_recovery, 1)
+    assert "FamilyTree.Recovery" in missing_output, missing_output
     check(SAMPLE, 0, "--min-component", "Api=90")
     check(SAMPLE, 0, "--min-component-branch", "Domain=50")
     check(SAMPLE, 1, "--min-component-branch", "Domain=90")
@@ -77,7 +90,7 @@ if __name__ == "__main__":
             check(SAMPLE, 2, f"{option}={invalid}")
         check(SAMPLE, 0, f"{option}=0")
         check(SAMPLE, 1, f"{option}=100")
-    components = ("Domain", "Persistence", "Api", "Web", "Mcp", "ServiceDefaults", "SyntheticDemo")
+    components = ("Domain", "Persistence", "Api", "Web", "Mcp", "ServiceDefaults", "SyntheticDemo", "Recovery")
     all_covered = '<coverage line-rate="1" branch-rate="1"><packages>' + "".join(
         f'<package name="FamilyTree.{component}"><classes>'
         f'<class filename="src/FamilyTree.{component}/Test.cs"><lines>'

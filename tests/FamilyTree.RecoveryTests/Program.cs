@@ -129,6 +129,8 @@ static void RunRecoveryAssertions()
         VerifyRestoredInFreshProcess(restoredPath, familyKeyPath, identityKeyPath,
             familyId, adminId, memberId, revokedMemberId, branchId, person.Id, auditCount);
         TestCliIntegration(databasePath, keyPath, familyKey, familyId, memberId, person);
+        RecoveryCommandAssertions.Run(databasePath, keyPath, backupKey, familyKey, familyId, memberId, person);
+        RecoveryCommandAssertions.RunIsolated();
 
         var preservedTarget = Path.Combine(restoreDirectory, "existing.sqlite");
         var originalTarget = Encoding.UTF8.GetBytes("synthetic rollback sentinel");

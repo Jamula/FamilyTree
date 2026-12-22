@@ -12,10 +12,11 @@ passing assertion failure branches are never executed) and enforces a hard
 **source-only** coverage in `scripts/report-component-coverage.py` excludes
 test and generated files and enforces **required hard CI gates** (no
 `continue-on-error`) of at least **95% measured source lines and 90%
-measured source branches overall and for each** of the seven executable
+measured source branches overall and for each** of the executable
 components: `FamilyTree.Domain`, `FamilyTree.Persistence`, `FamilyTree.Api`,
-`FamilyTree.Web`, `FamilyTree.Mcp`, `FamilyTree.ServiceDefaults`, and
-`FamilyTree.SyntheticDemo`. Missing, malformed, partial, or unmeasured
+`FamilyTree.Web`, `FamilyTree.Mcp`, `FamilyTree.ServiceDefaults`,
+`FamilyTree.SyntheticDemo`, and `FamilyTree.Recovery`. The recovery gate is
+enforced by the reporter even when the workflow command does not repeat it. Missing, malformed, partial, or unmeasured
 coverage fails closed rather than counting as covered. A component with no
 branches requires an explicit allowlist justification and measured source
 lines; it is never counted as 100%.

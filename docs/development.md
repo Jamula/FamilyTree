@@ -54,7 +54,7 @@ python3 scripts/report-component-coverage.py coverage.cobertura.xml \
   --min-component ServiceDefaults=95 --min-component-branch ServiceDefaults=90 \
   --min-component SyntheticDemo=95 --min-component-branch SyntheticDemo=90
 ```
-CI enforces **>=95% measured source lines and >=90% measured source branches** overall and for every one of the seven executable components as required hard gates (alongside `>=95%` instrumented overall and Domain line coverage). The reports use only measured source observations; missing, malformed, partial, or unmeasured Cobertura data fails closed.
+CI enforces **>=95% measured source lines and >=90% measured source branches** overall and for every listed executable component as required hard gates (alongside `>=95%` instrumented overall and Domain line coverage). `scripts/report-component-coverage.py` also requires `FamilyTree.Recovery` at those thresholds without a repeated workflow flag. AppHost source coverage is not in this collect. The reports use only measured source observations; missing, malformed, partial, or unmeasured Cobertura data fails closed.
 
 ## CI and cost
 PR checks use GitHub's standard hosted runners for this public repository; GitHub documents those runners as free for public repositories. The workflow generates coverage without uploading artifact storage or enabling usage-billed AI Code Quality. Do not enable paid services or deployments without explicit owner approval. See [cost_policy.md](cost_policy.md) and [engineering_velocity.md](engineering_velocity.md).

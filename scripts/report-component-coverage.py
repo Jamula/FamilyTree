@@ -15,8 +15,11 @@ from pathlib import Path
 
 COMPONENTS = (
     "Domain", "Persistence", "Api", "Web", "Mcp", "ServiceDefaults", "SyntheticDemo",
+    "Recovery",
 )
 SOURCE = re.compile(r"(?:^|/)src/FamilyTree\.([A-Za-z]+)/")
+RECOVERY_SOURCE = re.compile(r"(?:^|/)tools/recovery/")
+RECOVERY_PACKAGES = {"FamilyTree.Recovery", "FamilyTree.RecoveryTool"}
 CONDITION = re.compile(r"\((\d+)/(\d+)\)")
 
 
@@ -33,6 +36,8 @@ def component_of(filename, package):
     clean = filename.replace("\\", "/")
     if "/obj/" in clean or "/bin/" in clean or "/tests/" in clean:
         return None
+    if RECOVERY_SOURCE.search(clean) or package in RECOVERY_PACKAGES:
+        return "Recovery"
     match = SOURCE.search(clean)
     if match and match.group(1) in COMPONENTS:
         return match.group(1)
@@ -150,6 +155,12 @@ def main():
         if not 0 <= rate <= 100:
             raise ValueError("Branch coverage threshold outside 0..100")
         branch_requirements[component] = rate
+    # The existing CI invocation does not name Recovery. Enforce its measured
+    # target here so the gate does not depend on a workflow edit.
+    if "Recovery" not in requirements:
+        requirements["Recovery"] = 95
+    if "Recovery" not in branch_requirements:
+        branch_requirements["Recovery"] = 90
     allowed_branchless = set(args.allow_branchless)
     for component in allowed_branchless:
         if component not in COMPONENTS:

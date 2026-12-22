@@ -19,6 +19,6 @@
 
 ## Measured quality gates
 - Coverage is collected from the executable test suites (`FamilyTree.Tests`, `FamilyTree.DevCert.Tests`, and `FamilyTree.DevGoogle.Tests`) with the free local `dotnet-coverage` Cobertura collector and merged into `coverage.cobertura.xml`.
-- CI fails closed on missing, malformed, partial, or unmeasured coverage and enforces **hard CI gates** (no `continue-on-error`) of at least **95% measured source lines** and **90% measured source branches** overall and for every executable component (`Domain`, `Persistence`, `Api`, `Web`, `Mcp`, `ServiceDefaults`, and `SyntheticDemo`), alongside `>=95%` instrumented overall and Domain line coverage.
+- CI fails closed on missing, malformed, partial, or unmeasured coverage and enforces **hard CI gates** (no `continue-on-error`) of at least **95% measured source lines** and **90% measured source branches** overall and for every executable component (`Domain`, `Persistence`, `Api`, `Web`, `Mcp`, `ServiceDefaults`, `SyntheticDemo`, and `Recovery`), alongside `>=95%` instrumented overall and Domain line coverage.
 - Component reports exclude tests and generated files. Never fabricate counts, use blanket exclusions, weaken or bypass coverage gates, or treat branchless components as covered without an explicit justification.
 - Keep synthetic exception-path tests compact and outcome-asserting; record baseline/final measurements, scenario count, and runtime in the linked issue.
