@@ -67,6 +67,28 @@ internal static class GedcomEndpointRoundTripAssertions
             malformed = true;
         }
         Check(malformed, "export that does not re-parse fails closed");
+
+        foreach (var message in new[] { "byte limit", "too large", "line count", "Input absent" })
+        {
+            var classified = PrivateApiGedcomEndpoints.ClassifyGedcomException(
+                new FormatException(message));
+            Check(classified.Category == GedcomFailureCategory.BoundsExceeded,
+                "bounds message classified: " + message);
+        }
+        var empty = false;
+        try
+        {
+            PrivateApiGedcomEndpoints.EnsureExportRoundTrips(
+                RoundTripResult(""), null, CancellationToken.None);
+        }
+        catch (InvalidDataException)
+        {
+            empty = true;
+        }
+        Check(empty, "empty export fails closed");
+        Check(PrivateApiGedcomEndpoints.EnsureExportRoundTrips(
+            exported, null, CancellationToken.None).GedcomText.Contains("Fictional Ada", StringComparison.Ordinal),
+            "null forbidden-echo list still round-trips");
         Console.WriteLine("PASS GEDCOM endpoint round-trip and telemetry classification");
     }
 

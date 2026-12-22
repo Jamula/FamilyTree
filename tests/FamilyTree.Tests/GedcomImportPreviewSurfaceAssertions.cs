@@ -98,7 +98,65 @@ internal static class GedcomImportPreviewSurfaceAssertions
             [PoisonedError()]));
         AssertLeakedDocumentStripped(leakedJson);
         AssertNoSecrets(leakedJson);
+        AssertBranchSweep();
         Console.WriteLine("PASS import preview surfaces links, dates, events, and sources without private echoes");
+    }
+
+    private static void AssertBranchSweep()
+    {
+        var document = new GedcomDocument(
+            GedcomVersion.Gedcom551,
+            [
+                new GedcomPersonRecord(
+                    "bad pointer",
+                    "   ",
+                    "raw",
+                    "Z",
+                    [
+                        new GedcomEvent("birt", null, "   ", null, [], " "),
+                        new GedcomEvent("A", "12 MAR 1901", "www.example.test/file.txt", "OK", []),
+                        new GedcomEvent("EVEN_1", "1234567890", "C:/secret/ada-oak.jpg", null, []),
+                        new GedcomEvent(new string('B', 33), "..\\secret", "(555)010-1999", null, [])
+                    ],
+                    [new GedcomFamilyChildLink("nope", GedcomPedigree.Other)],
+                    ["@F_2@", "not-a-pointer"],
+                    [],
+                    [
+                        new GedcomSourceCitation("bad", "ledger 4", []),
+                        new GedcomSourceCitation("@S1@", "ledger 4", []),
+                        new GedcomSourceCitation("@S1@", "ledger 4", [])
+                    ])
+            ],
+            [
+                new GedcomFamilyRecord(
+                    "@F1@",
+                    [
+                        new GedcomFamilyParent("HUSB", "@I9@"),
+                        new GedcomFamilyParent("CHIL", "@I1@"),
+                        new GedcomFamilyParent("WIFE", "bad")
+                    ],
+                    [new GedcomFamilyChild("bad", GedcomPedigree.Foster)],
+                    [new GedcomEvent("MARR", "/etc/passwd", null, null, [])],
+                    [])
+            ],
+            [new GedcomSourceRecord("@S1@", new string('T', 501), null, null)]);
+        var warnings = new string[4];
+        warnings[1] = GedcomInteroperability.LegacyWarning;
+        warnings[2] = GedcomInteroperability.InlineSourceWarning;
+        warnings[3] = "Ignored /home/ada/secret.txt";
+        var json = Serialize(PrivateApiGedcomEndpoints.MapImportPreview(
+            document,
+            [],
+            warnings,
+            ["0 NOTE secret\r\nhttps://secret.example/ada", "Malformed GEDCOM line."]));
+        Check(json.Contains("Redacted", StringComparison.Ordinal) &&
+            json.Contains("Omitted", StringComparison.Ordinal) &&
+            json.Contains("Sensitive locator omitted from preview.", StringComparison.Ordinal) &&
+            !json.Contains("www.example.test", StringComparison.Ordinal) &&
+            !json.Contains("1234567890", StringComparison.Ordinal) &&
+            !json.Contains("/etc/passwd", StringComparison.Ordinal) &&
+            !json.Contains("(555)010-1999", StringComparison.Ordinal),
+            "preview branch sweep redacts unsafe upload fields");
     }
 
     private static void AssertParsedSurface(string json)
