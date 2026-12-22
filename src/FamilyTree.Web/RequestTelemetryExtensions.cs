@@ -19,6 +19,8 @@ public static class RequestTelemetryExtensions
             }
             finally
             {
+                if (activity is not null && statusCode >= StatusCodes.Status500InternalServerError)
+                    activity.SetStatus(ActivityStatusCode.Error, description: null);
                 FamilyTelemetry.Record(operation, statusCode, stopwatch.Elapsed);
             }
         });

@@ -1,6 +1,6 @@
 # Aspire 17 local development, no cloud charges (#23)
 
-Aspire 17 provides a local developer dashboard and project orchestration. This project uses **free .NET 11**, **Aspire.Hosting.AppHost 17.0.0** and **Aspire.Hosting.Dotnet 17.0.0**. In 17.0 the modern supported API is `AddDotnetProject`; legacy `AddProject` is obsolete.
+Aspire 17 provides a local developer dashboard and project orchestration. This project uses **free .NET 11**, **Aspire.Hosting.AppHost 17.0.2** and **Aspire.Hosting.Dotnet 17.0.2**. In 17.0 the modern supported API is `AddDotnetProject`; legacy `AddProject` is obsolete.
 
 ## Single command (Windows, macOS or Linux)
 ```sh
@@ -84,6 +84,13 @@ bash scripts/smoke-aspire.sh
 Issue [#41](https://github.com/Jamula/FamilyTree/issues/41) remains open until interactive dashboard inspection and live wiring across all M02/M03 feature routes are accepted. Managed remote telemetry remains disabled and subject to reviewed sampling, retention, quotas, TLS, scrubbers, and explicit `$0` owner approval (see [observability.md](observability.md)).
 
 ### Verification evidence log
+- **2026-12-22 (Windows, .NET SDK 11.0.101, AppHost-only restore/build; issue #41 remains open):**
+  - This document's Aspire package pins match `src/FamilyTree.AppHost/FamilyTree.AppHost.csproj`: **Aspire.Hosting.AppHost 17.0.2** and **Aspire.Hosting.Dotnet 17.0.2**. `docs/otel_local.md` and `docs/observability.md` had no stale 17.0.0 package pin.
+  - No `FamilyTree.slnx` or `FamilyTree.Tests` restore was run. Repository feeds and global NuGet config were not changed. NuGet audit and TLS were not disabled. No remote exporter or cloud resource was added.
+  - `dotnet restore src\FamilyTree.AppHost\FamilyTree.AppHost.csproj --source https://pkgs.dev.azure.com/dnceng/public/_packaging/dotnet-public/nuget/v3/index.json` exited 0 (restored in 1.26 sec).
+  - `dotnet build src\FamilyTree.AppHost\FamilyTree.AppHost.csproj --configuration Release --no-restore --source https://pkgs.dev.azure.com/dnceng/public/_packaging/dotnet-public/nuget/v3/index.json` exited 0 (`0 Warning(s)`, `0 Error(s)`, 1.80 sec).
+  - This entry is AppHost restore/build evidence only. It is not `scripts/smoke-aspire.sh` CI process smoke and not interactive Aspire Dashboard inspection. Traces and metrics were not visually inspected. Issue #41 stays open.
+  - Follow-up the same day: a Debug AppHost launch with `--no-restore` reached `Starting dashboard...` without blocking on certificate trust. Loopback probes then returned API `http://127.0.0.1:5181/health` 200, Web `http://127.0.0.1:5182/health` 200, `/api/v1/capabilities` 200 with `publicFamilyRecords=false` and `privateApi=false`, and `/api/v1/people` 501. The Aspire CLI looks for the Debug AppHost executable, so a Release-only `--no-restore` launch cannot start the host. The process was stopped afterward. The dashboard UI was not opened, and traces/metrics were not visually inspected. No dashboard URL or login token was recorded. No private mode, remote exporter, or cloud resource was enabled. `FamilyTree.Tests` was not restored or run: the configured feed stops at ModelContextProtocol 2.4.1 while the repo requires 2.5.0, and that package was not downgraded.
 - **2026-12-05 (Windows `.NET 11.0.100`, Release build & `FamilyTree.Tests`):**
   - Added bounded workflow instrumentation and privacy helpers in `FamilyTree.ServiceDefaults` covering all five workflow domains (`InstrumentedTreeProjection`, `InstrumentedFamilyAuthorization`, `InstrumentedGedcomWorkflow`, `InstrumentedModerationWorkflow`, `InstrumentedAiWorkflow`) plus `FamilyTelemetryScrubberProcessor` and strict remote OTLP guard (owner approval + HTTPS TLS + active scrubber + `<= 0.25` remote sampling ratio).
   - Automated `TelemetryWorkflowEvidenceAssertions` + `OtlpDeliveryAssertions` + `ServiceDefaultsAdversarialAssertions` + `WebRequestTelemetryAssertions` verified zero leakage across normal, denial, cancellation, and exception paths, logger isolation, disabled/misconfigured/unreachable OTLP collectors (`http/protobuf` and `grpc`), and remote opt-in guard enforcement.
