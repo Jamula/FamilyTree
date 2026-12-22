@@ -374,7 +374,12 @@ function flowText(lines, start, indent) {
       if (trimmed.startsWith('}') || trimmed.startsWith(']')) parts.push(trimmed);
       break;
     }
-    parts.push(trimmed);
+    if (parts[parts.length - 1].endsWith('\\')) {
+      parts[parts.length - 1] = parts[parts.length - 1].slice(0, -1);
+      parts[parts.length - 1] += trimmed;
+    } else {
+      parts.push(trimmed);
+    }
   }
   return parts.join(' ');
 }
@@ -430,6 +435,8 @@ function callsSoftwareFactory(text) {
     const prefix = /^---[ \t]+(?=\{)/.exec(lines[significant].trim());
     if (prefix) lines[significant] = lines[significant].trim().slice(prefix[0].length);
   }
+  if (significant < lines.length && yamlNodeProperty(lines[significant])) return true;
+  if (significant < lines.length && /^---[ \t]+[&*!]/.test(lines[significant].trim())) return true;
   if (significant < lines.length && lines[significant].trim().startsWith('{')) {
     const fields = flowFields(flowText(lines, significant, /^ */.exec(lines[significant])[0].length));
     if (!fields) return true;
