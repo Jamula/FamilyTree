@@ -409,6 +409,7 @@ public static class SqliteRecovery
     [
         new(["external_principals", "identity_key_verifier"], [], []),
         new(["person_visibility", "person_display_name_visibility"], [], []),
+        new(["person_field_visibility"], [], ["person_field_visibility_membership_change"]),
         new(["relationships", "relationship_proposals"], [], []),
         new(["profile_claims"],
             ["profile_claim_person_active", "profile_claim_principal_active"], []),
@@ -554,6 +555,17 @@ public static class SqliteRecovery
                 family_id TEXT NOT NULL, branch_id TEXT NOT NULL,
                 principal_id TEXT NOT NULL, person_id TEXT NOT NULL,
                 PRIMARY KEY (family_id,branch_id,principal_id,person_id),
+                FOREIGN KEY (family_id,branch_id,principal_id,person_id)
+                    REFERENCES person_visibility(family_id,branch_id,principal_id,person_id)
+                    ON DELETE CASCADE)
+            """),
+        ("person_field_visibility", false, """
+            CREATE TABLE person_field_visibility (
+                family_id TEXT NOT NULL, branch_id TEXT NOT NULL,
+                principal_id TEXT NOT NULL, person_id TEXT NOT NULL,
+                field TEXT NOT NULL CHECK(field IN
+                    ('BirthDate','Contact','Photograph','MinorDetails','LifeEvent')),
+                PRIMARY KEY (family_id,branch_id,principal_id,person_id,field),
                 FOREIGN KEY (family_id,branch_id,principal_id,person_id)
                     REFERENCES person_visibility(family_id,branch_id,principal_id,person_id)
                     ON DELETE CASCADE)
@@ -825,6 +837,15 @@ public static class SqliteRecovery
 
     private static readonly (string Name, bool Required, string Definition)[] TriggerDefinitions =
     [
+        ("person_field_visibility_membership_change", false, """
+            CREATE TRIGGER person_field_visibility_membership_change
+            AFTER UPDATE OF state ON memberships
+            WHEN OLD.state <> NEW.state
+            BEGIN
+                DELETE FROM person_field_visibility
+                WHERE family_id=OLD.family_id AND principal_id=OLD.principal_id;
+            END
+            """),
         ("gedcom_branch_authority_membership_change", false, """
             CREATE TRIGGER gedcom_branch_authority_membership_change
             AFTER UPDATE OF state ON memberships

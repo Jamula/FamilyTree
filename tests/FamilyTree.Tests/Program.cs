@@ -55,3 +55,4 @@ await VerifiedFamilyMembershipAssertions.RunAsync();
 await ProfileClaimPersistenceAssertions.RunAsync();
 await RecoverySuiteAssertions.RunAsync();
 RecoveryCommandAssertions.RunForCoverageCollection();
+ProfileFieldGrantAssertions.Run();
