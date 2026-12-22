@@ -1,6 +1,6 @@
 # FamilyTree local MCP agent playground (#44, #45, #46)
 
-The project includes an official Model Context Protocol **C# SDK 2.4.0**, `.NET 11` local **stdio** server, and a completely fictional 32-person, 5-generation extended family.
+The project includes a `.NET 11` local **stdio** server built with the official Model Context Protocol **C# SDK 2.5.0**, and a completely fictional 32-person, 5-generation extended family.
 
 **This is only a synthetic demo. The repository never contains actual Jamula family records or private household details.** The agent tools cannot query the production API, filesystem, GitHub emails, chats or any real-person store. A tool proposal is kept only in process memory and is never approved or saved to genealogy data.
 
@@ -33,11 +33,11 @@ The repository contains workspace-root `.mcp.json` in the new portable Copilot c
 | `ProposeDemoRelationship` | Stage link draft between existing fictional people |
 | `ListDemoDrafts` | Read in-process drafts (lost when server exits) |
 
-Try: **"Using familytree-fictional tools, describe the fictional five-generation family and propose two new characters with relationships. Do not publish anything."**
+Try: **"Using familytree-fictional tools, list the fictional people, propose a new person named Fictional Proposal, and show that proposal in the draft list. Do not publish anything."** Relationship proposals must use two people already in the fictional catalog, not pending person drafts.
 
 ## CI and safety
 
-- `scripts/smoke-mcp.py` exercises MCP initialization, discovery and a read tool over stdio on the standard public GitHub Actions runner.
+- `scripts/smoke-mcp.py` exercises MCP initialization, tool discovery, the synthetic overview, and staging and listing a pending, unapproved, unpersisted person draft over stdio on the standard public GitHub Actions runner.
 - `SyntheticDemoAssertions` validates stable fictional IDs, relationship endpoints, no self-links, a disconnected person, step relationships and the five-generation chain.
 - Proposals are explicitly **pending**, unapproved and ephemeral. No tool can approve, persist, delete or export actual genealogy data.
 - MCP startup fails closed unless the reviewed synthetic tool class and exact method set are the only registered MCP tools. Local capability and consent negotiation (`McpIdentityBinder`, `McpCapabilityPolicy`) grants only requested, explicitly consented synthetic capabilities and scopes; private data and publication remain denied.
