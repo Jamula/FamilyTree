@@ -453,6 +453,9 @@ jobs:
     ['tab before job colon', `on: push\njobs:\n  live\t:\n    uses: ${path}\n`],
     ['tab before uses colon', `on: push\njobs:\n  live:\n    uses\t: ${path}\n`],
     ['tab after uses colon', `on: push\njobs:\n  live:\n    uses:\t${path}\n`],
+    ['explicit uses key', `on: push\njobs:\n  live:\n    ? uses\n    : ${path}\n`],
+    ['explicit jobs key', `on: push\n? jobs\n:\n  live:\n    uses: ${path}\n`],
+    ['explicit quoted key', `on: push\njobs:\n  live:\n    ? "uses"\n    : ${path}\n`],
     ['duplicate decoded flow key', `on: push\njobs:\n  live: { uses: actions/checkout@main, "\\u0075ses": '${path}' }\n`],
     ['continued reference', `on: push\njobs:\n  live:\n    uses:\n      ${path}\n`],
     ['continued commented reference', `on: push\njobs:\n  live:\n    uses: # reference follows\n      # caller\n      ${path}\n`],
@@ -474,6 +477,7 @@ jobs:
     'jobs:\n  local: { uses: actions/checkout@main, with: { uses: Jamula/SoftwareFactory/.github/workflows/fake.yml@main } }\n',
     'jobs: { local: { uses: actions/checkout@main, with: { uses: Jamula/SoftwareFactory/.github/workflows/fake.yml@main } } }\n',
     'jobs:\n  local: { uses: actions/checkout@main, with: { note: "quoted # value" } }\n',
+    'jobs:\n  local:\n    steps:\n      - run: |\n          ? uses\n          : ignored\n',
     'jobs:\n  local:\n    uses: >-\n      actions/checkout@main\n'
   ]) {
     const run = await readinessFixture({ files: [...workflowNames, 'factory-safe.yml'], workflow: { 'factory-safe.yml': text } });

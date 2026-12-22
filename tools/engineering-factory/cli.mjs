@@ -396,6 +396,7 @@ function callsSoftwareFactory(text) {
       if (indent > blockIndent) continue;
       blockIndent = null;
     }
+    if (/^ *\?(?:[ \t]+|$)/.test(line) || /^ *:(?=[ \t]|$)/.test(line)) return true;
     const sequence = /^ *-(?: +|$)/.test(line);
     const match = /^ *(?:-[ \t]+)?(?:"((?:\\.|[^"\\])*)"|'((?:''|[^'])*)'|([A-Za-z0-9_.-]+))[ \t]*:[ \t]*(.*)$/.exec(line);
     const keyIndent = indent + (sequence ? 2 : 0);
