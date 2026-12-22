@@ -38,9 +38,17 @@ Every container in `compose.yaml` enforces:
 
 - `docker compose config --quiet` validates Compose structure; it does not
   establish that images build, services start, or backups restore.
-- `docker compose build` verifies the local image build when Docker and the
-  .NET image registry are reachable. `docker compose up -d` and the health
-  probes below are separate runtime checks.
+- `docker compose build` restores the default `api` and `web` targets, while
+  `docker compose --profile recovery build recovery` restores the profile-gated
+  `recovery` target, from Microsoft's public `dotnet-public` NuGet feed. These
+  commands verify local image builds only when Docker, the .NET image registry,
+  and that feed are reachable. The feed supplied all three targets'
+  dependencies in a clean-cache restore.
+  It does not contain every package used by the full solution: at the time of
+  verification it lacked `ModelContextProtocol` 2.5.0, so non-container
+  solution restores and CI continue using their existing NuGet sources.
+  `docker compose up -d` and the health probes below are separate runtime
+  checks.
 - The encrypted backup commands require an actual synthetic database in the
   named data volume and an external key. The separate local private API setup
   is not enabled by this Compose configuration; do not change it to serve

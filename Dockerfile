@@ -12,15 +12,15 @@ COPY src/ ./src/
 COPY tools/recovery/ ./tools/recovery/
 
 FROM build-base AS publish-api
-RUN dotnet restore src/FamilyTree.Api/FamilyTree.Api.csproj && \
+RUN dotnet restore src/FamilyTree.Api/FamilyTree.Api.csproj --source https://pkgs.dev.azure.com/dnceng/public/_packaging/dotnet-public/nuget/v3/index.json && \
     dotnet publish src/FamilyTree.Api/FamilyTree.Api.csproj -c Release --no-restore -o /out/api
 
 FROM build-base AS publish-web
-RUN dotnet restore src/FamilyTree.Web/FamilyTree.Web.csproj && \
+RUN dotnet restore src/FamilyTree.Web/FamilyTree.Web.csproj --source https://pkgs.dev.azure.com/dnceng/public/_packaging/dotnet-public/nuget/v3/index.json && \
     dotnet publish src/FamilyTree.Web/FamilyTree.Web.csproj -c Release --no-restore -o /out/web
 
 FROM build-base AS publish-recovery
-RUN dotnet restore tools/recovery/FamilyTree.RecoveryTool.csproj && \
+RUN dotnet restore tools/recovery/FamilyTree.RecoveryTool.csproj --source https://pkgs.dev.azure.com/dnceng/public/_packaging/dotnet-public/nuget/v3/index.json && \
     dotnet publish tools/recovery/FamilyTree.RecoveryTool.csproj -c Release --no-restore -o /out/recovery
 
 FROM mcr.microsoft.com/dotnet/aspnet:11.0 AS web
