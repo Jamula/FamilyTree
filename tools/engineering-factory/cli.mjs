@@ -108,15 +108,37 @@ function readFailure(error) {
 const INVALID_YAML = Symbol('invalid yaml');
 const BLOCK_SCALAR = Symbol('block scalar');
 
+function decodeQuotedScalar(value) {
+  if (value.startsWith("'")) {
+    const match = /^'((?:''|[^'])*)'\s*(?:#.*)?$/.exec(value);
+    return match ? match[1].replace(/''/g, "'") : INVALID_YAML;
+  }
+  if (!value.startsWith('"')) return INVALID_YAML;
+  const match = /^"((?:\\.|[^"\\])*)"\s*(?:#.*)?$/.exec(value);
+  if (!match) return INVALID_YAML;
+  const escapes = { '0': '\0', a: '\x07', b: '\b', t: '\t', n: '\n', v: '\v', f: '\f', r: '\r', e: '\x1b', ' ': ' ', '"': '"', '/': '/', '\\': '\\', N: '\u0085', _: '\u00a0', L: '\u2028', P: '\u2029' };
+  let decoded = '';
+  for (let index = 0; index < match[1].length; index += 1) {
+    const char = match[1][index];
+    if (char !== '\\') { decoded += char; continue; }
+    const escaped = match[1][++index];
+    if (Object.hasOwn(escapes, escaped)) { decoded += escapes[escaped]; continue; }
+    const size = escaped === 'x' ? 2 : escaped === 'u' ? 4 : escaped === 'U' ? 8 : 0;
+    const hex = match[1].slice(index + 1, index + 1 + size);
+    if (!size || hex.length !== size || !/^[0-9a-f]+$/i.test(hex)) return INVALID_YAML;
+    const codepoint = Number.parseInt(hex, 16);
+    if (codepoint > 0x10ffff || (codepoint >= 0xd800 && codepoint <= 0xdfff)) return INVALID_YAML;
+    decoded += String.fromCodePoint(codepoint);
+    index += size;
+  }
+  return decoded;
+}
+
 function yamlScalar(text) {
   const value = text.trim();
   if (value.startsWith('"') || value.startsWith("'")) {
-    const quote = value[0];
-    const match = quote === '"' ? /^"((?:\\.|[^"\\])*)"\s*(?:#.*)?$/ : /^'((?:''|[^'])*)'\s*(?:#.*)?$/;
-    const parts = match.exec(value);
-    if (!parts) return INVALID_YAML;
-    const content = quote === '"' ? parts[1].replace(/\\(["\\])/g, '$1') : parts[1].replace(/''/g, "'");
-    return quote === '"' && /\\(?!["\\])/.test(parts[1]) ? INVALID_YAML : { quoted: content };
+    const content = decodeQuotedScalar(value);
+    return content === INVALID_YAML ? INVALID_YAML : { quoted: content };
   }
   const plain = value.replace(/\s+#.*$/, '').trim();
   if (/^[!&*[\]{},|>%'"\x60@]/.test(plain) || /^[-?:](?:\s|$)/.test(plain) || /:(?:\s|$)/.test(plain)) return INVALID_YAML;
@@ -283,8 +305,8 @@ function flowFields(raw) {
 }
 
 function flowScalar(raw) {
-  const quoted = /^(?:"([^"]+)"|'([^']+)')$/.exec(raw);
-  return quoted ? (quoted[1] ?? quoted[2]) : raw;
+  const value = raw.trim();
+  return value.startsWith('"') || value.startsWith("'") ? decodeQuotedScalar(value) : value;
 }
 
 function stripFlowComment(line) {
@@ -320,7 +342,23 @@ function flowJobCaller(raw) {
   const fields = flowFields(raw);
   if (!fields) return null;
   const uses = fields.get('uses');
-  return uses === undefined ? false : softwareFactoryReference(flowScalar(uses));
+  if (uses === undefined) return false;
+  const value = flowScalar(uses);
+  return value === INVALID_YAML || /^[&*!]/.test(value) ? true : softwareFactoryReference(value);
+}
+
+function yamlNodeProperty(raw) {
+  return /^[&*!]/.test(raw.trim());
+}
+
+function continuedScalar(lines, index, indent) {
+  const parts = [];
+  for (const next of lines.slice(index + 1)) {
+    if (!next.trim() || next.trim().startsWith('#')) continue;
+    if (/^ */.exec(next)[0].length <= indent) break;
+    parts.push(next.trim());
+  }
+  return parts.join(' ');
 }
 
 function callsSoftwareFactory(text) {
@@ -356,11 +394,13 @@ function callsSoftwareFactory(text) {
     const directJobUse = grandparent?.key === 'jobs' && grandparent.indent === rootIndent && key === 'uses';
     const stepUse = parent?.key === '-' && grandparent?.key === 'steps' &&
       keys[keys.length - 3]?.indent > rootIndent && keys[keys.length - 4]?.key === 'jobs';
+    if (indent === rootIndent && key === 'jobs' && yamlNodeProperty(raw)) return true;
+    if (parent?.key === 'jobs' && parent.indent === rootIndent && yamlNodeProperty(raw)) return true;
     if (indent === rootIndent && key === 'jobs' && raw.trim().startsWith('{')) {
       const fields = flowFields(flowText([raw, ...lines.slice(index + 1)], 0, indent));
       if (!fields) return true;
       for (const job of fields.values()) {
-        if (job.trim().startsWith('{') && flowJobCaller(job) !== false) return true;
+        if (yamlNodeProperty(job) || (job.trim().startsWith('{') && flowJobCaller(job) !== false)) return true;
       }
     }
     if (parent?.key === 'jobs' && parent.indent === rootIndent && raw.trim().startsWith('{')) {
@@ -380,9 +420,10 @@ function callsSoftwareFactory(text) {
       continue;
     }
     if (key === 'uses' && (directJobUse || stepUse)) {
-      const scalar = /^(?:"([^"]+)"|'([^']+)')\s*(?:#.*)?$/.exec(raw);
-      const value = scalar ? (scalar[1] ?? scalar[2]) : raw.replace(/\s+#.*$/, '').trim();
-      if (softwareFactoryReference(value)) return true;
+      const scalar = raw.trim() && !raw.trim().startsWith('#') ? raw : continuedScalar(lines, index, keyIndent);
+      if (yamlNodeProperty(scalar) || !scalar) return true;
+      const value = yamlScalar(scalar);
+      if (value === INVALID_YAML || softwareFactoryReference(yamlText(value) ?? '')) return true;
     }
     if (!raw.trim() || raw.trim().startsWith('#')) keys.push({ key, indent: keyIndent });
   }
