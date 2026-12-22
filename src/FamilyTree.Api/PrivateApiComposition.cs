@@ -506,27 +506,14 @@ internal static class PrivateApiEndpoints
                         timer.Elapsed, activity);
                     return Results.StatusCode(StatusCodes.Status404NotFound);
                 }
-                try
-                {
-                    var trees = new PrivateTreeReadService(
-                        new SingleTransactionTreeReadSource(families, options));
-                    var tree = await trees.GetAsync(viewer.Value, familyId, branchId, centerId,
-                        options, context.RequestAborted);
-                    var outcome = tree is null ? FamilyOutcome.Denied : FamilyOutcome.Allowed;
-                    RecordBoundedWorkflow(FamilyWorkload.GraphTraversal, outcome, timer.Elapsed, activity);
-                    return tree is null ? Results.StatusCode(StatusCodes.Status404NotFound) :
-                        Results.Ok(tree);
-                }
-                catch (Exception exception) when (exception is not
-                    (OutOfMemoryException or AccessViolationException))
-                {
-                    var outcome = exception is UnauthorizedAccessException or InvalidOperationException
-                        or ArgumentException or InvalidDataException
-                        ? FamilyOutcome.Denied
-                        : FamilyOutcome.Failed;
-                    RecordBoundedWorkflow(FamilyWorkload.GraphTraversal, outcome, timer.Elapsed, activity);
-                    throw;
-                }
+                var trees = new PrivateTreeReadService(
+                    new SingleTransactionTreeReadSource(families, options));
+                var tree = await trees.GetAsync(viewer.Value, familyId, branchId, centerId,
+                    options, context.RequestAborted);
+                var outcome = tree is null ? FamilyOutcome.Denied : FamilyOutcome.Allowed;
+                RecordBoundedWorkflow(FamilyWorkload.GraphTraversal, outcome, timer.Elapsed, activity);
+                return tree is null ? Results.StatusCode(StatusCodes.Status404NotFound) :
+                    Results.Ok(tree);
             }).WithMetadata(PrivateApiBoundary.EnabledPrivateEndpoint.Instance);
 
         app.MapPost($"{FamilyBranchPath}/people/{{personId:guid}}/visibility",
@@ -737,13 +724,6 @@ internal static class PrivateApiEndpoints
                 timer.Elapsed, activity);
             return Results.StatusCode(StatusCodes.Status404NotFound);
         }
-        catch (Exception exception) when (exception is not
-            (OutOfMemoryException or AccessViolationException))
-        {
-            RecordBoundedWorkflow(FamilyWorkload.Authorization, FamilyOutcome.Failed,
-                timer.Elapsed, activity);
-            throw;
-        }
     }
 
     internal static async Task<IResult> ExecuteWriteAsync(HttpContext context,
@@ -781,13 +761,6 @@ internal static class PrivateApiEndpoints
             RecordBoundedWorkflow(FamilyWorkload.Authorization, FamilyOutcome.Denied,
                 timer.Elapsed, activity);
             return Results.StatusCode(StatusCodes.Status404NotFound);
-        }
-        catch (Exception exception) when (exception is not
-            (OutOfMemoryException or AccessViolationException))
-        {
-            RecordBoundedWorkflow(FamilyWorkload.Authorization, FamilyOutcome.Failed,
-                timer.Elapsed, activity);
-            throw;
         }
     }
 

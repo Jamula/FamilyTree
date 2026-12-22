@@ -102,15 +102,12 @@ internal static class PrivateApiProfileClaimEndpoints
                 timer.Elapsed, activity);
             return result;
         }
-        catch (Exception exception) when (exception is not
-            (OutOfMemoryException or AccessViolationException))
+        catch (Exception exception) when (exception is UnauthorizedAccessException or
+                                           InvalidOperationException or ArgumentException or
+                                           InvalidDataException)
         {
-            var outcome = exception is UnauthorizedAccessException or InvalidOperationException
-                or ArgumentException or InvalidDataException
-                ? FamilyOutcome.Denied
-                : FamilyOutcome.Failed;
-            PrivateApiEndpoints.RecordBoundedWorkflow(FamilyWorkload.Moderation, outcome,
-                timer.Elapsed, activity);
+            PrivateApiEndpoints.RecordBoundedWorkflow(FamilyWorkload.Moderation,
+                FamilyOutcome.Denied, timer.Elapsed, activity);
             throw;
         }
     }

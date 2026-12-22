@@ -47,12 +47,9 @@ public static class ApiApplication
             finally
             {
                 FamilyTelemetry.Record(operation, statusCode, stopwatch.Elapsed);
-                if (statusCode is StatusCodes.Status501NotImplemented
-                    or StatusCodes.Status500InternalServerError)
+                if (statusCode >= 500)
                 {
-                    var outcome = statusCode == StatusCodes.Status501NotImplemented
-                        ? FamilyOutcome.Denied
-                        : FamilyOutcome.Failed;
+                    var outcome = ClassifyHttpWorkflowOutcome(statusCode);
                     using var workflow = FamilyTelemetry.StartWorkflow(FamilyWorkload.Authorization);
                     FamilyTelemetry.CompleteWorkflowSpan(workflow, outcome);
                     FamilyTelemetry.RecordWorkflow(FamilyWorkload.Authorization, outcome,
@@ -138,4 +135,10 @@ public static class ApiApplication
         }).WithName("Capabilities");
         return app;
     }
+
+    internal static FamilyOutcome ClassifyHttpWorkflowOutcome(int statusCode) =>
+        statusCode == StatusCodes.Status501NotImplemented ? FamilyOutcome.Denied :
+        statusCode >= 500 ? FamilyOutcome.Failed :
+        statusCode >= 400 ? FamilyOutcome.Denied :
+        FamilyOutcome.Allowed;
 }
