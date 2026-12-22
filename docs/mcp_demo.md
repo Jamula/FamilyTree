@@ -37,8 +37,7 @@ Try: **"Using familytree-fictional tools, list the fictional people, propose a n
 
 ## CI and safety
 
-- `scripts/smoke-mcp.py` exercises MCP initialization, tool discovery, the synthetic overview, and staging and listing a pending, unapproved, unpersisted person draft over stdio on the standard public GitHub Actions runner. It does not invoke `ListDemoPeople` or restart the process.
-- `McpStdioRestartEvidenceAssertions` starts a fresh local stdio process, invokes `ListDemoPeople`, stages an unapproved in-memory person draft, then restarts the process and proves that draft is gone.
+- `scripts/smoke-mcp.py` exercises MCP initialization, tool discovery, the synthetic overview, `ListDemoPeople`, and staging a pending, unapproved, unpersisted person draft over stdio. It then restarts the process and proves that draft is gone.
 - `SyntheticDemoAssertions` validates stable fictional IDs, relationship endpoints, no self-links, a disconnected person, step relationships and the five-generation chain.
 - Proposals are explicitly **pending**, unapproved and ephemeral. No tool can approve, persist, delete or export actual genealogy data.
 - MCP startup fails closed unless the reviewed synthetic tool class and exact method set are the only registered MCP tools. Local capability and consent negotiation (`McpIdentityBinder`, `McpCapabilityPolicy`) grants only requested, explicitly consented synthetic capabilities and scopes; private data and publication remain denied.
