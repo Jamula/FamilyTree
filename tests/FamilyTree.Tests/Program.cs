@@ -54,4 +54,4 @@ SqliteScopedRelationshipAssertions.Run();
 await VerifiedFamilyMembershipAssertions.RunAsync();
 await ProfileClaimPersistenceAssertions.RunAsync();
 await RecoverySuiteAssertions.RunAsync();
-RecoveryCommandAssertions.RunIsolated();
+RecoveryCommandAssertions.RunForCoverageCollection();

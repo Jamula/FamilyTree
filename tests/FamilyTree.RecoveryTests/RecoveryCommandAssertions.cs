@@ -49,7 +49,52 @@ internal static class RecoveryCommandAssertions
                 store.ReviewPerson(familyId, adminId, proposal, approve: true);
             }
 
-            Run(databasePath, keyPath, backupKey, familyKey, familyId, memberId, person);
+            Run(databasePath, keyPath, backupKey, familyKey, familyId, memberId, person,
+                exerciseEntryPointAndLinks: true);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(familyKey);
+            CryptographicOperations.ZeroMemory(backupKey);
+            try
+            {
+                Directory.Delete(directory, recursive: true);
+            }
+            catch (IOException)
+            {
+            }
+        }
+    }
+
+    public static void RunForCoverageCollection()
+    {
+        var directory = Path.Combine(
+            Path.GetTempPath(), "familytree-recovery-cover-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        var databasePath = Path.Combine(directory, "synthetic.sqlite");
+        var keyPath = Path.Combine(directory, "recovery.key");
+        var familyKey = RandomNumberGenerator.GetBytes(32);
+        var backupKey = RandomNumberGenerator.GetBytes(32);
+        var familyId = Guid.NewGuid();
+        var adminId = Guid.NewGuid();
+        var memberId = Guid.NewGuid();
+        var person = new Person(Guid.NewGuid(), "Fictional Cypress Person");
+        try
+        {
+            File.WriteAllBytes(keyPath, backupKey);
+            using (var store = new SqliteFamilyStore(databasePath, familyKey))
+            {
+                store.CreateFictionalFamily(familyId, adminId);
+                var invitation = store.IssueInvitation(
+                    familyId, adminId, memberId, DateTimeOffset.UtcNow.AddDays(1), DateTimeOffset.UtcNow);
+                store.AcceptInvitation(familyId, memberId, invitation, DateTimeOffset.UtcNow);
+                store.ApproveMember(familyId, adminId, memberId);
+                var proposal = store.ProposePerson(familyId, memberId, person);
+                store.ReviewPerson(familyId, adminId, proposal, approve: true);
+            }
+
+            Run(databasePath, keyPath, backupKey, familyKey, familyId, memberId, person,
+                exerciseEntryPointAndLinks: false);
         }
         finally
         {
@@ -68,25 +113,36 @@ internal static class RecoveryCommandAssertions
     public static void Run(
         string databasePath, string keyPath, byte[] backupKey, byte[] familyKey,
         Guid familyId, Guid memberId, Person person)
+        => Run(databasePath, keyPath, backupKey, familyKey, familyId, memberId, person,
+            exerciseEntryPointAndLinks: true);
+
+    private static void Run(
+        string databasePath, string keyPath, byte[] backupKey, byte[] familyKey,
+        Guid familyId, Guid memberId, Person person, bool exerciseEntryPointAndLinks)
     {
         var directory = Path.GetDirectoryName(databasePath)!;
-        AssertUsageBranches(databasePath, keyPath, directory);
+        AssertUsageBranches(databasePath, keyPath, directory, exerciseEntryPointAndLinks);
         AssertPathAndKeyFailures(databasePath, keyPath, backupKey, directory);
         AssertPathDecisions();
         AssertSuccessfulRoundTrip(
             databasePath, keyPath, backupKey, familyKey, familyId, memberId, person, directory);
-        AssertLinkRejection(databasePath, keyPath, backupKey, directory);
+        if (exerciseEntryPointAndLinks)
+            AssertLinkRejection(databasePath, keyPath, backupKey, directory);
     }
 
-    private static void AssertUsageBranches(string databasePath, string keyPath, string directory)
+    private static void AssertUsageBranches(
+        string databasePath, string keyPath, string directory, bool exerciseEntryPoint)
     {
         var output = Path.Combine(directory, "usage-rejected.backup");
         var missingKey = Path.Combine(directory, "missing-usage.key");
-        AssertUsage(RunMain(), "entry point reports both command forms when arguments are missing");
         var inProcess = Run();
         AssertUsage(inProcess, "in-process command reports the same usage as the entry point");
-        Check(RunMain().Error == inProcess.Error && RunMain().ExitCode == inProcess.ExitCode,
-            "entry point usage text matches the in-process command");
+        if (exerciseEntryPoint)
+        {
+            AssertUsage(RunMain(), "entry point reports both command forms when arguments are missing");
+            Check(RunMain().Error == inProcess.Error && RunMain().ExitCode == inProcess.ExitCode,
+                "entry point usage text matches the in-process command");
+        }
 
         AssertUsage(Run("backup"), "too few arguments are usage, not a recovery failure");
         AssertUsage(Run("backup", "--database", databasePath, "--output", output, "--key-file"),
@@ -128,10 +184,13 @@ internal static class RecoveryCommandAssertions
         Check(!File.Exists(output) && !File.Exists(missingKey),
             "option rejection does not create files or require the key to exist");
 
-        var relativeFailure = RunMain("backup", "--database", databasePath, "--output", output,
-            "--key-file", "relative.key");
-        AssertFailure(relativeFailure, "entry point maps a relative key path to the generic failure");
-        Check(!File.Exists(output), "entry-point failure does not create an output file");
+        if (exerciseEntryPoint)
+        {
+            var relativeFailure = RunMain("backup", "--database", databasePath, "--output", output,
+                "--key-file", "relative.key");
+            AssertFailure(relativeFailure, "entry point maps a relative key path to the generic failure");
+            Check(!File.Exists(output), "entry-point failure does not create an output file");
+        }
     }
 
     private static void AssertPathAndKeyFailures(
