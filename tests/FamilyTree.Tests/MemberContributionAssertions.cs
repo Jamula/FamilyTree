@@ -57,27 +57,29 @@ internal static class MemberContributionAssertions
         Deny(() => approvedStory.Review(moderator, family, true, false),
             "reviewed contribution cannot be reviewed again");
 
-        Check(approvedPhoto.CanPublishMedia(true, true, true, false, false),
-            "approved photo requires valid consent and viewer permission");
+        Check(approvedPhoto.CanPublishMedia(true, true, true, false, false, mediaScanClean: true),
+            "approved photo requires valid consent, a clean scan, and viewer permission");
+        Check(!approvedPhoto.CanPublishMedia(true, true, true, false, false, mediaScanClean: false),
+            "photo requires a clean trusted scan");
         Check(!approvedPhoto.CanPublishMedia(subjectConsentVerified: false,
                 mediaOwnerConsentVerified: true, viewerHasFieldPermission: true,
-                subjectIsMinor: true, guardianConsentVerified: true),
+                subjectIsMinor: true, guardianConsentVerified: true, mediaScanClean: true),
             "photo requires subject consent");
         Check(!approvedPhoto.CanPublishMedia(subjectConsentVerified: true,
                 mediaOwnerConsentVerified: false, viewerHasFieldPermission: true,
-                subjectIsMinor: true, guardianConsentVerified: true),
+                subjectIsMinor: true, guardianConsentVerified: true, mediaScanClean: true),
             "photo requires media owner consent");
-        Check(!approvedPhoto.CanPublishMedia(true, true, false, false, false),
+        Check(!approvedPhoto.CanPublishMedia(true, true, false, false, false, true),
             "photo requires viewer field permission");
-        Check(!approvedPhoto.CanPublishMedia(true, true, true, true, false),
+        Check(!approvedPhoto.CanPublishMedia(true, true, true, true, false, true),
             "minor photo requires guardian consent");
-        Check(!photo.CanPublishMedia(true, true, true, false, false),
+        Check(!photo.CanPublishMedia(true, true, true, false, false, true),
             "pending photo cannot be published");
-        Check(!approvedStory.CanPublishMedia(true, true, true, false, false),
+        Check(!approvedStory.CanPublishMedia(true, true, true, false, false, true),
             "stories cannot be treated as media assets");
 
         var rejectedPhoto = photo.Review(moderator, family, true, false);
-        Check(!rejectedPhoto.CanPublishMedia(true, true, true, false, false),
+        Check(!rejectedPhoto.CanPublishMedia(true, true, true, false, false, true),
             "rejected photo cannot be published");
         Deny(() => rejectedPhoto.RevealForModeration(moderator, family, true),
             "moderator preview is unavailable after rejection");

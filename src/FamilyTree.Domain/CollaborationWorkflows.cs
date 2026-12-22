@@ -6,6 +6,12 @@ using System.Text.RegularExpressions;
 namespace FamilyTree.Domain;
 
 public enum CollaborationContributionStatus { PendingReview, Approved, Rejected, Revoked }
+
+/// <summary>
+/// Trusted scanner verdict for a photo descriptor. No binary is stored or scanned here.
+/// Branch publication fails closed unless a non-contributor authority records Clean.
+/// </summary>
+public enum MediaScanVerdict { Unscanned, Clean, Rejected }
 public enum GratitudeModerationStatus { None, PendingModeration, Approved, Rejected, Revoked }
 public enum FeedbackSeverity { Low, Medium, High }
 public enum FeedbackWorkflowStatus { Submitted, Triaged, Escalated, Closed, RejectedAsAbuse }
@@ -68,7 +74,8 @@ public sealed record ContributionConsentState(
     bool SubjectIsMinor,
     bool SubjectConsentVerified,
     bool MediaOwnerConsentVerified,
-    bool GuardianConsentVerified);
+    bool GuardianConsentVerified,
+    MediaScanVerdict MediaScan = MediaScanVerdict.Unscanned);
 
 public sealed record SourcedContributionPayload(
     string PrivateDetails,
@@ -258,6 +265,34 @@ public sealed class SourcedContribution
             CreatedUtc, ReviewedUtc, _privateDetails, _sourceCitation, _media);
     }
 
+    /// <summary>
+    /// Records a trusted scan verdict. The contributor cannot self-attest, and
+    /// this method never accepts or inspects photo bytes.
+    /// </summary>
+    public SourcedContribution RecordMediaScan(
+        Guid scannerId,
+        Guid scannerFamilyId,
+        Guid scannerBranchId,
+        bool isTrustedScanAuthority,
+        MediaScanVerdict verdict)
+    {
+        if (!Enum.IsDefined(verdict) || verdict == MediaScanVerdict.Unscanned)
+            throw new ArgumentException("Media scan verdict must be clean or rejected.");
+        if (Kind != MemberContributionKind.Photo ||
+            scannerId == Guid.Empty ||
+            scannerId == ContributorPrincipalId ||
+            scannerFamilyId != FamilyId ||
+            scannerBranchId != BranchId ||
+            !isTrustedScanAuthority ||
+            Status is CollaborationContributionStatus.Rejected or CollaborationContributionStatus.Revoked)
+            throw new UnauthorizedAccessException("Media scan update denied.");
+
+        return new SourcedContribution(
+            Id, FamilyId, BranchId, ContributorPrincipalId, SubjectPersonId, Kind,
+            Visibility, Status, _occurredOn, Consent with { MediaScan = verdict },
+            ModeratorPrincipalId, CreatedUtc, ReviewedUtc, _privateDetails, _sourceCitation, _media);
+    }
+
     public SourcedContribution Revoke(
         Guid actorId,
         Guid actorFamilyId,
@@ -276,7 +311,13 @@ public sealed class SourcedContribution
         return new SourcedContribution(
             Id, FamilyId, BranchId, ContributorPrincipalId, SubjectPersonId, Kind,
             Visibility.PersonAndRecipient, CollaborationContributionStatus.Revoked,
-            _occurredOn, Consent with { SubjectConsentVerified = false, MediaOwnerConsentVerified = false, GuardianConsentVerified = false },
+            _occurredOn, Consent with
+            {
+                SubjectConsentVerified = false,
+                MediaOwnerConsentVerified = false,
+                GuardianConsentVerified = false,
+                MediaScan = MediaScanVerdict.Unscanned
+            },
             actorId == ContributorPrincipalId ? ModeratorPrincipalId : actorId,
             CreatedUtc, revokedUtc, _privateDetails, _sourceCitation, _media);
     }
@@ -293,7 +334,7 @@ public sealed class SourcedContribution
             return false;
         if (viewerId == ContributorPrincipalId)
             return true;
-        if (isModerator && Status != CollaborationContributionStatus.Revoked)
+        if (isModerator && Status == CollaborationContributionStatus.PendingReview)
             return true;
         if (Status != CollaborationContributionStatus.Approved || !viewerHasBranchPermission)
             return false;
@@ -305,7 +346,8 @@ public sealed class SourcedContribution
                 moderatorApproved: true,
                 viewerHasFieldPermission,
                 Consent.SubjectIsMinor,
-                Consent.GuardianConsentVerified)
+                Consent.GuardianConsentVerified,
+                Consent.MediaScan == MediaScanVerdict.Clean)
             : GratitudePrivacyGate.CanPublishContribution(
                 Consent.SubjectConsentVerified,
                 moderatorApproved: true,
@@ -476,6 +518,18 @@ public sealed class GratitudeWorkflowEntry
 
         var senderConsent = SenderConsentGranted || isSender;
         var recipientConsent = RecipientConsentGranted || isRecipient;
+        if (Visibility == Visibility.BranchMembers &&
+            ModerationStatus == GratitudeModerationStatus.Approved &&
+            senderConsent && recipientConsent &&
+            ModeratorPrincipalId is not null)
+        {
+            return new GratitudeWorkflowEntry(
+                Id, FamilyId, BranchId, SenderPrincipalId, RecipientPrincipalId,
+                Visibility.BranchMembers, senderConsent, recipientConsent,
+                GratitudeModerationStatus.Approved, ModeratorPrincipalId,
+                CreatedUtc, updatedUtc, _message);
+        }
+
         var nextModeration = requestBroaderDisplay || (senderConsent && recipientConsent)
             ? GratitudeModerationStatus.PendingModeration
             : ModerationStatus;
@@ -607,13 +661,15 @@ public sealed record FeedbackAbusePolicy(
     TimeSpan? Cooldown = null,
     TimeSpan? DuplicateWindow = null,
     int MaxTrackedPrincipals = 256,
-    int MaxTrackedFamilies = 64)
+    int MaxTrackedFamilies = 64,
+    TimeSpan? AbuseBlock = null)
 {
     public static FeedbackAbusePolicy Default { get; } = new();
 
     public TimeSpan EffectiveWindow => Window ?? TimeSpan.FromHours(1);
     public TimeSpan EffectiveCooldown => Cooldown ?? TimeSpan.FromSeconds(30);
     public TimeSpan EffectiveDuplicateWindow => DuplicateWindow ?? TimeSpan.FromMinutes(15);
+    public TimeSpan EffectiveAbuseBlock => AbuseBlock ?? TimeSpan.FromHours(1);
 
     public void Validate()
     {
@@ -623,6 +679,7 @@ public sealed record FeedbackAbusePolicy(
             EffectiveWindow < TimeSpan.FromMinutes(1) || EffectiveWindow > TimeSpan.FromHours(24) ||
             EffectiveCooldown < TimeSpan.Zero || EffectiveCooldown > EffectiveWindow ||
             EffectiveDuplicateWindow < TimeSpan.Zero || EffectiveDuplicateWindow > TimeSpan.FromHours(24) ||
+            EffectiveAbuseBlock < TimeSpan.Zero || EffectiveAbuseBlock > TimeSpan.FromHours(24) ||
             MaxTrackedPrincipals is < 1 or > 10_000 ||
             MaxTrackedFamilies is < 1 or > 10_000)
             throw new ArgumentException("Feedback abuse policy is invalid.");
@@ -644,6 +701,7 @@ public sealed class FeedbackRateLimiter
     private readonly Lock _sync = new();
     private readonly Dictionary<Guid, List<(DateTimeOffset At, string ContentHash)>> _principalHistory = [];
     private readonly Dictionary<Guid, List<DateTimeOffset>> _familyHistory = [];
+    private readonly Dictionary<(Guid FamilyId, Guid SubmitterId), DateTimeOffset> _abuseBlocks = [];
 
     public FeedbackRateLimiter(FeedbackAbusePolicy? policy = null)
     {
@@ -658,6 +716,9 @@ public sealed class FeedbackRateLimiter
 
         lock (_sync)
         {
+            if (_abuseBlocks.TryGetValue((familyId, submitterId), out var blockedUntil) && nowUtc < blockedUntil)
+                throw new FeedbackRateLimitException("Feedback blocked after abuse rejection.");
+
             var windowCutoff = nowUtc - _policy.EffectiveWindow;
             var dupCutoff = nowUtc - _policy.EffectiveDuplicateWindow;
             PruneExpired(windowCutoff, dupCutoff);
@@ -699,6 +760,17 @@ public sealed class FeedbackRateLimiter
             _principalHistory[submitterId] = principalEvents;
             _familyHistory[familyId] = familyEvents;
         }
+    }
+
+    public void RecordAbuseRejection(Guid familyId, Guid submitterId, DateTimeOffset rejectedUtc)
+    {
+        if (familyId == Guid.Empty || submitterId == Guid.Empty)
+            throw new ArgumentException("Abuse block key is invalid.");
+        if (_policy.EffectiveAbuseBlock <= TimeSpan.Zero)
+            return;
+
+        lock (_sync)
+            _abuseBlocks[(familyId, submitterId)] = rejectedUtc + _policy.EffectiveAbuseBlock;
     }
 
     private void PruneExpired(DateTimeOffset windowCutoff, DateTimeOffset dupCutoff)
@@ -1034,6 +1106,15 @@ public static class FeedbackPiiSanitizer
 }
 
 /// <summary>
+/// Non-sensitive intake receipt. It never includes private prose, contacts, or member identifiers.
+/// </summary>
+public sealed record FeedbackReceipt(
+    Guid ReceiptId,
+    FeedbackTopic Topic,
+    FeedbackSeverity Severity,
+    FeedbackWorkflowStatus Status);
+
+/// <summary>
 /// Full in-app feedback entry supporting categorization, severity, lifecycle
 /// moderation, rate-limited intake, and PII-stripped public escalation drafts.
 /// </summary>
@@ -1138,7 +1219,8 @@ public sealed class CollaborationFeedbackEntry
         Guid moderatorBranchId,
         bool canModerate,
         FeedbackWorkflowStatus nextStatus,
-        DateTimeOffset triagedUtc)
+        DateTimeOffset triagedUtc,
+        FeedbackRateLimiter? abuseGuard = null)
     {
         if (moderatorId == Guid.Empty ||
             moderatorId == SubmitterPrincipalId ||
@@ -1159,6 +1241,9 @@ public sealed class CollaborationFeedbackEntry
         };
         if (!validTransition)
             throw new InvalidOperationException("Feedback lifecycle transition denied.");
+
+        if (nextStatus == FeedbackWorkflowStatus.RejectedAsAbuse)
+            abuseGuard?.RecordAbuseRejection(FamilyId, SubmitterPrincipalId, triagedUtc);
 
         return new CollaborationFeedbackEntry(
             Id, FamilyId, BranchId, SubmitterPrincipalId, Topic, Severity,
@@ -1193,6 +1278,8 @@ public sealed class CollaborationFeedbackEntry
             FeedbackWorkflowStatus.Escalated, moderatorId, CreatedUtc, escalatedUtc, _privateDetails);
         return (updated, payload);
     }
+
+    public FeedbackReceipt CreateReceipt() => new(Id, Topic, Severity, Status);
 
     public string RevealToTrustedSubmitter(Guid verifiedPrincipal, Guid viewerFamilyId, Guid viewerBranchId) =>
         verifiedPrincipal == SubmitterPrincipalId && viewerFamilyId == FamilyId && viewerBranchId == BranchId

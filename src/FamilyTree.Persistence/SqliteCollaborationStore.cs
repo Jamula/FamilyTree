@@ -29,7 +29,8 @@ public sealed class SqliteCollaborationStore : IDisposable
         string PrivateDetails,
         string SourceCitation,
         SourcedMediaDescriptor? Media,
-        DateOnly? OccurredOn);
+        DateOnly? OccurredOn,
+        MediaScanVerdict MediaScan = MediaScanVerdict.Unscanned);
 
     private readonly string _path;
     private readonly byte[] _key;
@@ -295,6 +296,41 @@ public sealed class SqliteCollaborationStore : IDisposable
         return revoked;
     }
 
+    public SourcedContribution RecordContributionMediaScan(
+        Guid familyId,
+        Guid branchId,
+        Guid contributionId,
+        Guid scannerId,
+        bool isTrustedScanAuthority,
+        MediaScanVerdict verdict,
+        DateTimeOffset recordedUtc)
+    {
+        RequireIds(familyId, branchId, contributionId);
+        using var con = Open();
+        using var tx = con.BeginTransaction(deferred: false);
+        var existing = LoadContributionRow(con, tx, familyId, branchId, contributionId);
+        var scanned = existing.RecordMediaScan(
+            scannerId, familyId, branchId, isTrustedScanAuthority, verdict);
+        var reencrypted = EncryptContribution(scanned);
+
+        Exec(con, tx, """
+            UPDATE collab_contributions
+            SET encrypted_payload=$payload
+            WHERE id=$id AND family_id=$family AND branch_id=$branch;
+            """,
+            ("$payload", reencrypted),
+            ("$id", contributionId.ToString("D")),
+            ("$family", familyId.ToString("D")),
+            ("$branch", branchId.ToString("D")));
+        Audit(con, tx, familyId, branchId, contributionId, scannerId,
+            scanned.Consent.MediaScan == MediaScanVerdict.Clean
+                ? "contribution-media-scan-clean"
+                : "contribution-media-scan-rejected",
+            recordedUtc);
+        tx.Commit();
+        return scanned;
+    }
+
     public (SourcedContribution Metadata, SourcedContributionPayload Payload) ReadContribution(
         Guid familyId,
         Guid branchId,
@@ -414,7 +450,7 @@ public sealed class SqliteCollaborationStore : IDisposable
         Exec(con, tx, """
             UPDATE collab_gratitudes
             SET visibility=$vis, sender_consent=$sc, recipient_consent=$rc,
-                moderation_status=$ms, moderator_id=NULL, updated_utc=$updated,
+                moderation_status=$ms, moderator_id=$mod, updated_utc=$updated,
                 encrypted_message=$msg
             WHERE id=$id AND family_id=$family AND branch_id=$branch;
             """,
@@ -422,6 +458,7 @@ public sealed class SqliteCollaborationStore : IDisposable
             ("$sc", updated.SenderConsentGranted ? 1 : 0),
             ("$rc", updated.RecipientConsentGranted ? 1 : 0),
             ("$ms", updated.ModerationStatus.ToString()),
+            ("$mod", (object?)updated.ModeratorPrincipalId?.ToString("D") ?? DBNull.Value),
             ("$updated", FormatUtc(updatedUtc)),
             ("$msg", reencrypted),
             ("$id", gratitudeId.ToString("D")),
@@ -726,7 +763,8 @@ public sealed class SqliteCollaborationStore : IDisposable
             contribution.ContributorPrincipalId, contribution.FamilyId, contribution.BranchId,
             isModerator: false, viewerHasBranchPermission: false, viewerHasFieldPermission: false);
         var envelope = new EncryptedContributionEnvelope(
-            payload.PrivateDetails, payload.SourceCitation, payload.Media, payload.OccurredOn);
+            payload.PrivateDetails, payload.SourceCitation, payload.Media, payload.OccurredOn,
+            contribution.Consent.MediaScan);
         return EncryptJson(BuildContributionAad(contribution), envelope);
     }
 
@@ -765,6 +803,19 @@ public sealed class SqliteCollaborationStore : IDisposable
 
         var familyStr = familyId.ToString("D");
         var submitterStr = submitterId.ToString("D");
+        if (policy.EffectiveAbuseBlock > TimeSpan.Zero)
+        {
+            var abuseCutoff = FormatUtc(nowUtc - policy.EffectiveAbuseBlock);
+            var abuseCount = Scalar<long>(con, tx, """
+                SELECT COUNT(*) FROM collab_feedback
+                WHERE family_id=$f AND submitter_id=$s AND status='RejectedAsAbuse'
+                  AND updated_utc > $cut;
+                """,
+                ("$f", familyStr), ("$s", submitterStr), ("$cut", abuseCutoff));
+            if (abuseCount > 0)
+                throw new FeedbackRateLimitException("Feedback blocked after abuse rejection.");
+        }
+
 
         var familyTracked = Scalar<long>(con, tx,
             "SELECT COUNT(DISTINCT family_id) FROM collab_feedback_rate_events WHERE submitted_unix_ms > $cut AND family_id != $f;",
@@ -841,7 +892,7 @@ public sealed class SqliteCollaborationStore : IDisposable
         var kind = ParseEnum<MemberContributionKind>(reader.GetString(5), "contribution kind");
         var visibility = ParseEnum<Visibility>(reader.GetString(6), "visibility");
         var status = ParseEnum<CollaborationContributionStatus>(reader.GetString(7), "status");
-        var consent = new ContributionConsentState(
+        var columnConsent = new ContributionConsentState(
             ParseFlag(reader.GetInt64(8)),
             ParseFlag(reader.GetInt64(9)),
             ParseFlag(reader.GetInt64(10)),
@@ -852,8 +903,9 @@ public sealed class SqliteCollaborationStore : IDisposable
         var blob = reader.GetFieldValue<byte[]>(15);
         var aad = BuildContributionAad(
             familyId, branchId, id, contributorId, subjectId,
-            kind, visibility, status, consent, moderatorId, createdUtc, reviewedUtc);
+            kind, visibility, status, columnConsent, moderatorId, createdUtc, reviewedUtc);
         var envelope = DecryptJson<EncryptedContributionEnvelope>(aad, blob);
+        var consent = columnConsent with { MediaScan = envelope.MediaScan };
 
         return SourcedContribution.Rehydrate(
             id, familyId, branchId, contributorId, subjectId,
