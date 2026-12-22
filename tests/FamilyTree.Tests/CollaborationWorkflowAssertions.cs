@@ -179,6 +179,8 @@ internal static class CollaborationWorkflowAssertions
             approvedStory.ModeratorPrincipalId == moderator &&
             approvedStory.ReviewedUtc == BaseTime.AddMinutes(5),
             "independent moderator approved contribution");
+        Check(!approvedStory.CanView(moderator, family, branch, true, true, true),
+            "moderator preview ends once the contribution is decided");
         Expect<UnauthorizedAccessException>(() => approvedStory.Review(moderator, family, branch, true, false, BaseTime.AddMinutes(6)),
             "cannot re-review approved contribution");
 
@@ -515,6 +517,8 @@ internal static class CollaborationWorkflowAssertions
         Expect<ArgumentException>(() => new FeedbackAbusePolicy(DuplicateWindow: TimeSpan.FromHours(25)).Validate(), "dup window too long");
         Expect<ArgumentException>(() => new FeedbackAbusePolicy(MaxTrackedPrincipals: 0).Validate(), "zero tracked principals");
         Expect<ArgumentException>(() => new FeedbackAbusePolicy(MaxTrackedFamilies: 0).Validate(), "zero tracked families");
+        Expect<ArgumentException>(() => new FeedbackAbusePolicy(AbuseBlock: TimeSpan.FromSeconds(-1)).Validate(), "negative abuse block");
+        Expect<ArgumentException>(() => new FeedbackAbusePolicy(AbuseBlock: TimeSpan.FromHours(25)).Validate(), "abuse block too long");
 
         // In-memory rate limiter tests
         var family = Guid.NewGuid();
@@ -569,6 +573,30 @@ internal static class CollaborationWorkflowAssertions
             family, branch, member2, FeedbackTopic.Other, FeedbackSeverity.Low,
             "Fourth family submission exceeds family cap.", BaseTime.AddMinutes(4), limiter),
             "per-family rate limit enforced");
+
+        var abuseLimiter = new FeedbackRateLimiter(new FeedbackAbusePolicy(
+            Cooldown: TimeSpan.Zero,
+            DuplicateWindow: TimeSpan.Zero,
+            AbuseBlock: TimeSpan.FromMinutes(20)));
+        var abuseFamily = Guid.NewGuid();
+        var abuseBranch = Guid.NewGuid();
+        var abuser = Guid.NewGuid();
+        var abuseModerator = Guid.NewGuid();
+        var abuseReport = CollaborationFeedbackEntry.Submit(
+            abuseFamily, abuseBranch, abuser, FeedbackTopic.Security, FeedbackSeverity.High,
+            "Synthetic repeated report.", BaseTime, abuseLimiter);
+        abuseReport.Triage(abuseModerator, abuseFamily, abuseBranch, true,
+            FeedbackWorkflowStatus.RejectedAsAbuse, BaseTime.AddMinutes(1), abuseLimiter);
+        Expect<FeedbackRateLimitException>(() => CollaborationFeedbackEntry.Submit(
+            abuseFamily, abuseBranch, abuser, FeedbackTopic.Other, FeedbackSeverity.Low,
+            "Still blocked in the same family.", BaseTime.AddMinutes(5), abuseLimiter),
+            "abuse rejection blocks the same family member");
+        _ = CollaborationFeedbackEntry.Submit(
+            Guid.NewGuid(), abuseBranch, abuser, FeedbackTopic.Other, FeedbackSeverity.Low,
+            "Other family is not blocked.", BaseTime.AddMinutes(5), abuseLimiter);
+        _ = CollaborationFeedbackEntry.Submit(
+            abuseFamily, abuseBranch, abuser, FeedbackTopic.Other, FeedbackSeverity.Low,
+            "Block expired.", BaseTime.AddMinutes(25), abuseLimiter);
 
         // After window elapses, expired entries prune cleanly and new submissions succeed
         var afterExpiry = CollaborationFeedbackEntry.Submit(
@@ -1026,6 +1054,32 @@ internal static class CollaborationWorkflowAssertions
                     familyA, branchA, contributor, FeedbackTopic.Correctness, FeedbackSeverity.Low,
                     "Fresh submission with default policy.", BaseTime.AddHours(2).AddMinutes(3)),
                     "shorter policy call from another family must not purge active duplicate/rate history");
+
+                var abusePolicy = new FeedbackAbusePolicy(
+                    MaxSubmissionsPerPrincipalPerWindow: 5,
+                    MaxSubmissionsPerFamilyPerWindow: 20,
+                    Window: TimeSpan.FromHours(1),
+                    Cooldown: TimeSpan.Zero,
+                    DuplicateWindow: TimeSpan.Zero,
+                    AbuseBlock: TimeSpan.FromMinutes(30),
+                    MaxTrackedPrincipals: 64,
+                    MaxTrackedFamilies: 64);
+                var abuseAt = BaseTime.AddDays(3);
+                var abuseEntry = reopened.SubmitFeedback(
+                    familyA, branchA, contributor, FeedbackTopic.Security, FeedbackSeverity.High,
+                    "Synthetic durable abuse report.", abuseAt, abusePolicy);
+                reopened.TriageFeedback(familyA, branchA, abuseEntry.Id, moderator, true,
+                    FeedbackWorkflowStatus.RejectedAsAbuse, abuseAt.AddMinutes(1));
+                Expect<FeedbackRateLimitException>(() => reopened.SubmitFeedback(
+                    familyA, branchA, contributor, FeedbackTopic.Other, FeedbackSeverity.Low,
+                    "Durable follow-up remains blocked.", abuseAt.AddMinutes(10), abusePolicy),
+                    "persisted abuse rejection blocks the same family member");
+                reopened.SubmitFeedback(
+                    familyB, branchB, contributor, FeedbackTopic.Other, FeedbackSeverity.Low,
+                    "Other family remains open after abuse rejection.", abuseAt.AddMinutes(10), abusePolicy);
+                reopened.SubmitFeedback(
+                    familyA, branchA, contributor, FeedbackTopic.Other, FeedbackSeverity.Low,
+                    "Durable abuse block expired.", abuseAt.AddMinutes(40), abusePolicy);
             }
 
             // Phase 3: Tamper & corrupt-row fail-closed tests
@@ -1113,14 +1167,6 @@ internal static class CollaborationWorkflowAssertions
         // Attacker forges valid Triaged + moderator on submitted feedback
         RunRawSql(forgeCopy, "UPDATE collab_feedback SET status='Triaged', moderator_id=$mod WHERE id=$id;",
             ("$mod", moderator.ToString("D")), ("$id", submittedFbId.ToString("D")));
-
-        var scanCopy = dbPath + ".tamper-scan";
-        File.Copy(dbPath, scanCopy, overwrite: true);
-        RunRawSql(scanCopy, "UPDATE collab_contributions SET media_scan='Clean' WHERE id=$id;",
-            ("$id", storyId.ToString("D")));
-        using (var s = new SqliteCollaborationStore(scanCopy, key))
-            Expect<InvalidDataException>(() => s.ReadContribution(familyA, branchA, storyId, contributor, false, true, true),
-                "forged media scan verdict fails AES-GCM AAD authentication");
 
         using (var s = new SqliteCollaborationStore(forgeCopy, key))
         {
@@ -1237,7 +1283,7 @@ internal static class CollaborationWorkflowAssertions
             "Story",
             "PersonAndRecipient",
             "Approved",
-            "1", "1", "0", "1", "Unscanned",
+            "1", "1", "0", "1",
             moderator.ToString("D"),
             BaseTime.ToUniversalTime().ToString("O", System.Globalization.CultureInfo.InvariantCulture),
             BaseTime.AddMinutes(1).ToUniversalTime().ToString("O", System.Globalization.CultureInfo.InvariantCulture)));

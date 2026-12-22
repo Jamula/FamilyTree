@@ -334,7 +334,7 @@ public sealed class SourcedContribution
             return false;
         if (viewerId == ContributorPrincipalId)
             return true;
-        if (isModerator && Status != CollaborationContributionStatus.Revoked)
+        if (isModerator && Status == CollaborationContributionStatus.PendingReview)
             return true;
         if (Status != CollaborationContributionStatus.Approved || !viewerHasBranchPermission)
             return false;
@@ -661,13 +661,15 @@ public sealed record FeedbackAbusePolicy(
     TimeSpan? Cooldown = null,
     TimeSpan? DuplicateWindow = null,
     int MaxTrackedPrincipals = 256,
-    int MaxTrackedFamilies = 64)
+    int MaxTrackedFamilies = 64,
+    TimeSpan? AbuseBlock = null)
 {
     public static FeedbackAbusePolicy Default { get; } = new();
 
     public TimeSpan EffectiveWindow => Window ?? TimeSpan.FromHours(1);
     public TimeSpan EffectiveCooldown => Cooldown ?? TimeSpan.FromSeconds(30);
     public TimeSpan EffectiveDuplicateWindow => DuplicateWindow ?? TimeSpan.FromMinutes(15);
+    public TimeSpan EffectiveAbuseBlock => AbuseBlock ?? TimeSpan.FromHours(1);
 
     public void Validate()
     {
@@ -677,6 +679,7 @@ public sealed record FeedbackAbusePolicy(
             EffectiveWindow < TimeSpan.FromMinutes(1) || EffectiveWindow > TimeSpan.FromHours(24) ||
             EffectiveCooldown < TimeSpan.Zero || EffectiveCooldown > EffectiveWindow ||
             EffectiveDuplicateWindow < TimeSpan.Zero || EffectiveDuplicateWindow > TimeSpan.FromHours(24) ||
+            EffectiveAbuseBlock < TimeSpan.Zero || EffectiveAbuseBlock > TimeSpan.FromHours(24) ||
             MaxTrackedPrincipals is < 1 or > 10_000 ||
             MaxTrackedFamilies is < 1 or > 10_000)
             throw new ArgumentException("Feedback abuse policy is invalid.");
@@ -698,6 +701,7 @@ public sealed class FeedbackRateLimiter
     private readonly Lock _sync = new();
     private readonly Dictionary<Guid, List<(DateTimeOffset At, string ContentHash)>> _principalHistory = [];
     private readonly Dictionary<Guid, List<DateTimeOffset>> _familyHistory = [];
+    private readonly Dictionary<(Guid FamilyId, Guid SubmitterId), DateTimeOffset> _abuseBlocks = [];
 
     public FeedbackRateLimiter(FeedbackAbusePolicy? policy = null)
     {
@@ -712,6 +716,9 @@ public sealed class FeedbackRateLimiter
 
         lock (_sync)
         {
+            if (_abuseBlocks.TryGetValue((familyId, submitterId), out var blockedUntil) && nowUtc < blockedUntil)
+                throw new FeedbackRateLimitException("Feedback blocked after abuse rejection.");
+
             var windowCutoff = nowUtc - _policy.EffectiveWindow;
             var dupCutoff = nowUtc - _policy.EffectiveDuplicateWindow;
             PruneExpired(windowCutoff, dupCutoff);
@@ -753,6 +760,17 @@ public sealed class FeedbackRateLimiter
             _principalHistory[submitterId] = principalEvents;
             _familyHistory[familyId] = familyEvents;
         }
+    }
+
+    public void RecordAbuseRejection(Guid familyId, Guid submitterId, DateTimeOffset rejectedUtc)
+    {
+        if (familyId == Guid.Empty || submitterId == Guid.Empty)
+            throw new ArgumentException("Abuse block key is invalid.");
+        if (_policy.EffectiveAbuseBlock <= TimeSpan.Zero)
+            return;
+
+        lock (_sync)
+            _abuseBlocks[(familyId, submitterId)] = rejectedUtc + _policy.EffectiveAbuseBlock;
     }
 
     private void PruneExpired(DateTimeOffset windowCutoff, DateTimeOffset dupCutoff)
@@ -1201,7 +1219,8 @@ public sealed class CollaborationFeedbackEntry
         Guid moderatorBranchId,
         bool canModerate,
         FeedbackWorkflowStatus nextStatus,
-        DateTimeOffset triagedUtc)
+        DateTimeOffset triagedUtc,
+        FeedbackRateLimiter? abuseGuard = null)
     {
         if (moderatorId == Guid.Empty ||
             moderatorId == SubmitterPrincipalId ||
@@ -1222,6 +1241,9 @@ public sealed class CollaborationFeedbackEntry
         };
         if (!validTransition)
             throw new InvalidOperationException("Feedback lifecycle transition denied.");
+
+        if (nextStatus == FeedbackWorkflowStatus.RejectedAsAbuse)
+            abuseGuard?.RecordAbuseRejection(FamilyId, SubmitterPrincipalId, triagedUtc);
 
         return new CollaborationFeedbackEntry(
             Id, FamilyId, BranchId, SubmitterPrincipalId, Topic, Severity,

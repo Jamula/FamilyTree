@@ -20,7 +20,13 @@
 - Sourced photos stay hidden from branch viewers until a trusted scanner who
   is not the contributor records `MediaScanVerdict.Clean`. A rejected or
   missing verdict fails closed. Stories and life events do not use that gate.
-  The workflow stores a verdict only; it does not accept or inspect bytes.
+  The verdict is stored inside the encrypted payload, not as a new table
+  column, and the workflow does not accept or inspect bytes. Moderator
+  preview is limited to pending review; a decided contribution follows the
+  same consent and scan gates as any other viewer.
+- An abuse rejection blocks that member from submitting more feedback in the
+  same family until the policy block expires. The block is derived from the
+  existing feedback row and does not add a table.
 - In-app feedback exposes `FeedbackReceipt` with receipt id, topic, severity,
   and status only. Private prose and member identifiers stay off that receipt
   and off public escalation drafts.
