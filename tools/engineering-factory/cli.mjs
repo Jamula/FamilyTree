@@ -263,6 +263,10 @@ function softwareFactoryReference(value) {
   return /^Jamula\/SoftwareFactory\/\.github\/workflows\/[^@\s]+(?:@.*)?$/i.test(value);
 }
 
+function quoteStartsToken(text, index) {
+  return index === 0 || /[\s{[,:]/.test(text[index - 1]);
+}
+
 function flowFields(raw) {
   const fields = [];
   let field = '';
@@ -270,11 +274,12 @@ function flowFields(raw) {
   let depth = 0;
   if (!raw.trim().startsWith('{')) return null;
   let closed = false;
-  for (const [index, char] of [...raw.trim().slice(1)].entries()) {
+  const text = raw.trim().slice(1);
+  for (const [index, char] of [...text].entries()) {
     if (quote) {
       field += char;
-      if (char === quote && (quote === "'" || [...raw.trim().slice(1)][index - 1] !== '\\')) quote = null;
-    } else if (char === '"' || char === "'") {
+      if (char === quote && (quote === "'" || text[index - 1] !== '\\')) quote = null;
+    } else if ((char === '"' || char === "'") && quoteStartsToken(text, index)) {
       field += char;
       quote = char;
     } else if (char === '{' || char === '[') {
@@ -317,7 +322,7 @@ function stripFlowComment(line) {
     const char = line[index];
     if (quote) {
       if (char === quote && (quote === "'" || line[index - 1] !== '\\')) quote = null;
-    } else if (char === '"' || char === "'") {
+    } else if ((char === '"' || char === "'") && quoteStartsToken(line, index)) {
       quote = char;
     } else if (char === '#' && (index === 0 || /\s/.test(line[index - 1]))) {
       return line.slice(0, index);
@@ -376,7 +381,7 @@ function continuedFlow(lines, index, indent) {
 
 function callsSoftwareFactory(text) {
   const keys = [];
-  const lines = text.split(/\r?\n/);
+  const lines = text.replace(/^\uFEFF/, '').split(/\r?\n/);
   const significant = lines.findIndex(line => line.trim() && !line.trim().startsWith('#') &&
     !/^\s*(?:---|\.\.\.)(?:\s+#.*)?\s*$/.test(line));
   if (significant !== -1) {
@@ -412,13 +417,8 @@ function callsSoftwareFactory(text) {
     const match = /^ *(?:-[ \t]+)?(?:"((?:\\.|[^"\\])*)"|'((?:''|[^'])*)'|([A-Za-z0-9_.-]+))[ \t]*:[ \t]*(.*)$/.exec(line);
     const keyIndent = indent + (sequence ? 2 : 0);
     while (keys.length && keys[keys.length - 1].indent >= keyIndent) keys.pop();
-    if (sequence) {
-      if (keys.length && keys[keys.length - 1].key === 'steps') {
-        keys.push({ key: '-', indent });
-      } else if (keys.length && keys[keys.length - 1].key === '-') {
-        keys.pop();
-      }
-    }
+    if (sequence && keys.length && keys[keys.length - 1].key === '-') keys.pop();
+    if (sequence && keys.length && keys[keys.length - 1].key === 'steps') keys.push({ key: '-', indent });
     if (!match) continue;
     const key = match[1] !== undefined ? decodeQuotedScalar(`"${match[1]}"`) :
       match[2] !== undefined ? decodeQuotedScalar(`'${match[2]}'`) : match[3];

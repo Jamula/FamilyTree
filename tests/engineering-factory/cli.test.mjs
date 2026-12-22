@@ -436,6 +436,12 @@ jobs:
   const path = `Jamula/SoftwareFactory/.github/workflows/reusable-automode-enqueue.yml@${ref}`;
   for (const [name, text] of [
     ['flow job', `on: push\njobs:\n  live: { uses: "${path}", with: { enabled: true } }\n`],
+    ['plain apostrophes', `on: push\njobs:\n  live: { name: Owner's automation, uses: ${path}, concurrency: owner's-factory }\n`],
+    ['plain apostrophes multiline', `on: push\njobs:\n  live: {\n    name: Owner's automation,\n    uses: ${path},\n    concurrency: owner's-factory }\n`],
+    ['BOM jobs first', `\uFEFFjobs:\n  live:\n    uses: ${path}\n`],
+    ['BOM flow', `\uFEFF{ jobs: { live: { uses: '${path}' } } }\n`],
+    ['second step', `jobs:\n  local:\n    steps:\n      - uses: actions/checkout@main\n      - uses: ${path}\n`],
+    ['third step', `jobs:\n  local:\n    steps:\n      - uses: actions/checkout@main\n      - run: echo done\n      - name: Factory\n        uses: ${path}\n`],
     ['multiline flow job', `on: push\njobs:\n  live: {\n    uses: '${path}',\n    with: { enabled: true }\n  }\n`],
     ['root flow jobs', `on: push\njobs: { live: { uses: '${path}', with: { enabled: true } } }\n`],
     ['jobs continuation flow', `on: push\njobs:\n  { live: { uses: '${path}', with: { enabled: true } } }\n`],
