@@ -34,6 +34,14 @@ internal static class McpAdversarialAssertions
             Check(matches.RootElement.GetArrayLength() > 0, "case-fold and trim search");
         ExpectRedacted(FamilyDemoTools.SearchDemoPeople(new string('x', 81)),
             "oversized search");
+        ExpectRedacted(FamilyDemoTools.SearchDemoPeople("bad\nquery"),
+            "control character in search");
+        ExpectRedacted(FamilyDemoTools.SearchDemoPeople("bad\uD800query"),
+            "unpaired surrogate in search");
+        using (var pairedSearch = JsonDocument.Parse(
+                   FamilyDemoTools.SearchDemoPeople("\uD842\uDFB7")))
+            Check(pairedSearch.RootElement.GetArrayLength() == 0,
+                "a valid surrogate pair is searchable text, not an error");
 
         using (var malformed = JsonDocument.Parse(FamilyDemoTools.InspectDemoPerson("not-a-guid")))
             Check(!malformed.RootElement.GetProperty("found").GetBoolean(), "malformed person");
@@ -54,6 +62,13 @@ internal static class McpAdversarialAssertions
         ExpectRedacted(FamilyDemoTools.ProposeDemoPerson(new string('a',81)), "long name");
         ExpectRedacted(FamilyDemoTools.ProposeDemoPerson("Fictional\nName"),
             "control in name");
+        ExpectRedacted(FamilyDemoTools.ProposeDemoPerson("Fictional\uD800Name"),
+            "unpaired surrogate in name");
+        using (var pairedName = JsonDocument.Parse(
+                   FamilyDemoTools.ProposeDemoPerson("Fictional\uD842\uDFB7")))
+            Check(pairedName.RootElement.GetProperty("Status").GetString() == "pending" &&
+                  !pairedName.RootElement.GetProperty("Approved").GetBoolean(),
+                "a valid surrogate pair can be staged as an unapproved fictional name");
         ExpectRedacted(FamilyDemoTools.ProposeDemoRelationship("bad", "bad", "Parent"),
             "malformed endpoints");
         var from=SyntheticFamilyCatalog.PersonId(1).ToString();

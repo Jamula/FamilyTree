@@ -472,7 +472,9 @@ public sealed class McpProposalWorkflow
     {
         if (value is null) return !required;
         if (required && string.IsNullOrWhiteSpace(value)) return false;
-        return value.Length <= maxLength && !value.Any(char.IsControl);
+        return value.Length <= maxLength &&
+               !value.Any(char.IsControl) &&
+               !McpToolErrors.HasUnpairedSurrogate(value);
     }
 
     private void RecordAudit(

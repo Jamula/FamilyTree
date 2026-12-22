@@ -108,6 +108,28 @@ public static class McpToolErrors
 {
     public static string Redact() => "The request could not be completed.";
 
+    public static bool HasUnpairedSurrogate(string? value)
+    {
+        if (string.IsNullOrEmpty(value))
+            return false;
+        for (var i = 0; i < value.Length; i++)
+        {
+            if (!char.IsSurrogate(value[i]))
+                continue;
+            if (i + 1 < value.Length &&
+                char.IsHighSurrogate(value[i]) &&
+                char.IsLowSurrogate(value[i + 1]))
+            {
+                i++;
+                continue;
+            }
+
+            return true;
+        }
+
+        return false;
+    }
+
     public static string Invoke(Func<string> operation)
     {
         ArgumentNullException.ThrowIfNull(operation);
