@@ -7,18 +7,21 @@ cookie, looks up the exact provider/issuer/subject in the durable principal
 registry, and checks current SQLite membership. Registration alone grants no
 membership. Invite acceptance, independent approval and revocation use the
 store's transactions; a fresh invitation and approval are required to rejoin.
-No private HTTP route is enabled by this seam.
+No private HTTP route is enabled by this seam itself. Opt-in loopback
+composition can call it for invite, accept, decline, approve, pause, resume,
+leave, revoke, and administrator promotion. Promotion requires a different
+active administrator and an active non-administrator in the same family.
+Self-promotion is denied. Promotion does not grant graph access.
 
 For #10, an active-membership check is not a graph grant or a durable
 authorization lease: every private operation must enforce current membership
 and applicable persisted graph grants together with the data access, so that
-revocation cannot race a previously cached check. Trusted administrator
-provisioning, actual provider callbacks, profile-claim API integration, the
-remaining membership transitions, and production key/deployment review are
+revocation cannot race a previously cached check. Live Google and Microsoft
+callbacks, an owner walkthrough of invite, independent approval, promotion,
+profile claim, and revocation, plus security review and #90 acceptance, are
 still required before issue #9 can be accepted.
 
-The local profile-claim persistence slice is implemented without a private
-route. It stores claims in the existing family SQLite database. Proposals require
+The profile-claim store keeps claims in the existing family SQLite database. Proposals require
 active claimant membership and explicit branch/person visibility. Inbox, audit
 reads and decisions require active administrator membership and the reviewer's
 own current branch/person visibility within the same transaction. Approval also
@@ -33,14 +36,12 @@ membership and current visibility, including the cursor anchor; a revoked or
 unknown anchor is denied. A full page may lead to an empty final page. Concurrent
 inserts before the cursor require restarting the listing.
 
-This slice remains unaccepted as an integrated feature. It requires the
-`person_visibility` schema/grant contract from #100 to be installed in the same
-database, and authenticated application composition from #107 before any route
-can consume it. No route is enabled here. Future routes must map forbidden and
-unknown claims to the same empty 404 and preserve these transactional checks.
-API integration, full process-level
-authorization tests, deployment/key lifecycle review, and independent security
-review remain outstanding; do not close #9/#90 based on this persistence slice.
+This slice remains unaccepted as an integrated feature. Opt-in loopback routes
+require the `person_visibility` schema in the same database, map forbidden and
+unknown claims to the same empty 404, and preserve these transactional checks.
+Live provider callbacks, an owner walkthrough, deployment and key review, and
+independent security review remain outstanding. A green synthetic harness is
+not acceptance of #9 or #90.
 
 ## Membership lifecycle and permitted transitions
 
@@ -60,6 +61,8 @@ Invitations and membership records are distinct objects. Invitation expiry or de
 | Left | PendingApproval | Former member presents a **fresh, valid, administrator-issued invitation** and submits a new application; no direct reapplication is permitted, and previous grants are not automatically restored |
 
 **All access-losing transitions must invalidate effective permissions and cached authorization decisions immediately.** No token can authorize a revoked grant merely because its signature and expiration remain valid. An identity linked to multiple families or branches loses only the grants for the affected membership.
+
+An active administrator may promote another active non-administrator in the same family. Self-promotion is denied. Promotion does not change membership state or restore graph grants.
 
 Rejoining requires a fresh administrator-issued invitation followed by independent administrator approval; nobody can self-approve access or profile claims. The membership-request endpoint rejects requests that cannot prove a valid, unused invitation. A member's historical genealogy identity is preserved subject to data-rights processes.
 

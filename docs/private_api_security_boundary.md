@@ -14,7 +14,8 @@ In explicitly opt-in local Development loopback HTTPS mode
 (`FAMILYTREE_PRIVATE_API_ENABLED=true`; see
 [private_api_local_setup.md](private_api_local_setup.md)), `PrivateApiBoundary`
 allows only explicitly marked endpoints over HTTPS from loopback hosts:
-verified-cookie session/bootstrap/membership routes, grant-filtered reads,
+verified-cookie session/bootstrap/membership routes, including administrator
+promotion, grant-filtered reads,
 branch-scoped person and relationship mutation/visibility routes (#117), and
 independently reviewed profile-claim routes (#110/#112). All unmarked routes
 (including legacy unscoped relationship paths, media, stories, gratitude,

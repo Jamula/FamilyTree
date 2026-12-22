@@ -76,7 +76,7 @@ public static class ApiApplication
                     membershipActions = new[]
                     {
                         "invite", "accept", "decline-invitation", "approve", "decline-member",
-                        "pause", "resume", "leave", "revoke"
+                        "pause", "resume", "leave", "revoke", "promote"
                     },
                     mutationCapabilities = new[]
                     {

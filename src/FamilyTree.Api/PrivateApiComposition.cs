@@ -641,6 +641,15 @@ internal static class PrivateApiEndpoints
                     return Results.NoContent();
                 })).WithMetadata(PrivateApiBoundary.EnabledPrivateEndpoint.Instance);
 
+        app.MapPost("/api/v1/families/{familyId:guid}/members/{memberId:guid}/promote",
+            async (Guid familyId, Guid memberId, HttpContext context,
+                VerifiedFamilyMembership membership, IAntiforgery antiforgery) =>
+                await ExecuteWriteAsync(context, providers, antiforgery, async () =>
+                {
+                    await membership.PromoteAdministratorAsync(context, familyId, memberId);
+                    return Results.NoContent();
+                })).WithMetadata(PrivateApiBoundary.EnabledPrivateEndpoint.Instance);
+
         app.MapPost("/api/v1/families/{familyId:guid}/members/{memberId:guid}/decline",
             async (Guid familyId, Guid memberId, HttpContext context,
                 VerifiedFamilyMembership membership, IAntiforgery antiforgery) =>

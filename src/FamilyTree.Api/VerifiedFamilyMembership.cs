@@ -63,6 +63,12 @@ public sealed class VerifiedFamilyMembership(
         _families.ApproveMember(familyId, principal, memberId);
     }
 
+    public async Task PromoteAdministratorAsync(HttpContext context, Guid familyId, Guid memberId)
+    {
+        var principal = await RequirePrincipalAsync(context);
+        _families.PromoteAdministrator(familyId, principal, memberId);
+    }
+
     public async Task DeclineMemberAsync(HttpContext context, Guid familyId, Guid memberId)
     {
         var principal = await RequirePrincipalAsync(context);
