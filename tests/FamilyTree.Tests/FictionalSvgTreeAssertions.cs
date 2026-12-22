@@ -25,7 +25,7 @@ internal static class FictionalSvgTreeAssertions
             "SVG text and accessible attribute values encode markup");
         Check(html.Contains("tabindex='0'", StringComparison.Ordinal) &&
               html.Contains("aria-label='Center on ", StringComparison.Ordinal) &&
-              html.Contains("touch-action:pan-x pan-y", StringComparison.Ordinal) &&
+              html.Contains("touch-action:pan-x pan-y pinch-zoom", StringComparison.Ordinal) &&
               html.Contains("Arrow keys scroll the focused diagram.", StringComparison.Ordinal) &&
               html.Contains("The visible people and relationship tables are the screen-reader alternative.",
                   StringComparison.Ordinal) &&

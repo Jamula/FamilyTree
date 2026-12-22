@@ -68,32 +68,40 @@ internal static class AuthorizedGedcomExportReloadAssertions
             var loaded = store.LoadAuthorizedGedcomExportRequest(member, family, branch);
             Check(loaded is not null, "granted member receives an export request");
             var exported = loaded!.People.Single(entry => entry.Person.Id == visible);
-            Check(exported.Events is not null &&
-                exported.Events.Any(evt => evt.Kind == "BIRT" && evt.DateText == "12 MAR 1901" &&
-                    evt.Place == "Fictional Parish" && evt.Description is null) &&
-                exported.Events.Any(evt => evt.Kind == "OCCU" && evt.DateText == "1905" &&
-                    evt.OccurrenceConfirmed) &&
-                exported.MediaPaths is null && exported.PrivateNote is null && exported.ContactInfo is null,
-                "authorized imported date and event reload without notes");
-            Check(loaded.TrustedFieldPolicy.CanRead(member, visible, ProfileField.BirthDate) &&
-                loaded.TrustedFieldPolicy.CanRead(member, visible, ProfileField.LifeEvent) &&
+            Check(exported.Events is null && exported.Citations is null &&
+                exported.MediaPaths is null && exported.PrivateNote is null &&
+                exported.ContactInfo is null && !exported.IsMinor &&
+                loaded.Sources.Count == 0 &&
+                !loaded.TrustedFieldPolicy.CanRead(member, visible, ProfileField.BirthDate) &&
+                !loaded.TrustedFieldPolicy.CanRead(member, visible, ProfileField.LifeEvent) &&
+                !loaded.TrustedFieldPolicy.CanRead(member, visible, ProfileField.MinorDetails) &&
                 !loaded.TrustedFieldPolicy.CanRead(member, visible, ProfileField.Contact) &&
-                !loaded.TrustedFieldPolicy.CanRead(member, visible, ProfileField.Photograph),
-                "date and life-event grants follow reloaded events only");
-            Check(loaded.Sources.Count == 1 && loaded.Sources[0].Title == "Fictional Parish Register" &&
-                loaded.Sources[0].Author is null && loaded.Sources[0].Publication is null,
-                "cited source title reloads without contact or media publication");
+                !loaded.TrustedFieldPolicy.CanRead(member, visible, ProfileField.Photograph) &&
+                loaded.TrustedFieldPolicy.CanRead(member, visible, ProfileField.DisplayName),
+                "name-only visibility does not grant imported dates, events, sources, or minor details");
             var disclosed = JsonSerializer.Serialize(loaded);
-            Check(!disclosed.Contains("Fictional Hidden Export", StringComparison.Ordinal) &&
+            Check(disclosed.Contains("Fictional Export Person", StringComparison.Ordinal) &&
+                !disclosed.Contains("Fictional Hidden Export", StringComparison.Ordinal) &&
+                !disclosed.Contains("12 MAR 1901", StringComparison.Ordinal) &&
                 !disclosed.Contains("1 JAN 1899", StringComparison.Ordinal) &&
                 !disclosed.Contains("synthetic-private-note", StringComparison.Ordinal) &&
                 !disclosed.Contains("photo.jpg", StringComparison.Ordinal) &&
                 !disclosed.Contains("@hidden.example", StringComparison.Ordinal) &&
-                !disclosed.Contains("Fictional Hidden Register", StringComparison.Ordinal),
-                "hidden date, note, and media path are absent");
+                !disclosed.Contains("Fictional Hidden Register", StringComparison.Ordinal) &&
+                !disclosed.Contains("Fictional Parish Register", StringComparison.Ordinal),
+                "imported dates, notes, media, and source titles are absent");
             Check(store.LoadAuthorizedGedcomExportRequest(Guid.NewGuid(), family, branch) is null,
                 "forbidden viewer export is null");
-            Console.WriteLine("PASS authorized GEDCOM export reloads dates, events, and sources");
+            InsertDamagedMetadata(path, family, branch);
+            try
+            {
+                store.LoadAuthorizedGedcomExportRequest(member, family, branch);
+                throw new InvalidOperationException("damaged import metadata was treated as absent");
+            }
+            catch (InvalidDataException)
+            {
+            }
+            Console.WriteLine("PASS authorized GEDCOM export keeps name-only facts denied and fails closed");
         }
         finally
         {
@@ -144,6 +152,23 @@ internal static class AuthorizedGedcomExportReloadAssertions
         command.Parameters.AddWithValue("$f", family.ToString("D"));
         command.Parameters.AddWithValue("$b", branch.ToString("D"));
         command.Parameters.AddWithValue("$meta", envelope);
+        command.ExecuteNonQuery();
+    }
+
+    private static void InsertDamagedMetadata(string path, Guid family, Guid branch)
+    {
+        using var db = new SqliteConnection(new SqliteConnectionStringBuilder
+            { DataSource = path, Pooling = false }.ToString());
+        db.Open();
+        using var command = db.CreateCommand();
+        command.CommandText = """
+            INSERT INTO gedcom_imported_metadata(proposal_id, family_id, branch_id, encrypted_metadata)
+            VALUES($id, $f, $b, $meta);
+            """;
+        command.Parameters.AddWithValue("$id", Guid.NewGuid().ToString("D"));
+        command.Parameters.AddWithValue("$f", family.ToString("D"));
+        command.Parameters.AddWithValue("$b", branch.ToString("D"));
+        command.Parameters.AddWithValue("$meta", RandomNumberGenerator.GetBytes(40));
         command.ExecuteNonQuery();
     }
 

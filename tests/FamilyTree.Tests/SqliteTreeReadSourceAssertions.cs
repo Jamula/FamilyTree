@@ -317,18 +317,24 @@ internal static class SqliteTreeReadSourceAssertions
                 .GetAwaiter().GetResult();
             Check(snapshot is not null && snapshot.People.Count == 2 && snapshot.Relationships.Count == 1,
                 "authorized snapshot keeps only the granted parent and child");
-            var disclosed = string.Join('\n',
-                projected!.Nodes.Select(node => node.PersonId.ToString("D") + " " + node.DisplayName),
-                projected.Edges.Select(edge => edge.RelationshipId.ToString("D")),
-                projected.SiblingConnections.Select(pair =>
-                    pair.FirstPersonId.ToString("D") + " " + pair.SecondPersonId.ToString("D")),
-                fromParent!.Nodes.Select(node => node.PersonId.ToString("D") + " " + node.DisplayName),
-                fromParent.Edges.Select(edge => edge.RelationshipId.ToString("D")),
-                fromParent.SiblingConnections.Select(pair =>
-                    pair.FirstPersonId.ToString("D") + " " + pair.SecondPersonId.ToString("D")),
-                snapshot!.People.Select(person => person.Id.ToString("D") + " " + person.DisplayName),
-                snapshot.Relationships.Select(edge => edge.Id.ToString("D") + " " + edge.Label));
-            Check(!disclosed.Contains(hidden.ToString("D"), StringComparison.Ordinal) &&
+            var disclosedParts = new List<string>();
+            disclosedParts.AddRange(projected!.Nodes.Select(node =>
+                node.PersonId.ToString("D") + " " + node.DisplayName));
+            disclosedParts.AddRange(projected.Edges.Select(edge => edge.RelationshipId.ToString("D")));
+            disclosedParts.AddRange(projected.SiblingConnections.Select(pair =>
+                pair.FirstPersonId.ToString("D") + " " + pair.SecondPersonId.ToString("D")));
+            disclosedParts.AddRange(fromParent!.Nodes.Select(node =>
+                node.PersonId.ToString("D") + " " + node.DisplayName));
+            disclosedParts.AddRange(fromParent.Edges.Select(edge => edge.RelationshipId.ToString("D")));
+            disclosedParts.AddRange(fromParent.SiblingConnections.Select(pair =>
+                pair.FirstPersonId.ToString("D") + " " + pair.SecondPersonId.ToString("D")));
+            disclosedParts.AddRange(snapshot!.People.Select(person =>
+                person.Id.ToString("D") + " " + person.DisplayName));
+            disclosedParts.AddRange(snapshot.Relationships.Select(edge =>
+                edge.Id.ToString("D") + " " + edge.Label));
+            var disclosed = string.Join('\n', disclosedParts);
+            Check(disclosed.Contains("Fictional Authorized Parent", StringComparison.Ordinal) &&
+                !disclosed.Contains(hidden.ToString("D"), StringComparison.Ordinal) &&
                 !disclosed.Contains("Fictional Hidden", StringComparison.Ordinal) &&
                 !disclosed.Contains(denied.ToString("D"), StringComparison.Ordinal) &&
                 !disclosed.Contains("Fictional Denied Label", StringComparison.Ordinal),
@@ -415,6 +421,108 @@ internal static class SqliteTreeReadSourceAssertions
             command.CommandText = "DROP TABLE IF EXISTS \"" + table + "\";";
             command.ExecuteNonQuery();
         }
+    }
+
+    [ModuleInitializer]
+    internal static void ShortcutDoesNotHideLongerLineage()
+    {
+        var folder = Path.Join(Path.GetTempPath(), "familytree-lineage-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(folder);
+        var path = Path.Join(folder, "fictional.sqlite");
+        var key = RandomNumberGenerator.GetBytes(32);
+        var family = Guid.NewGuid();
+        var admin = Guid.NewGuid();
+        var member = Guid.NewGuid();
+        var branch = Guid.NewGuid();
+        try
+        {
+            using var store = new SqliteFamilyStore(path, key);
+            store.CreateFictionalFamily(family, admin);
+            Invite(store, family, admin, member, true);
+            store.GrantScopedPersonPermission(family, branch, admin, member,
+                SqliteFamilyStore.ScopedPersonPermission.CreatePerson);
+            store.GrantScopedPersonPermission(family, branch, admin, admin,
+                SqliteFamilyStore.ScopedPersonPermission.ReviewPerson);
+            store.GrantScopedRelationshipPermission(family, branch, admin, member,
+                SqliteFamilyStore.ScopedRelationshipPermission.Propose);
+            store.GrantScopedRelationshipPermission(family, branch, admin, admin,
+                SqliteFamilyStore.ScopedRelationshipPermission.Review);
+            store.GrantScopedRelationshipPermission(family, branch, admin, admin,
+                SqliteFamilyStore.ScopedRelationshipPermission.Undo);
+
+            Guid ApprovePerson(string name)
+            {
+                var proposal = store.ProposeScopedPerson(family, branch, member, name, true);
+                var id = store.ListScopedPendingPeoplePage(family, branch, admin).Entries
+                    .Single(entry => entry.ProposalId == proposal).Person.Id;
+                store.ReviewScopedPerson(family, branch, admin, proposal, true);
+                return id;
+            }
+
+            Guid ApproveLink(Guid from, Guid to, RelationKind kind, AssociationCategory category)
+            {
+                var proposal = store.ProposeScopedRelationship(family, branch, member, from, to,
+                    kind, category, "Fictional archive", null);
+                store.ReviewScopedRelationship(family, branch, admin, proposal, true);
+                return store.ListScopedRelationshipsForUndo(family, branch, admin).Entries
+                    .Single(entry => entry.ProposalId == proposal).Provenance!.Link.Id;
+            }
+
+            var center = ApprovePerson("Fictional Lineage Center");
+            var parent = ApprovePerson("Fictional Lineage Parent");
+            var grandparent = ApprovePerson("Fictional Lineage Grandparent");
+            var great = ApprovePerson("Fictional Lineage Great");
+            var grants = new SqliteGraphGrantStore(path);
+            foreach (var person in new[] { center, parent, grandparent, great })
+            {
+                grants.GrantPerson(family, branch, admin, admin, person);
+                grants.GrantDisplayName(family, branch, admin, admin, person);
+                grants.GrantPerson(family, branch, admin, member, person);
+                grants.GrantDisplayName(family, branch, admin, member, person);
+            }
+            ApproveLink(parent, center, RelationKind.Parent, AssociationCategory.Genealogical);
+            ApproveLink(grandparent, parent, RelationKind.Parent, AssociationCategory.Genealogical);
+            ApproveLink(great, grandparent, RelationKind.Parent, AssociationCategory.Genealogical);
+            ApproveLink(center, great, RelationKind.Friend, AssociationCategory.Social);
+            foreach (var link in store.ListScopedRelationshipsForUndo(family, branch, admin).Entries)
+                store.GrantScopedRelationshipVisibility(family, branch, admin, member,
+                    link.Provenance!.Link.Id);
+
+            var options = new TreeOptions(0, 0, Spouses: false, SiblingBranches: false,
+                SocialConnections: true);
+            var service = new PrivateTreeReadService(new CallerOptionSnapshotSource(store, options));
+            var projected = service.GetAsync(member, family, branch, center, options)
+                .GetAwaiter().GetResult();
+            var snapshot = store.LoadAuthorizedTreeSnapshot(member, family, branch, center, options);
+            Check(snapshot is not null &&
+                snapshot.People.Any(person => person.Id == great) &&
+                snapshot.People.Any(person => person.Id == parent),
+                "persisted snapshot keeps parent lineage before shortcut truncation");
+            var text = projected is null ? "" : string.Join('\n',
+                projected.Nodes.Select(node => node.PersonId.ToString("D") + " " + node.DisplayName));
+            Check(projected is not null && projected.Nodes.Count == 1 &&
+                projected.Nodes[0].PersonId == center &&
+                text.Contains("Fictional Lineage Center", StringComparison.Ordinal) &&
+                !text.Contains(great.ToString("D"), StringComparison.Ordinal) &&
+                !text.Contains("Fictional Lineage Great", StringComparison.Ordinal) &&
+                !text.Contains("Fictional Lineage Parent", StringComparison.Ordinal),
+                "depth-zero social projection does not reintroduce a longer ancestor");
+            Console.WriteLine("PASS shortcut does not hide a longer authorized lineage");
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(key);
+            Directory.Delete(folder, true);
+        }
+    }
+
+    private sealed class CallerOptionSnapshotSource(SqliteFamilyStore store, TreeOptions options)
+        : ITrustedTreeReadSource
+    {
+        public Task<TrustedTreeReadSnapshot?> LoadAsync(
+            Guid viewer, Guid family, Guid branch, Guid center, CancellationToken cancellationToken) =>
+            Task.FromResult(store.LoadAuthorizedTreeSnapshot(
+                viewer, family, branch, center, options, cancellationToken));
     }
 
     private static void Invite(SqliteFamilyStore store, Guid family, Guid admin, Guid member, bool approve)

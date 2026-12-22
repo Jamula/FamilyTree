@@ -579,6 +579,21 @@ internal static class PrivateTreeModeAssertions
                 (Action: "revoke", Target: memberId,
                     Request: $"DELETE /api/v1/families/{LocalApiHandler.FamilyId:D}/members/{memberId:D}")
             };
+            var promoteTarget = Guid.NewGuid();
+            var callsBeforeUnadvertised = handler.MembershipCalls.Count;
+            using (var unadvertised = await PostAsync(client,
+                MembershipForm("promote", promoteTarget), requestToken, antiCookie, sessionCookie))
+            {
+                var html = await unadvertised.Content.ReadAsStringAsync();
+                Ensure(unadvertised.StatusCode == HttpStatusCode.OK &&
+                    html.Contains("Membership request unavailable.", StringComparison.Ordinal) &&
+                    !html.Contains("Promote administrator", StringComparison.Ordinal) &&
+                    handler.MembershipCalls.Count == callsBeforeUnadvertised,
+                    "unadvertised promotion is rejected before the mutation route");
+            }
+            handler.CapabilitiesResponse =
+                """{"membershipActions":["invite","accept","approve","revoke","promote"]}""";
+
             var start = handler.MembershipCalls.Count;
             var missingConfirmation = MembershipForm("revoke", memberId);
             missingConfirmation.Remove("confirmRevoke");
@@ -646,6 +661,42 @@ internal static class PrivateTreeModeAssertions
                     StringComparison.Ordinal) &&
                 handler.MembershipCalls.Count == callsBeforeUnsupportedAction,
                 "unsupported membership POSTs fail closed before contacting mutation routes");
+            var callsBeforePromotion = handler.MembershipCalls.Count;
+            var missingPromotion = MembershipForm("promote", promoteTarget);
+            missingPromotion.Remove("confirmPromote");
+            using (var missing = await PostAsync(client, missingPromotion,
+                requestToken, antiCookie, sessionCookie))
+                Ensure(missing.StatusCode == HttpStatusCode.BadRequest &&
+                    handler.MembershipCalls.Count == callsBeforePromotion,
+                    "promotion requires an explicit confirmation before API mutation");
+            var falsePromotion = MembershipForm("promote", promoteTarget);
+            falsePromotion["confirmPromote"] = "false";
+            using (var falseResponse = await PostAsync(client, falsePromotion,
+                requestToken, antiCookie, sessionCookie))
+                Ensure(falseResponse.StatusCode == HttpStatusCode.BadRequest &&
+                    handler.MembershipCalls.Count == callsBeforePromotion,
+                    "a false promotion confirmation does not call the API");
+            var misplaced = MembershipForm("approve", promoteTarget);
+            misplaced["confirmPromote"] = "true";
+            using (var misplacedResponse = await PostAsync(client, misplaced,
+                requestToken, antiCookie, sessionCookie))
+                Ensure(misplacedResponse.StatusCode == HttpStatusCode.BadRequest &&
+                    handler.MembershipCalls.Count == callsBeforePromotion,
+                    "promotion confirmation is rejected on a non-promotion action");
+            handler.CapabilitiesResponse =
+                """{"membershipActions":["promote"]}""";
+            using (var promoted = await PostAsync(client,
+                MembershipForm("promote", promoteTarget), requestToken, antiCookie, sessionCookie))
+            {
+                var html = await promoted.Content.ReadAsStringAsync();
+                Ensure(promoted.StatusCode == HttpStatusCode.OK &&
+                    html.Contains("Membership action accepted.", StringComparison.Ordinal) &&
+                    handler.MembershipCalls[callsBeforePromotion] ==
+                        $"POST /api/v1/families/{LocalApiHandler.FamilyId:D}/members/{promoteTarget:D}/promote" &&
+                    handler.MembershipBodies[callsBeforePromotion] is null,
+                    "confirmed promotion posts only to the advertised member promotion route");
+            }
+
             handler.CapabilitiesResponse =
                 """{"membershipActions":["invite","accept","approve","revoke"]}""";
         }
@@ -664,6 +715,8 @@ internal static class PrivateTreeModeAssertions
             };
             if (action == "revoke")
                 form["confirmRevoke"] = "true";
+            if (action == "promote")
+                form["confirmPromote"] = "true";
             return form;
         }
 

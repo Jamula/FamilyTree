@@ -67,7 +67,7 @@ public static class FictionalSvgTree
                 ? "aria-label='Scrollable family diagram' "
                 : "aria-label='Scrollable family diagram, visual summary only' ");
         html.Append("aria-describedby='diagram-instructions' ");
-        html.Append("style='overflow:auto;max-width:100%;border:1px solid #aaa;padding:.3rem;touch-action:pan-x pan-y'>");
+        html.Append("style='overflow:auto;max-width:100%;border:1px solid #aaa;padding:.3rem;touch-action:pan-x pan-y pinch-zoom'>");
         html.Append("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 ")
             .Append(width).Append(' ').Append(height)
             .Append("' width='").Append(width).Append("' height='").Append(height)

@@ -58,7 +58,7 @@ public static class SyntheticTreeExplorer
         html.Append("a:focus-visible,button:focus-visible,select:focus-visible,input:focus-visible,");
         html.Append(".tree-scroll:focus");
         html.Append("{outline:3px solid #185abc;outline-offset:3px}");
-        html.Append(".tree-scroll{touch-action:pan-x pan-y}");
+        html.Append(".tree-scroll{touch-action:pan-x pan-y pinch-zoom}");
         html.Append(".skip{position:absolute;left:-10000px}.skip:focus{position:static}");
         html.Append("</style></head><body><main>");
         html.Append("<a class='skip' href='#visible-people'>Skip to visible people</a>");

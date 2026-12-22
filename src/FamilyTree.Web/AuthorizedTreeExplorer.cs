@@ -84,7 +84,7 @@ public static class AuthorizedTreeExplorer
             .Append("a:focus-visible,button:focus-visible,select:focus-visible,input:focus-visible,")
             .Append(".tree-scroll:focus")
             .Append("{outline:3px solid #185abc;outline-offset:3px}")
-            .Append(".tree-scroll{touch-action:pan-x pan-y}")
+            .Append(".tree-scroll{touch-action:pan-x pan-y pinch-zoom}")
             .Append(".skip{position:absolute;left:-10000px}.skip:focus{position:static}")
             .Append("</style></head><body><main>")
             .Append("<a class='skip' href='#visible-people'>Skip to visible people</a>")

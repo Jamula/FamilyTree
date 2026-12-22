@@ -119,7 +119,7 @@ internal static class AuthorizedTreeExplorerHttpAssertions
                 body.Contains("id='social'", StringComparison.Ordinal) &&
                 body.Contains("value='no' selected", StringComparison.Ordinal) &&
                 body.Contains("tabindex='0'", StringComparison.Ordinal) &&
-                body.Contains("touch-action:pan-x pan-y", StringComparison.Ordinal) &&
+                body.Contains("touch-action:pan-x pan-y pinch-zoom", StringComparison.Ordinal) &&
                 body.Contains("Arrow keys scroll the focused diagram.", StringComparison.Ordinal) &&
                 body.Contains("The visible people and relationship tables are the screen-reader alternative.", StringComparison.Ordinal) &&
                 body.Contains(">current center</text>", StringComparison.Ordinal) &&

@@ -1641,7 +1641,7 @@ public static class PrivateTreeRoutes
             .Append("a:focus-visible,button:focus-visible,input:focus-visible,select:focus-visible,")
             .Append(".tree-scroll:focus")
             .Append("{outline:3px solid #185abc;outline-offset:3px}")
-            .Append(".tree-scroll{touch-action:pan-x pan-y}")
+            .Append(".tree-scroll{touch-action:pan-x pan-y pinch-zoom}")
             .Append("#current-center:focus{outline:3px solid #185abc;outline-offset:3px}")
             .Append(".skip{position:absolute;left:-10000px}.skip:focus{position:static}")
             .Append("</style></head><body><a class='skip' href='#main-content'>Skip to main content</a><main id='main-content' tabindex='-1'>");
