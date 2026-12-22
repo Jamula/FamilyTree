@@ -1,6 +1,8 @@
 const { defineConfig, devices } = require('@playwright/test');
 const path = require('node:path');
 
+const webProject = path.join('src', 'FamilyTree.Web', 'FamilyTree.Web.csproj');
+
 module.exports = defineConfig({
   testDir: '.',
   testMatch: '**/*.spec.cjs',
@@ -18,7 +20,7 @@ module.exports = defineConfig({
     { name: 'mobile-chromium', use: { ...devices['Pixel 5'] } },
   ],
   webServer: {
-    command: 'dotnet run --project src\\FamilyTree.Web\\FamilyTree.Web.csproj --configuration Release --no-launch-profile --urls http://127.0.0.1:5187',
+    command: `dotnet run --project "${webProject}" --configuration Release --no-launch-profile --urls http://127.0.0.1:5187`,
     cwd: path.resolve(__dirname, '../..'),
     url: 'http://127.0.0.1:5187/health',
     reuseExistingServer: false,
