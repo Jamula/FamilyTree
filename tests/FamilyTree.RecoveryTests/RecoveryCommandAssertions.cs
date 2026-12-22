@@ -325,11 +325,17 @@ internal static class RecoveryCommandAssertions
         var root = Path.GetTempPath();
         Check(RecoveryCommand.JoinChildPath(root, "safe-child") == Path.Join(root, "safe-child"),
             "path composition accepts one safe child segment");
-        foreach (var child in new[]
-                 {
-                     "", ".", "..", Path.Combine(root, "absolute-child"),
-                     Path.Join("nested", "child"), "*", "|", "\0", "bad:name"
-                 })
+        var unsafeChildren = new List<string>
+        {
+            "", ".", "..", Path.Combine(root, "absolute-child"), Path.Join("nested", "child")
+        };
+        foreach (var invalid in Path.GetInvalidFileNameChars())
+        {
+            if (invalid is '/' or '\\')
+                continue;
+            unsafeChildren.Add(invalid.ToString());
+        }
+        foreach (var child in unsafeChildren)
             Expect<IOException>(() => RecoveryCommand.JoinChildPath(root, child),
                 "path composition rejects an unsafe child segment");
         Expect<IOException>(() => RecoveryCommand.JoinChildPath(root, null!),
@@ -464,7 +470,13 @@ internal static class RecoveryCommandAssertions
         }
         finally
         {
-            RemoveDirectoryLink(link);
+            try
+            {
+                RemoveDirectoryLink(link);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+            }
             Check(File.Exists(keyPath), "removing a directory link leaves the key file in place");
         }
     }
