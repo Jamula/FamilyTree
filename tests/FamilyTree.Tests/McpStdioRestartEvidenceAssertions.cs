@@ -12,8 +12,8 @@ internal static class McpStdioRestartEvidenceAssertions
     internal static void Run()
     {
         var root = FindRepoRoot();
-        var dll = McpAssembly(root);
-        using (var first = StartServer(dll))
+        var configuration = EnsureServerBuilt(root);
+        using (var first = StartServer(root, configuration))
         {
             try
             {
@@ -30,7 +30,7 @@ internal static class McpStdioRestartEvidenceAssertions
             }
         }
 
-        using (var second = StartServer(dll))
+        using (var second = StartServer(root, configuration))
         {
             try
             {
@@ -56,7 +56,7 @@ internal static class McpStdioRestartEvidenceAssertions
                throw new InvalidOperationException("MCP stdio evidence could not find the repository root.");
     }
 
-    private static string McpAssembly(string root)
+    private static string EnsureServerBuilt(string root)
     {
         var configuration = AppContext.BaseDirectory.Contains(
             $"{Path.DirectorySeparatorChar}Release{Path.DirectorySeparatorChar}",
@@ -64,13 +64,11 @@ internal static class McpStdioRestartEvidenceAssertions
             ? "Release"
             : "Debug";
         var alternate = configuration == "Release" ? "Debug" : "Release";
+        if (File.Exists(DllPath(root, configuration)))
+            return configuration;
+        if (File.Exists(DllPath(root, alternate)))
+            return alternate;
         var dll = DllPath(root, configuration);
-        if (File.Exists(dll))
-            return dll;
-        dll = DllPath(root, alternate);
-        if (File.Exists(dll))
-            return dll;
-        dll = DllPath(root, configuration);
 
         using var build = Process.Start(new ProcessStartInfo
         {
@@ -93,31 +91,41 @@ internal static class McpStdioRestartEvidenceAssertions
         }
         if (build.ExitCode != 0 || !File.Exists(dll))
             throw new InvalidOperationException("MCP stdio evidence server is not built.");
-        return dll;
+        return configuration;
     }
 
-    private static McpStdioSession StartServer(string dll)
+    private static McpStdioSession StartServer(string root, string configuration)
     {
+        var project = Path.Join(root, "src", "FamilyTree.Mcp", "FamilyTree.Mcp.csproj");
         var start = new ProcessStartInfo
         {
             FileName = "dotnet",
-            Arguments = $"exec \"{dll}\"",
-            WorkingDirectory = Path.GetDirectoryName(dll)!,
+            Arguments = $"run --project \"{project}\" --configuration {configuration} --no-build --no-restore",
+            WorkingDirectory = root,
             RedirectStandardInput = true,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             UseShellExecute = false,
             StandardInputEncoding = new UTF8Encoding(false),
-            StandardOutputEncoding = new UTF8Encoding(false)
+            StandardOutputEncoding = new UTF8Encoding(false),
+            StandardErrorEncoding = new UTF8Encoding(false)
         };
         start.Environment.Remove("ASPNETCORE_URLS");
         start.Environment.Remove("ASPNETCORE_HTTP_PORTS");
+        foreach (var key in start.Environment.Keys.Where(IsInheritedProfilerVariable).ToArray())
+            start.Environment.Remove(key);
+        start.Environment["DOTNET_EnableDiagnostics"] = "0";
         var process = Process.Start(start) ??
                       throw new InvalidOperationException("MCP stdio process did not start.");
-        process.ErrorDataReceived += (_, _) => { };
-        process.BeginErrorReadLine();
         return new McpStdioSession(process);
     }
+
+    private static bool IsInheritedProfilerVariable(string key) =>
+        key.Contains("PROFILER", StringComparison.OrdinalIgnoreCase) ||
+        key.Contains("COVERAGE", StringComparison.OrdinalIgnoreCase) ||
+        key.Contains("STARTUP_HOOKS", StringComparison.OrdinalIgnoreCase) ||
+        key.Contains("DiagnosticPort", StringComparison.OrdinalIgnoreCase) ||
+        key.Contains("MODIFIABLE_ASSEMBLIES", StringComparison.OrdinalIgnoreCase);
 
     private static string DllPath(string root, string configuration) =>
         Path.Join(root, "src", "FamilyTree.Mcp", "bin", configuration, "net11.0", "FamilyTree.Mcp.dll");
@@ -240,6 +248,7 @@ internal static class McpStdioRestartEvidenceAssertions
     private sealed class McpStdioSession : IDisposable
     {
         private readonly Queue<string> _lines = new();
+        private readonly StringBuilder _stderr = new();
         private readonly SemaphoreSlim _signal = new(0);
         private readonly Task _reader;
         private int _nextId = 3;
@@ -248,6 +257,17 @@ internal static class McpStdioRestartEvidenceAssertions
         public McpStdioSession(Process process)
         {
             Process = process;
+            process.ErrorDataReceived += (_, eventArgs) =>
+            {
+                if (eventArgs.Data is null)
+                    return;
+                lock (_stderr)
+                {
+                    if (_stderr.Length < 400)
+                        _stderr.Append(eventArgs.Data).Append(' ');
+                }
+            };
+            process.BeginErrorReadLine();
             _reader = Task.Run(() =>
             {
                 try
@@ -320,8 +340,7 @@ internal static class McpStdioRestartEvidenceAssertions
                 using (document)
                 {
                     if (!document.RootElement.TryGetProperty("id", out var messageId) ||
-                        messageId.ValueKind != JsonValueKind.Number ||
-                        messageId.GetInt32() != id)
+                        !MatchesId(messageId, id))
                         continue;
                     if (document.RootElement.TryGetProperty("error", out _))
                         throw new InvalidOperationException("MCP request failed.");
@@ -329,7 +348,28 @@ internal static class McpStdioRestartEvidenceAssertions
                 }
             }
 
-            throw new InvalidOperationException("MCP stdio response timed out.");
+            throw new InvalidOperationException(
+                "MCP stdio response timed out. " + StderrHint());
+        }
+
+        private string StderrHint()
+        {
+            lock (_stderr)
+            {
+                if (_stderr.Length == 0)
+                    return "The server wrote no stderr.";
+                var hint = _stderr.ToString().Replace(Environment.NewLine, " ");
+                return hint.Length <= 160 ? hint : hint[..160];
+            }
+        }
+
+        private static bool MatchesId(JsonElement messageId, int id)
+        {
+            if (messageId.ValueKind == JsonValueKind.Number && messageId.TryGetInt32(out var numeric))
+                return numeric == id;
+            return messageId.ValueKind == JsonValueKind.String &&
+                   int.TryParse(messageId.GetString(), out var parsed) &&
+                   parsed == id;
         }
 
         public void Dispose()
