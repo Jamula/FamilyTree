@@ -1,6 +1,6 @@
 # Local OIDC developer setup (#9)
 
-This branch adds the ASP.NET Core OIDC code+PKCE challenge and validation
+The API provides ASP.NET Core OIDC code+PKCE challenge and validation
 middleware, with both Google and Microsoft **disabled by default**. No
 identity provider is configured in source and no live account is required
 for public demo or CI. A successful login does **not** grant membership,
@@ -9,9 +9,15 @@ genealogy access, an approved profile claim or a family grant. All private
 documented opt-in [local private API mode](private_api_local_setup.md) enables
 verified membership lifecycle routes and grant-filtered private reads. Family
 bootstrap is available only to an explicitly configured verified owner;
-relationship writes and other unsupported routes stay fail-closed.
+legacy unscoped relationship writes and other unsupported routes stay
+fail-closed.
 
 ## Local HTTPS prerequisite
+Install the .NET SDK specified by `global.json` (11.0.101, with its configured
+roll-forward) and the ASP.NET Core runtime. Use a dedicated local provider
+registration and test identities; all family records used here must be
+fictional. Never expose the local listener or use real family data.
+
 The session cookie is deliberately Secure, HttpOnly, SameSite=Lax, 8-hour
 absolute expiry. Use HTTPS for interactive login, not the HTTP 5181 smoke
 endpoint. For local testing, trust the standard .NET developer certificate
@@ -65,7 +71,15 @@ startup by design.
    upload fallback).
 3. Set `FAMILYTREE_OIDC_MICROSOFT_TENANT_ID`, `FAMILYTREE_OIDC_MICROSOFT_CLIENT_ID`,
    and `FAMILYTREE_OIDC_MICROSOFT_CERT_THUMBPRINT` in your private local shell
-   (never committed) and start the API on `https://localhost:5182`.
+   (never committed). With private mode off, start the API:
+   ```powershell
+   dotnet run --project src/FamilyTree.Api/FamilyTree.Api.csproj -- --urls https://localhost:5182
+   ```
+
+For Google on Windows, see the source-build and Credential Manager launcher
+steps in [Google-only local development](oidc_security_gate.md#google-only-local-development-126).
+Register the exact Google callback above. The launcher is a local foundation,
+not evidence that the live Google callback or private workflow has passed.
 
 ## Consumer Microsoft account security boundary
 
@@ -116,14 +130,49 @@ startup by design.
     port `5182` availability, and exact callback
     `https://localhost:5182/auth/callback/microsoft`.
 
-## Verification and remaining release gates
-- `/auth/providers` lists only configured providers (not clients or secrets).
-- `/auth/session` gives 401 before authentication and only returns a
-  bool showing login state afterwards, never user names or token contents.
-- Missing provider login returns 404. OIDC failures return a generic error.
-- Full OIDC is **not integration-tested** against live Google/Microsoft
-  accounts until owner provides a safe developer application registration.
-- Production needs trusted reverse-proxy handling, CSRF/logout,
-  session revocation, persistent active memberships, independent claims,
-  fine-grained authorization, safe audit, and live-provider integration tests.
-  Release the private API only after all checks in #9, #10 and #46 pass.
+## Owner preflight and acceptance boundaries
+
+1. With private mode off, open `https://localhost:5182/auth/providers` and
+   confirm only the intended configured provider names appear. The
+   `membershipAuthorization` field is `false`; it is not a private-mode
+   readiness check. An unconfigured `/auth/login/{provider}` returns 404.
+2. Before login, `/auth/session` returns 401. In a browser, visit
+   `/auth/login/google` or `/auth/login/microsoft` for a configured provider.
+   After a successful callback, `/auth/session` returns
+   `{"authenticated":true,"familyAccess":false}` without names or token
+   contents. A separate cookie-less request still returns 401. OIDC failures
+   return a generic error. Do not copy cookies, tokens, subject identifiers,
+   credentials, or screenshots containing them into issue evidence.
+3. For an explicitly opted-in, loopback-only **synthetic** membership test,
+   follow [local private API setup](private_api_local_setup.md). Its private
+   storage, stable encryption and identity keys, Data Protection certificate,
+   `Development` environment, HTTPS, and exact bootstrap owner
+   provider/issuer/subject are separate prerequisites. The subject must be
+   obtained securely and verified for that registered provider by the owner;
+   `/auth/session` does not display it. Do not guess it, log it publicly, or
+   bypass the bootstrap identity check. Use separate browser sessions for the
+   owner and invitee; authenticated writes require the same-origin and
+   antiforgery requirements in that guide.
+4. As the configured owner, bootstrap the fictional family. Register the
+   separately signed-in invitee with `POST /api/v1/me`; the owner issues an
+   invitation for that opaque principal, the invitee accepts it, and the
+   owner independently approves it. Check the invite cannot be replayed and
+   that revocation removes the invitee's family access immediately and after
+   restart with the same protected storage and keys. These checks do not
+   establish the complete privacy matrix or profile-claim acceptance.
+
+The exposed HTTP routes do not currently provide administrator promotion:
+bootstrap creates one administrator and invitation approval creates an
+ordinary member. A true two-administrator walkthrough therefore remains
+blocked; do not modify the database or mint test sessions to simulate it.
+The persistence-level promotion helper used by synthetic tests is not a live
+HTTP workflow.
+
+The [recorded Microsoft callback](https://github.com/Jamula/FamilyTree/issues/9#issuecomment-7690817342)
+used an owner-controlled registration with private mode off. It is historical
+evidence, not current-revision workflow acceptance. Live Google callback,
+the full authenticated membership, profile-claim and revocation walkthrough,
+independent security review, and owner acceptance in #90 remain outstanding.
+Do not treat synthetic tests or a successful login as those gates. Keep private
+family deployment disabled until the applicable #9, #10, #46 and #90 gates
+are met.
