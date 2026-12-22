@@ -2,6 +2,16 @@
 
 This manifest tracks executable acceptance evidence for #90 (coordinating #9, #10, #11, #12, #13, #41, #67, #105, #106, #109, #110, #114, and #126). The harness is synthetic-only, starts the actual `FamilyTree.Api` binary in isolated local child processes, and verifies both the default-off fail-closed baseline and the opt-in local private-mode vertical slice. **A green synthetic harness or CI run is not owner MVP sign-off; product version remains `0.1.0` until explicit owner approval.**
 
+## Revision and issue checkpoint
+
+On 2026-12-22 UTC, `main` was [`95a28b27373772a0867fe62c700703ca78fd8b0d`](https://github.com/Jamula/FamilyTree/commit/95a28b27373772a0867fe62c700703ca78fd8b0d), containing merged PRs #164 through #172. On that exact revision, [build-test](https://github.com/Jamula/FamilyTree/actions/runs/50979365993) and [CodeQL](https://github.com/Jamula/FamilyTree/actions/runs/50979363887) succeeded. These results do not establish an independent security approval or a live-provider walkthrough, and the optional vertical-slice harness was not rerun for this checkpoint.
+
+[The #67 CI-log evidence](https://github.com/Jamula/FamilyTree/issues/67#issuecomment-7940994456) reports 98.5% source lines and 93.5% source branches overall on that revision; all seven configured components cleared their 95/90 gates. The raw report was not retained, and these figures do not cover every project or establish owner acceptance.
+
+#90, #9 and #10 remain open; #90 was reopened after a documentation merge closed it inadvertently. #126 is closed, but its closure is not acceptance of #9 or #90. Its [recorded Microsoft callback](https://github.com/Jamula/FamilyTree/issues/126#issuecomment-7690855507) used the certificate-backed organizational-tenant flow with private access disabled; it is historical evidence, not proof of Google login or the full private-family workflow on this revision.
+
+The table below retains historical synthetic evidence introduced with #148, not a fresh run on the checkpoint revision. The vertical-slice harness **mints protected synthetic session tickets from its isolated keyring**; it does not exercise a live OIDC provider and therefore cannot satisfy the no-synthetic-auth-shortcut owner acceptance criterion. PR #167 added focused synthetic membership lifecycle evidence, while #172 added fictional, private-mode-disabled browser coverage; neither constitutes a live authenticated browser walkthrough.
+
 ## Reproduce locally
 
 Requirements: .NET 11 SDK, Git, and a local terminal. No paid services, production credentials, private records, or real family databases are required.
@@ -40,14 +50,17 @@ On Linux or macOS, run the same `dotnet` commands from the repository root.
 | GEDCOM 7/5.5.1 synthetic import preview, reconciliation, independent moderation, and authorized export + versioned sidecar | Verified locally (real process E2E Pillar 4) & in-process tests | `PrivateApiGedcomEndpoints.cs` and `SqlitePrivateSnapshotReader.cs` wire single-transaction preview, conflict-resolved staging, independent moderation review/approve/reject, and branch-scoped authorized GEDCOM 7.0 + `familytree.gedcom-sidecar.v1` export across both scoped and non-scoped families, preserving non-birth pedigrees (`ADOPTED`/`FOSTER`) and omitting hidden people, hidden links, cross-branch links, ungranted dates, notes, and media; advertised in `/api/v1/capabilities` only over HTTPS loopback when enabled. |
 | Encrypted SQLite backup, isolated restore, schema allowlist validation, and fresh process startup | Verified locally (real process E2E Pillar 5) & `FamilyTree.RecoveryTests` | `SqliteRecovery.cs` structurally validates core and optional `#112`/`#117`/`#135`/`#141` tables/indexes/triggers while rejecting unexpected arbitrary tables, views, triggers, indexes, or incomplete groups; live full-schema DB backed up, verified plaintext-free, restored to an isolated directory, and verified by a fresh `FamilyTree.Api` child process. |
 | Negative privacy & security matrix | Verified locally (real process E2E Pillar 6) & in-process tests | Anonymous/forged/expired/revoked sessions, missing CSRF, mismatched `Origin`, replayed invites, cross-family reads/writes, `no-store`/`nosniff` headers, malformed GEDCOM (`422` static errors with zero input echo for active members; empty `404` for outsiders), and invalid tree query params (`404`). |
-| Local measured source coverage (`>=95%` lines / `>=90%` branches overall and per component) | Verified locally and in CI | Merged local `dotnet-coverage` Cobertura report across `FamilyTree.Tests`, `FamilyTree.DevCert.Tests`, and `FamilyTree.DevGoogle.Tests` measured **98.68% lines** (15,647/15,856) and **93.76% branches** (8,945/9,540) overall; every one of the 7 components cleared `>=95%` lines and `>=90%` branches (see table below). |
-| Live Google/Microsoft OIDC interactive browser sign-in walkthrough | **Owner action required (Unaccepted)** | Automated synthetic tests cannot exercise real owner-provisioned Google/Microsoft OIDC app registrations; owner must run interactive sign-in on `https://localhost:5182` with local credentials per [docs/oidc_local_setup.md](oidc_local_setup.md). |
+| Local measured source coverage (`>=95%` lines / `>=90%` branches overall and per component) | Exact-head CI-log evidence; #67 remains open | The [#67 report](https://github.com/Jamula/FamilyTree/issues/67#issuecomment-7940994456) records **98.5% lines / 93.5% branches** for the checkpoint revision, with all seven configured components passing. Raw report not retained. The older local snapshot below is a separate measurement, not exact-head evidence. |
+| Live Google/Microsoft OIDC interactive browser sign-in walkthrough | **Unaccepted** | Microsoft callback/session evidence is recorded in [#9](https://github.com/Jamula/FamilyTree/issues/9#issuecomment-7690817342) with private mode disabled; live Google login and the full authenticated membership/revocation workflow remain unverified. #9 requires both provider callbacks. Owner-provisioned local credentials must stay outside the repository. |
+| Authorized browser accessibility and full human walkthrough | **Unaccepted** | #172 covers fictional browser scenarios with private mode disabled, not authenticated private-tree keyboard, touch and screen-reader evidence or the full owner walkthrough (#11, #90). |
+| Independent exact-head security review | **Unaccepted** | A formal independent `APPROVED` review and resolution of findings for the acceptance revision have not been established here; synthetic tests and CodeQL are not substitutes (#9, #10, #90). |
+| Clean Windows Aspire / local OTel / recovery walkthrough | **Unaccepted** | The historical API process and backup tests are not proof that the complete Windows AppHost, local telemetry, browser/API smoke and recovery walkthrough has been independently reproduced on the acceptance revision. |
 | Windows symlink privilege verification (`verify-windows-recovery.ps1`) | **Owner action required (Optional / Unaccepted)** | Local non-elevated Windows runs skip OS symlink creation (`0x80070522`); owner may optionally run `tests/FamilyTree.RecoveryTests/verify-windows-recovery.ps1` with Windows Developer Mode or symlink privilege enabled. |
 | Explicit owner MVP sign-off and version freeze | **Owner action required (Unaccepted)** | Product version remains strictly `0.1.0` until explicit owner sign-off after reproducing the live local walkthrough. |
 
 ## Measured local component coverage snapshot
 
-Collected locally on Windows (.NET `11.0.100`, Release configuration) via `dotnet-coverage` merging `FamilyTree.Tests`, `FamilyTree.DevCert.Tests`, and `FamilyTree.DevGoogle.Tests` (excluding `tests/` and `obj/` generated sources):
+Historical report recorded in the manifest by merge `994d5a31fc0d83dd6dc8f028dcdefcd52059d61c`; its exact tested source revision is not identified in the manifest. Collected locally on Windows (.NET `11.0.100`, Release configuration) via `dotnet-coverage` merging `FamilyTree.Tests`, `FamilyTree.DevCert.Tests`, and `FamilyTree.DevGoogle.Tests` (excluding `tests/` and `obj/` generated sources). These are not fresh measurements of the checkpoint revision:
 
 | Component | Measured Lines | Line % | Measured Branches | Branch % | M02 Gate (`>=95%` / `>=90%`) |
 | --- | ---: | ---: | ---: | ---: | --- |
@@ -60,15 +73,18 @@ Collected locally on Windows (.NET `11.0.100`, Release configuration) via `dotne
 | `FamilyTree.SyntheticDemo` | 72 / 72 | 100.00% | 20 / 20 | 100.00% | Pass |
 | **Overall** | **15,647 / 15,856** | **98.68%** | **8,945 / 9,540** | **93.76%** | **Pass** |
 
-## Remaining owner actions before closing #90
+## Remaining acceptance dependencies before closing #90
 
-The automated synthetic vertical slice and real-process E2E harness pass locally, leaving three explicit **Owner action required** gates open before #90 can be closed or version `0.1.0` lifted:
+Historical synthetic evidence does not establish that the full acceptance contract passes on the current revision. The following remain open:
 
-1. **Live Google / Microsoft OIDC interactive walkthrough**: Configure local owner-only Google and/or Microsoft OIDC credentials (never committed to git) following [docs/oidc_local_setup.md](oidc_local_setup.md) and [docs/private_api_local_setup.md](private_api_local_setup.md), sign in interactively through `https://localhost:5182`, and reproduce the synthetic private-family workflow end-to-end in the browser without any synthetic auth shortcuts.
-2. **Optional Windows symlink privilege recovery run**: Run `tests/FamilyTree.RecoveryTests/verify-windows-recovery.ps1` in an environment with Windows Developer Mode (or `SeCreateSymbolicLinkPrivilege`) enabled if full Windows OS symlink-rejection evidence is desired beyond Linux CI symlink coverage.
-3. **Explicit owner MVP sign-off**: Review the live walkthrough, CI checks, and independent exact-head security review, then record formal M02 Private Family MVP acceptance on #90 before authorizing any version change above `0.1.0`.
+1. **Real provider and private workflow**: The owner must complete live Google OIDC and reconcile the earlier Microsoft evidence with #9's current-revision requirements. Following [docs/oidc_local_setup.md](oidc_local_setup.md) and [docs/private_api_local_setup.md](private_api_local_setup.md), independently reproduce the synthetic family, invite, separate approval, revocation and restart-denial workflow through real sign-in, without minted tickets or credentials in the repository.
+2. **Human end-to-end evidence**: Reproduce the full #90 checklist on clean local Windows, including authorized tree navigation and accessibility, moderated edits and undo, privacy denials, GEDCOM round-trip, Aspire/local OTel and encrypted backup/restore. #11/#12, #13 and #67 own their respective browser, GEDCOM and fresh coverage evidence; do not infer their acceptance from historical tests.
+3. **Independent security review and current evidence**: Obtain formal independent exact-head security approval, resolve or evidence findings, and link current CI, coverage and security results. #9 and #10 remain open until their own criteria and #90 dependencies are met.
+4. **Explicit owner MVP sign-off**: After reviewing the full evidence and walkthrough, record formal M02 acceptance on #90 before authorizing any version change above `0.1.0`.
+
+The separate Windows symlink-privilege recovery check remains optional: run `tests/FamilyTree.RecoveryTests/verify-windows-recovery.ps1` with Windows Developer Mode or `SeCreateSymbolicLinkPrivilege` for that additional OS-specific evidence.
 
 ## Expansion rule
 
-Preserve the default-off `PrivateApiBoundary` fail-closed behavior in Production and unconfigured environments. Keep the remaining **Owner action required** items explicitly unaccepted until their real-provider interactive walkthrough and owner sign-off are recorded. Do not close #90 or bump version `0.1.0` from automated synthetic evidence alone.
+Preserve the default-off `PrivateApiBoundary` fail-closed behavior in Production and unconfigured environments. Keep the outstanding acceptance dependencies explicitly unaccepted until their evidence, independent review and owner sign-off are recorded. Do not close #90 or bump version `0.1.0` from automated synthetic evidence alone.
 
