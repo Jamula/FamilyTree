@@ -241,15 +241,17 @@ function softwareFactoryReference(value) {
   return /^Jamula\/SoftwareFactory\/\.github\/workflows\/[^@\s]+(?:@.*)?$/i.test(value);
 }
 
-function flowUseReference(raw) {
+function flowFields(raw) {
   const fields = [];
   let field = '';
   let quote = null;
   let depth = 0;
-  for (const char of raw.slice(1)) {
+  if (!raw.trim().startsWith('{')) return null;
+  let closed = false;
+  for (const [index, char] of [...raw.trim().slice(1)].entries()) {
     if (quote) {
       field += char;
-      if (char === quote) quote = null;
+      if (char === quote && (quote === "'" || [...raw.trim().slice(1)][index - 1] !== '\\')) quote = null;
     } else if (char === '"' || char === "'") {
       field += char;
       quote = char;
@@ -257,7 +259,7 @@ function flowUseReference(raw) {
       field += char;
       depth += 1;
     } else if (char === '}' || char === ']') {
-      if (char === '}' && depth === 0) { fields.push(field); break; }
+      if (char === '}' && depth === 0) { fields.push(field); closed = true; break; }
       field += char;
       depth -= 1;
     } else if (char === ',' && depth === 0) {
@@ -267,15 +269,58 @@ function flowUseReference(raw) {
       field += char;
     }
   }
+  if (!closed || quote || depth !== 0) return null;
+  const result = new Map();
   for (const entry of fields) {
-    const match = /^\s*(?:"uses"|'uses'|uses)\s*:\s*(.*?)\s*$/.exec(entry);
-    if (match) {
-      const value = match[1];
-      const quoted = /^(?:"([^"]+)"|'([^']+)')$/.exec(value);
-      return quoted ? (quoted[1] ?? quoted[2]) : value;
+    if (!entry.trim()) continue;
+    const match = /^\s*(?:"([^"]+)"|'([^']+)'|([A-Za-z0-9_.-]+))\s*:\s*(.*?)\s*$/.exec(entry);
+    if (!match) return null;
+    const key = match[1] ?? match[2] ?? match[3];
+    if (result.has(key)) return null;
+    result.set(key, match[4]);
+  }
+  return result;
+}
+
+function flowScalar(raw) {
+  const quoted = /^(?:"([^"]+)"|'([^']+)')$/.exec(raw);
+  return quoted ? (quoted[1] ?? quoted[2]) : raw;
+}
+
+function stripFlowComment(line) {
+  let quote = null;
+  for (let index = 0; index < line.length; index += 1) {
+    const char = line[index];
+    if (quote) {
+      if (char === quote && (quote === "'" || line[index - 1] !== '\\')) quote = null;
+    } else if (char === '"' || char === "'") {
+      quote = char;
+    } else if (char === '#' && (index === 0 || /\s/.test(line[index - 1]))) {
+      return line.slice(0, index);
     }
   }
-  return null;
+  return line;
+}
+
+function flowText(lines, start, indent) {
+  const parts = [stripFlowComment(lines[start]).trim()];
+  for (const next of lines.slice(start + 1)) {
+    const trimmed = stripFlowComment(next).trim();
+    if (!trimmed) continue;
+    if (/^ */.exec(next)[0].length <= indent) {
+      if (trimmed.startsWith('}') || trimmed.startsWith(']')) parts.push(trimmed);
+      break;
+    }
+    parts.push(trimmed);
+  }
+  return parts.join(' ');
+}
+
+function flowJobCaller(raw) {
+  const fields = flowFields(raw);
+  if (!fields) return null;
+  const uses = fields.get('uses');
+  return uses === undefined ? false : softwareFactoryReference(flowScalar(uses));
 }
 
 function callsSoftwareFactory(text) {
@@ -311,14 +356,16 @@ function callsSoftwareFactory(text) {
     const directJobUse = grandparent?.key === 'jobs' && grandparent.indent === rootIndent && key === 'uses';
     const stepUse = parent?.key === '-' && grandparent?.key === 'steps' &&
       keys[keys.length - 3]?.indent > rootIndent && keys[keys.length - 4]?.key === 'jobs';
-    if (parent?.key === 'jobs' && parent.indent === rootIndent && raw.trim().startsWith('{')) {
-      const flow = [raw];
-      for (const next of lines.slice(index + 1)) {
-        if (/^ */.exec(next)[0].length <= keyIndent && next.trim()) break;
-        flow.push(next.trim());
+    if (indent === rootIndent && key === 'jobs' && raw.trim().startsWith('{')) {
+      const fields = flowFields(flowText([raw, ...lines.slice(index + 1)], 0, indent));
+      if (!fields) return true;
+      for (const job of fields.values()) {
+        if (job.trim().startsWith('{') && flowJobCaller(job) !== false) return true;
       }
-      const value = flowUseReference(flow.join(' '));
-      if (value !== null && softwareFactoryReference(value)) return true;
+    }
+    if (parent?.key === 'jobs' && parent.indent === rootIndent && raw.trim().startsWith('{')) {
+      const caller = flowJobCaller(flowText([raw, ...lines.slice(index + 1)], 0, keyIndent));
+      if (caller !== false) return true;
     }
     if (/^[|>](?:[+-]|[1-9]|[+-][1-9]|[1-9][+-])?\s*(?:#.*)?$/.test(raw)) {
       blockIndent = keyIndent;

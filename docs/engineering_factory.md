@@ -36,7 +36,9 @@ coverage targets `95` lines / `90` branches. The four callers remain
 full-SHA-pinned, `if: ${{ false }}`, and manual-only (`workflow_dispatch`):
 
 All other workflow YAML is inspected for SoftwareFactory job or step callers,
-regardless of filename, including flow mappings and folded `uses` scalars.
+regardless of filename, including flow mappings at the jobs root or individual
+jobs and folded `uses` scalars. Flow comments are ignored without altering
+quoted content.
 
 | Caller | Checked-in state |
 |---|---|

@@ -437,6 +437,10 @@ jobs:
   for (const [name, text] of [
     ['flow job', `on: push\njobs:\n  live: { uses: "${path}", with: { enabled: true } }\n`],
     ['multiline flow job', `on: push\njobs:\n  live: {\n    uses: '${path}',\n    with: { enabled: true }\n  }\n`],
+    ['root flow jobs', `on: push\njobs: { live: { uses: '${path}', with: { enabled: true } } }\n`],
+    ['root multiline flow jobs', `on: push\njobs: {\n  # caller\n  live: { uses: '${path}', with: { enabled: true } }\n}\n`],
+    ['flow job with comment', `on: push\njobs:\n  live: {\n    # caller\n    uses: '${path}',\n    with: { enabled: true }\n  }\n`],
+    ['flow job with quoted hash', `on: push\njobs:\n  live: { uses: '${path}', with: { note: "hash # value" },\n    # caller\n    if: true }\n`],
     ['folded job', `on: push\njobs:\n  live:\n    uses: >-\n      ${path}\n`],
     ['folded step', `jobs:\n  local:\n    steps:\n      - uses: >-\n          ${path}\n`]
   ]) {
@@ -447,6 +451,8 @@ jobs:
 
   for (const text of [
     'jobs:\n  local: { uses: actions/checkout@main, with: { uses: Jamula/SoftwareFactory/.github/workflows/fake.yml@main } }\n',
+    'jobs: { local: { uses: actions/checkout@main, with: { uses: Jamula/SoftwareFactory/.github/workflows/fake.yml@main } } }\n',
+    'jobs:\n  local: { uses: actions/checkout@main, with: { note: "quoted # value" } }\n',
     'jobs:\n  local:\n    uses: >-\n      actions/checkout@main\n'
   ]) {
     const run = await readinessFixture({ files: [...workflowNames, 'factory-safe.yml'], workflow: { 'factory-safe.yml': text } });
