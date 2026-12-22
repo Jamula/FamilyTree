@@ -119,7 +119,7 @@ function yamlScalar(text) {
     return quote === '"' && /\\(?!["\\])/.test(parts[1]) ? INVALID_YAML : { quoted: content };
   }
   const plain = value.replace(/\s+#.*$/, '').trim();
-  if (/^[!&*[\]{}|>]/.test(plain) || plain.includes(': ')) return INVALID_YAML;
+  if (/^[!&*[\]{},|>%'"\x60@]/.test(plain) || /^[-?:](?:\s|$)/.test(plain) || /:(?:\s|$)/.test(plain)) return INVALID_YAML;
   return plain;
 }
 
@@ -127,21 +127,26 @@ function yamlMapping(text) {
   const lines = text.split(/\r?\n/);
   let cursor = 0;
   let documentStarted = false;
+  const marker = (line, value) => line === value ||
+    (line.startsWith(`${value} `) && /^ +(?:#.*)?$/.test(line.slice(value.length)));
   const mapping = indent => {
     const result = new Map();
     while (cursor < lines.length) {
       const line = lines[cursor];
       if (!line.trim() || line.trim().startsWith('#')) { cursor += 1; continue; }
-      if (indent === 0 && !documentStarted && line.trim() === '---') {
+      if (indent === 0 && marker(line, '---')) {
+        if (documentStarted) return INVALID_YAML;
         documentStarted = true;
         cursor += 1;
         continue;
       }
-      if (indent === 0 && line.trim() === '...') {
+      if (indent === 0 && marker(line, '...')) {
         cursor += 1;
         if (lines.slice(cursor).some(next => next.trim() && !next.trim().startsWith('#'))) return INVALID_YAML;
+        cursor = lines.length;
         return result;
       }
+      if (indent === 0) documentStarted = true;
       const spaces = /^ */.exec(line)[0].length;
       if (spaces < indent) break;
       if (spaces !== indent || line[spaces] === '\t' || line.includes('\t')) return INVALID_YAML;
@@ -154,9 +159,17 @@ function yamlMapping(text) {
       let value = null;
       if (/^[|>](?:[+-]|[1-9]|[+-][1-9]|[1-9][+-])?\s*(?:#.*)?$/.test(raw)) {
         value = BLOCK_SCALAR;
+        const indicator = /[1-9]/.exec(raw.split('#', 1)[0]);
+        let contentIndent = indicator ? indent + Number(indicator[0]) : null;
         while (cursor < lines.length) {
           const next = lines[cursor];
-          if (next.trim() && /^ */.exec(next)[0].length <= indent) break;
+          if (next.trim()) {
+            const nextIndent = /^ */.exec(next)[0].length;
+            if (nextIndent <= indent) break;
+            if (next[nextIndent] === '\t') return INVALID_YAML;
+            if (contentIndent === null) contentIndent = nextIndent;
+            if (nextIndent < contentIndent) return INVALID_YAML;
+          }
           cursor += 1;
         }
       } else if (raw.trim() && !raw.trim().startsWith('#')) {

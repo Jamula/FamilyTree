@@ -261,6 +261,36 @@ test('CLI readiness parses workflow mappings without confusing whitespace or blo
   assert.equal(JSON.parse(realInput.out.join('\n')).workflows[workflowNames[1]].inputsValid, false);
 });
 
+test('CLI readiness fails closed for malformed YAML that resembles the supported subset', async () => {
+  const replay = workflowNames[0];
+  const malformed = [
+    ['reserved plain scalar indicator', text => text.replace('permissions:', 'notes: @invalid\npermissions:')],
+    ['colon at end of plain scalar', text => text.replace('permissions:', 'notes: invalid:\npermissions:')],
+    ['colon before a comment in plain scalar', text => text.replace('permissions:', 'notes: invalid: # comment\npermissions:')],
+    ['indented document start marker', text => `  ---\n${text}`],
+    ['indented document end marker', text => `${text}  ...\n`],
+    ['second document start marker', text => text.replace('on:', '---\non:')],
+    ['implicit block indentation ends below the first content line', text => text.replace('permissions:', 'notes: |\n    first\n  invalid\npermissions:')],
+    ['explicit block indentation is not met', text => text.replace('permissions:', 'notes: |2\n  valid\n invalid\npermissions:')],
+    ['tab indentation in a block scalar', text => text.replace('permissions:', 'notes: |\n \tinvalid\npermissions:')]
+  ];
+  for (const [name, transform] of malformed) {
+    const run = await readinessFixture({ workflow: { [replay]: transform } });
+    assert.equal(await runCli(['readiness'], run.io), 1, name);
+    const report = JSON.parse(run.out.join('\n'));
+    assert.equal(report.ok, false, name);
+    assert.equal(report.workflows[replay].ok, false, name);
+  }
+
+  const valid = await readinessFixture({
+    workflow: {
+      [replay]: text => `--- # document\n${text.replace('permissions:', 'notes: |2-\n  first\n   second\n\n  last\nmore: |\n  tab\tinside\nplain: value:part\npermissions:')}... # end\n# trailing\n`
+    }
+  });
+  assert.equal(await runCli(['readiness'], valid.io), 0);
+  assert.equal(JSON.parse(valid.out.join('\n')).workflows[replay].ok, true);
+});
+
 test('CLI readiness fails closed for missing, unexpected, or unreadable wiring and invalid flags', async () => {
   const missing = await readinessFixture({ files: workflowNames.slice(1) });
   assert.equal(await runCli(['readiness'], missing.io), 1);
