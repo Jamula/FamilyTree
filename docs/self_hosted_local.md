@@ -32,7 +32,12 @@ Every container in `compose.yaml` enforces:
 - **Zero paid services:** no cloud database, remote object storage, managed OTLP exporter (`FAMILYTREE_OTLP_ENABLED=false`), or external inference provider.
 
 > The earlier stateless smoke files (`Dockerfile.api`, `Dockerfile.web`,
-> `compose.local.yaml`) remain available for minimal empty-state checks.
+> `compose.local.yaml`) remain available for minimal empty-state checks. They
+> restore from the same public `dotnet-public` NuGet feed as `Dockerfile`, stay
+> fail-closed (`FAMILYTREE_PRIVATE_API_ENABLED=false`,
+> `FAMILYTREE_OTLP_ENABLED=false`, diagnostics disabled, capabilities
+> dropped, loopback-only ports), and do not prove backup/restore or hosted
+> deployment.
 
 ## What local verification does and does not prove
 
