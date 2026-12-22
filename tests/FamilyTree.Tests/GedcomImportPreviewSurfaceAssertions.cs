@@ -114,8 +114,8 @@ internal static class GedcomImportPreviewSurfaceAssertions
                     "Z",
                     [
                         new GedcomEvent("birt", null, "   ", null, [], " "),
-                        new GedcomEvent("A", "12 MAR 1901", "www.example.test/file.txt", "OK", []),
-                        new GedcomEvent("EVEN_1", "1234567890", "C:/secret/ada-oak.jpg", null, []),
+                        new GedcomEvent("A", "BET 1921 AND 1923", "www.example.test/file.txt", "OK", []),
+                        new GedcomEvent("EVEN_1", "4 JUN 1922", "1234567890", null, []),
                         new GedcomEvent(new string('B', 33), "..\\secret", "(555)010-1999", null, [])
                     ],
                     [new GedcomFamilyChildLink("nope", GedcomPedigree.Other)],
@@ -165,7 +165,8 @@ internal static class GedcomImportPreviewSurfaceAssertions
             !json.Contains("(555)010-1999", StringComparison.Ordinal) &&
             json.Contains("\"adoptedBy\":\"Husband\"", StringComparison.Ordinal) &&
             json.Contains("\"occurrenceConfirmed\":true", StringComparison.Ordinal) &&
-            json.Contains("Fictional Harbor", StringComparison.Ordinal),
+            json.Contains("Fictional Harbor", StringComparison.Ordinal) &&
+            json.Contains("BET 1921 AND 1923", StringComparison.Ordinal),
             "preview branch sweep redacts unsafe upload fields and keeps adoption detail");
     }
 

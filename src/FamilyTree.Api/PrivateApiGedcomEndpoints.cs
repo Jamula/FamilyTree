@@ -701,9 +701,19 @@ internal static class PrivateApiGedcomEndpoints
 
     private static void AddGenealogicalText(Dictionary<string, object?> target, string name, string? value)
     {
-        var safe = SafeGenealogicalText(value);
+        var safe = name == "dateText" ? SafeDateText(value) : SafeGenealogicalText(value);
         if (safe is not null)
             target[name] = safe;
+    }
+
+    private static string? SafeDateText(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+            return null;
+        var trimmed = value.Trim();
+        if (trimmed.Length > 120 || trimmed.Any(char.IsControl) || ContainsSensitiveLocator(trimmed))
+            return null;
+        return trimmed;
     }
 
     private static string SafeDisplayName(string? name) =>

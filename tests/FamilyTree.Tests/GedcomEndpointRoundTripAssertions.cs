@@ -47,7 +47,10 @@ internal static class GedcomEndpointRoundTripAssertions
         try
         {
             PrivateApiGedcomEndpoints.EnsureExportRoundTrips(
-                RoundTripResult(ValidGedcom + "\n1 NOTE https://secret.example/hidden-media\n"),
+                RoundTripResult(ValidGedcom.Replace("\r\n", "\n", StringComparison.Ordinal).Replace(
+                    "1 SEX F\n0 TRLR",
+                    "1 SEX F\n1 NOTE https://secret.example/hidden-media\n0 TRLR",
+                    StringComparison.Ordinal)),
                 ["https://secret.example/hidden-media"], CancellationToken.None);
         }
         catch (InvalidDataException)
