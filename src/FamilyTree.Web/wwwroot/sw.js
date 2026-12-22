@@ -4,7 +4,9 @@
 // Strict zero-private-cache invariant:
 // - Caches ONLY explicit static, non-personal public shell assets.
 // - NEVER caches /api/*, /auth/*, /private*, /demo/workbench, query strings,
-//   non-GET requests, cookies, Authorization headers, or no-store/private responses.
+//   non-GET requests, cookies, Authorization headers, navigation/document
+//   requests, only-if-cached/force-cache requests, or no-store/private responses.
+// - Rejects trailing-dot prefix bypasses (/private./tree, /api./v1) and Vary: Origin.
 // - Never uses IndexedDB, localStorage, sessionStorage, or Background Sync.
 // - Purges stale caches on activate and purges all caches on sign-out/revocation.
 
@@ -77,17 +79,57 @@ function matchesPrefix(pathname, prefix) {
   return pathname === prefix || pathname.startsWith(prefix + '/');
 }
 
-function isBlockedPath(rawPathname) {
-  const pathname = normalizePathname(rawPathname);
-  if (!pathname) {
-    return true;
-  }
+function matchesBlockedPrefix(pathname) {
   return BLOCKED_PATH_PREFIXES.some((prefix) => {
     if (prefix === '/private') {
       return pathname === '/private' || pathname.startsWith('/private/') || pathname.startsWith('/private-');
     }
     return matchesPrefix(pathname, prefix);
   });
+}
+
+function stripTrailingDots(segment) {
+  let end = segment.length;
+  while (end > 0 && segment.charCodeAt(end - 1) === 46) {
+    end -= 1;
+  }
+  return segment.slice(0, end);
+}
+
+function canonicalizeBlockedPathname(pathname) {
+  const segments = pathname.split('/');
+  let changed = false;
+  for (let index = 0; index < segments.length; index += 1) {
+    const stripped = stripTrailingDots(segments[index]);
+    if (stripped !== segments[index]) {
+      segments[index] = stripped;
+      changed = true;
+    }
+  }
+  return changed ? segments.join('/') : pathname;
+}
+
+function isBlockedPath(rawPathname) {
+  const pathname = normalizePathname(rawPathname);
+  if (!pathname) {
+    return true;
+  }
+  if (matchesBlockedPrefix(pathname)) {
+    return true;
+  }
+  // /private./tree and /api./v1 are the same blocked prefixes after trailing-dot
+  // removal. Trailing slashes (/private/, /api/) already match the prefix.
+  const canonical = canonicalizeBlockedPathname(pathname);
+  return canonical !== pathname && matchesBlockedPrefix(canonical);
+}
+
+function hasMalformedPercentEncoding(rawPathname) {
+  try {
+    decodeURIComponent(rawPathname);
+    return false;
+  } catch {
+    return true;
+  }
 }
 
 function isSignOutPath(rawPathname) {
@@ -144,7 +186,8 @@ function hasSensitiveVaryHeader(varyValue) {
 
   return tokens.some((token) =>
     token === '*' || token === 'cookie' || token === 'authorization'
-    || token === 'proxy-authorization' || token === 'x-csrf-token');
+    || token === 'proxy-authorization' || token === 'x-csrf-token'
+    || token === 'origin');
 }
 
 function isCacheableRequest(request, expectedOrigin) {
@@ -152,6 +195,13 @@ function isCacheableRequest(request, expectedOrigin) {
     return false;
   }
   if (request.credentials === 'include') {
+    return false;
+  }
+  // A shared HTTP cache must not satisfy or store these shell requests.
+  if (request.cache === 'only-if-cached' || request.cache === 'force-cache') {
+    return false;
+  }
+  if (request.mode === 'navigate' || request.destination === 'document') {
     return false;
   }
   if (hasSensitiveRequestHeaders(request.headers)) {
@@ -172,6 +222,10 @@ function isCacheableRequest(request, expectedOrigin) {
     return false;
   }
   if (isBlockedPath(parsedUrl.pathname)) {
+    return false;
+  }
+  // Malformed percent-encoding stays non-blocked and is also not allowlisted.
+  if (hasMalformedPercentEncoding(parsedUrl.pathname)) {
     return false;
   }
 
@@ -437,7 +491,8 @@ if (typeof self !== 'undefined' && typeof self.addEventListener === 'function') 
 
     if (!isCacheableRequest(event.request, self.location.origin)) {
       // Strictly network-only: private routes, APIs, auth flows, cookies,
-      // Authorization headers, and dynamic HTML never enter Cache Storage.
+      // Authorization headers, navigation/document requests, and dynamic HTML
+      // never enter Cache Storage.
       return;
     }
 

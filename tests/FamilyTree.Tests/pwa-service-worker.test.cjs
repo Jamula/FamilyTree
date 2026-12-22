@@ -17,6 +17,11 @@ function request(path, options = {}) {
   return new Request(new URL(path, origin), options);
 }
 
+function withOverride(value, key, prop) {
+  Object.defineProperty(value, key, { configurable: true, value: prop });
+  return value;
+}
+
 function response(path, options = {}) {
   const headers = new Headers(options.headers || {});
   if (!headers.has('content-type')) {
@@ -131,12 +136,33 @@ test('only public shell assets with no credentials or query are cacheable', () =
   assert.equal(sw.isCacheableRequest(null, origin), false);
   assert.equal(sw.isCacheableRequest({ method: 'POST' }, origin), false);
   assert.equal(sw.isBlockedPath('/%E0%A4%A'), false);
+  assert.equal(sw.isCacheableRequest(request('/%E0%A4%A'), origin), false);
   assert.equal(sw.isBlockedPath(null), true);
   assert.equal(sw.hasSensitiveRequestHeaders(null), false);
   assert.equal(sw.hasSensitiveRequestHeaders({ get: () => '' }), false);
   for (const header of ['authorization', 'proxy-authorization', 'cookie', 'x-csrf-token']) {
     assert.equal(sw.isCacheableRequest(request(manifest, { headers: { [header]: 'synthetic' } }), origin), false, header);
   }
+  for (const path of ['/private./tree', '/api./v1', '/api../v1', '/auth./callback', '/private./',
+    '/api./', '/demo./workbench', '/demo/workbench./child', '/signout.', '/logout./',
+    '/private/', '/api/', '/auth/', '/demo/workbench/', '/private./tree/', '/api./v1/',
+    '/private%2e/tree', '/api%2E/v1', '/PRIVATE./tree']) {
+    assert.equal(sw.isBlockedPath(path), true, path);
+    assert.equal(sw.isCacheableRequest(request(path), origin), false, path);
+  }
+  assert.equal(sw.isBlockedPath('/icons/familytree.svg.'), false);
+  assert.equal(sw.isCacheableRequest(request('/icons/familytree.svg.'), origin), false);
+  const defaults = request(manifest);
+  assert.equal(defaults.cache, 'default');
+  assert.equal(defaults.mode, 'cors');
+  assert.equal(sw.isCacheableRequest(defaults, origin), true);
+  assert.equal(sw.isCacheableRequest(request(manifest, { mode: 'same-origin' }), origin), true);
+  assert.equal(sw.isCacheableRequest(request(manifest, { cache: 'reload' }), origin), true);
+  assert.equal(sw.isCacheableRequest(withOverride(request(svg), 'destination', 'image'), origin), true);
+  assert.equal(sw.isCacheableRequest(request(manifest, { cache: 'force-cache' }), origin), false);
+  assert.equal(sw.isCacheableRequest(request(manifest, { cache: 'only-if-cached', mode: 'same-origin' }), origin), false);
+  assert.equal(sw.isCacheableRequest(withOverride(request(svg), 'mode', 'navigate'), origin), false);
+  assert.equal(sw.isCacheableRequest(withOverride(request(svg), 'destination', 'document'), origin), false);
 });
 
 test('response guards reject redirects, mismatched origins and wrong asset MIME types', () => {
@@ -156,6 +182,7 @@ test('response guards reject redirects, mismatched origins and wrong asset MIME 
     { headers: { pragma: 'no-cache' } }, { headers: { vary: 'Accept, Cookie' } },
     { headers: { vary: 'Authorization' } }, { headers: { vary: 'Proxy-Authorization' } },
     { headers: { vary: 'X-CSRF-TOKEN' } }, { headers: { vary: '*' } },
+    { headers: { vary: 'Origin' } }, { headers: { vary: 'Accept-Encoding, Origin' } },
   ]) {
     assert.equal(sw.isCacheableResponse(response(manifest, options), origin, manifest), false, JSON.stringify(options));
   }
@@ -206,6 +233,48 @@ test('cache hits and network misses use the same approved cache and never expose
     assert.fail('cache hit must not fetch');
   }, origin);
   assert.equal(cached.url, `${origin}${svg}`);
+});
+
+test('navigation and document requests for allowlisted icons are not served from Cache Storage', async () => {
+  const caches = storage();
+  const bucket = await caches.open(sw.SHELL_CACHE_NAME);
+  await bucket.put(svg, response(svg));
+  caches.puts.length = 0;
+  const cases = [
+    request(svg, { cache: 'force-cache' }),
+    request(svg, { cache: 'only-if-cached', mode: 'same-origin' }),
+    withOverride(request(svg), 'mode', 'navigate'),
+    withOverride(request(png192), 'destination', 'document'),
+  ];
+  for (const unsafe of cases) {
+    const result = await sw.handlePublicShellFetch(unsafe, caches, async (actual) => {
+      assert.equal(actual, unsafe);
+      return 'network-only';
+    }, origin);
+    assert.equal(result, 'network-only');
+  }
+  assert.deepEqual(caches.puts, []);
+  assert.equal((await bucket.match(svg)).url, `${origin}${svg}`);
+});
+
+test('fetch events do not intercept navigation or document requests for shell assets', async () => {
+  const caches = storage();
+  await caches.open(sw.SHELL_CACHE_NAME);
+  const active = worker(caches, {
+    fetch: async () => { throw new Error('must not intercept navigation or document fetches'); },
+  });
+  for (const unsafe of [
+    withOverride(request(svg), 'mode', 'navigate'),
+    withOverride(request(png512), 'destination', 'document'),
+    request(apple, { cache: 'force-cache' }),
+    request(manifest, { cache: 'only-if-cached', mode: 'same-origin' }),
+  ]) {
+    const fetchEvent = event(unsafe);
+    active.handlers.get('fetch')(fetchEvent);
+    assert.equal(fetchEvent.response, undefined);
+    assert.equal(fetchEvent.promises.length, 0);
+  }
+  assert.deepEqual(caches.puts, []);
 });
 
 test('unsafe requests are network-only even when the helper is called directly', async () => {

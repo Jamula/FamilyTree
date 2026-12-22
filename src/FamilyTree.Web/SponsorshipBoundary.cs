@@ -17,8 +17,9 @@ public enum SponsorshipChannelKind
 }
 
 /// <summary>
-/// Voluntary open-source sponsorship status. Never carries payment credentials
-/// or genealogy data, and never confers private family access or quotas.
+/// Voluntary open-source sponsorship status. Provider name and receipt reference,
+/// when present, are bounded and non-sensitive. Tier, provider, and receipt are
+/// never authorization inputs and never confer private family access or quotas.
 /// </summary>
 public sealed record SponsorshipStatus(
     Guid PrincipalId,
@@ -27,7 +28,70 @@ public sealed record SponsorshipStatus(
     string? ProviderName = null,
     string? ProviderReceiptReference = null)
 {
+    private string? _providerName = RequireBoundedMetadata(ProviderName, nameof(ProviderName));
+    private string? _providerReceiptReference = RequireBoundedMetadata(ProviderReceiptReference, nameof(ProviderReceiptReference));
+
+    public string? ProviderName
+    {
+        get => _providerName;
+        init => _providerName = RequireBoundedMetadata(value, nameof(ProviderName));
+    }
+
+    public string? ProviderReceiptReference
+    {
+        get => _providerReceiptReference;
+        init => _providerReceiptReference = RequireBoundedMetadata(value, nameof(ProviderReceiptReference));
+    }
+
     public bool IsActiveSponsor => Tier != SponsorshipTier.None;
+
+    private static string? RequireBoundedMetadata(string? value, string paramName)
+    {
+        if (value is null)
+            return null;
+
+        if (value.Length > 80)
+            throw new ArgumentException(
+                "Sponsorship provider metadata must be at most 80 characters.",
+                paramName);
+
+        if (SponsorshipSensitiveIdentifiers.ContainsToken(value))
+            throw new ArgumentException(
+                "Sponsorship provider metadata must not contain genealogy or credential identifiers.",
+                paramName);
+
+        if (value.Contains('@'))
+            throw new ArgumentException(
+                "Sponsorship provider metadata must not contain an email address.",
+                paramName);
+
+        if (ContainsPaymentDigitRun(value))
+            throw new ArgumentException(
+                "Sponsorship provider metadata must not contain a 13-19 digit payment number.",
+                paramName);
+
+        return value;
+    }
+
+    private static bool ContainsPaymentDigitRun(string value)
+    {
+        var run = 0;
+        foreach (var ch in value)
+        {
+            if (ch is >= '0' and <= '9')
+            {
+                run++;
+                if (run >= 13)
+                    return true;
+            }
+            else
+            {
+                run = 0;
+            }
+        }
+
+        return false;
+    }
 }
 
 /// <summary>
@@ -48,14 +112,15 @@ public sealed record SponsorshipDisclosure(
 
 /// <summary>
 /// Hosted external sponsorship or donation channel. Direct donation channels
-/// fail closed while owner approval is pending, and all URLs reject non-HTTPS
-/// schemes, credentials, or genealogy-identifying query/fragment parameters.
+/// fail closed while owner approval is pending. Every hosted URL must be absolute
+/// HTTPS without credentials, local app hosts, or FamilyTree access routes, and
+/// must not carry genealogy or credential identifiers in the path, query, or fragment.
 /// </summary>
 public sealed record SponsorshipChannel
 {
-    private static readonly string[] ForbiddenUrlTokens =
+    private static readonly string[] AccessRoutePrefixes =
     [
-        "family", "person", "branch", "gedcom", "token", "cookie", "email", "birth", "dob"
+        "/api", "/auth", "/private", "/signout", "/logout"
     ];
 
     public SponsorshipChannelKind Kind { get; }
@@ -130,23 +195,177 @@ public sealed record SponsorshipChannel
             throw new ArgumentException(
                 "Sponsorship URLs must not embed credentials.", nameof(hostedUrl));
 
-        if (kind == SponsorshipChannelKind.GitHubSponsors &&
-            (!string.Equals(hostedUrl.Host, "github.com", StringComparison.OrdinalIgnoreCase) ||
-             !hostedUrl.IsDefaultPort ||
-             !hostedUrl.AbsolutePath.StartsWith("/sponsors/", StringComparison.OrdinalIgnoreCase) ||
-             hostedUrl.AbsolutePath.Length <= "/sponsors/".Length))
-        {
+        if (IsBlockedHost(hostedUrl))
+            throw new ArgumentException(
+                "Sponsorship URLs must not target a local app host.", nameof(hostedUrl));
+
+        if (TargetsAccessRoute(hostedUrl))
+            throw new ArgumentException(
+                "Sponsorship URLs must not target FamilyTree access routes.", nameof(hostedUrl));
+
+        if (kind == SponsorshipChannelKind.GitHubSponsors && !HasValidGitHubSponsorsAccount(hostedUrl))
             throw new ArgumentException(
                 "GitHub Sponsors channels must point to https://github.com/sponsors/<account>.",
                 nameof(hostedUrl));
-        }
 
-        var queryAndFragment = Uri.UnescapeDataString(hostedUrl.Query + hostedUrl.Fragment).ToLowerInvariant();
-        if (ForbiddenUrlTokens.Any(token => queryAndFragment.Contains(token, StringComparison.Ordinal)))
+        if (ContainsSensitiveQueryOrFragment(hostedUrl))
             throw new ArgumentException(
                 "Sponsorship URLs must not carry family, identity, or credential parameters.",
                 nameof(hostedUrl));
+
+        if (ContainsSensitivePathSegment(hostedUrl))
+            throw new ArgumentException(
+                "Sponsorship URLs must not carry family, identity, or credential path segments.",
+                nameof(hostedUrl));
     }
+
+    private static bool IsBlockedHost(Uri hostedUrl) => IsBlockedHostName(hostedUrl.Host);
+
+    private static bool IsBlockedHostName(string host)
+    {
+        var normalized = host.Trim().TrimEnd('.');
+        if (normalized.Length >= 2 && normalized[0] == '[' && normalized[^1] == ']')
+            normalized = normalized[1..^1];
+
+        return normalized.Equals("localhost", StringComparison.OrdinalIgnoreCase)
+            || normalized.Equals("127.0.0.1", StringComparison.OrdinalIgnoreCase)
+            || normalized.Equals("::1", StringComparison.OrdinalIgnoreCase)
+            || normalized.EndsWith(".local", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool TargetsAccessRoute(Uri hostedUrl)
+    {
+        foreach (var path in PathVariants(hostedUrl))
+        {
+            var canonical = CanonicalPath(path);
+            if (AccessRoutePrefixes.Any(prefix =>
+                    canonical.Equals(prefix, StringComparison.OrdinalIgnoreCase) ||
+                    canonical.StartsWith(prefix + "/", StringComparison.OrdinalIgnoreCase)))
+                return true;
+        }
+
+        return false;
+    }
+
+    private static bool HasValidGitHubSponsorsAccount(Uri hostedUrl)
+    {
+        if (!string.Equals(hostedUrl.Host, "github.com", StringComparison.OrdinalIgnoreCase) ||
+            !hostedUrl.IsDefaultPort)
+            return false;
+
+        foreach (var path in PathVariants(hostedUrl))
+        {
+            if (!TryReadGitHubAccount(path, out _))
+                return false;
+        }
+
+        return true;
+    }
+
+    private static bool TryReadGitHubAccount(string path, out string account)
+    {
+        account = "";
+        var parts = Unescape(path).Split('/');
+        if (parts.Length < 3 || !parts[1].Equals("sponsors", StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        for (var i = 1; i < parts.Length; i++)
+        {
+            if (parts[i] is "." or "..")
+                return false;
+        }
+
+        account = parts[2];
+        return IsGitHubLogin(account);
+    }
+
+    private static bool IsGitHubLogin(string account)
+    {
+        if (account.Length is < 1 or > 39 || account[0] == '-' || account[^1] == '-')
+            return false;
+
+        var previousHyphen = false;
+        foreach (var ch in account)
+        {
+            if (ch is (>= 'a' and <= 'z') or (>= 'A' and <= 'Z') or (>= '0' and <= '9'))
+            {
+                previousHyphen = false;
+                continue;
+            }
+
+            if (ch == '-' && !previousHyphen)
+            {
+                previousHyphen = true;
+                continue;
+            }
+
+            return false;
+        }
+
+        return true;
+    }
+
+    private static bool ContainsSensitiveQueryOrFragment(Uri hostedUrl) =>
+        SponsorshipSensitiveIdentifiers.ContainsToken(Unescape(hostedUrl.Query + hostedUrl.Fragment));
+
+    private static bool ContainsSensitivePathSegment(Uri hostedUrl)
+    {
+        foreach (var path in PathVariants(hostedUrl))
+        {
+            foreach (var segment in Unescape(path).Split('/'))
+            {
+                            var candidate = segment.Trim().TrimEnd('.');
+                            if (candidate.Length == 0)
+                    continue;
+                            if (SponsorshipSensitiveIdentifiers.IsToken(candidate))
+                    return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static IEnumerable<string> PathVariants(Uri hostedUrl)
+    {
+        yield return hostedUrl.AbsolutePath;
+        yield return hostedUrl.LocalPath;
+        yield return RawPath(hostedUrl);
+    }
+
+    private static string CanonicalPath(string path)
+    {
+        var decoded = Unescape(path);
+        while (decoded.Contains("//", StringComparison.Ordinal))
+            decoded = decoded.Replace("//", "/", StringComparison.Ordinal);
+            var segments = decoded.Split('/');
+            for (var i = 0; i < segments.Length; i++)
+                segments[i] = segments[i].TrimEnd('.');
+            decoded = string.Join('/', segments);
+            while (decoded.Contains("//", StringComparison.Ordinal))
+                decoded = decoded.Replace("//", "/", StringComparison.Ordinal);
+        if (decoded.Length > 1)
+            decoded = decoded.TrimEnd('/');
+        return decoded;
+    }
+
+    private static string RawPath(Uri hostedUrl)
+    {
+        var original = hostedUrl.OriginalString;
+        var start = original.IndexOf("://", StringComparison.Ordinal);
+        start = start >= 0 ? start + 3 : 0;
+        while (start < original.Length && original[start] is not ('/' or '?' or '#'))
+            start++;
+        if (start >= original.Length || original[start] is '?' or '#')
+            return "/";
+
+        var end = start + 1;
+        while (end < original.Length && original[end] is not ('?' or '#'))
+            end++;
+        return original[start..end];
+    }
+
+    private static string Unescape(string value) =>
+        string.IsNullOrEmpty(value) ? value : Uri.UnescapeDataString(value);
 }
 
 public sealed record SponsorshipPolicy(
@@ -164,8 +383,8 @@ public sealed record SponsorshipPolicy(
 
 /// <summary>
 /// Architectural enforcement wrapper: delegates every authorization decision
-/// solely to the underlying server-side <see cref="IFamilyAuthorization"/> and
-/// structurally ignores sponsorship or donation status.
+/// solely to the underlying server-side <see cref="IFamilyAuthorization"/>.
+/// Tier, provider name, and receipt reference are never consulted.
 /// </summary>
 public sealed class SponsorshipNonGatingAuthorization : IFamilyAuthorization
 {
@@ -293,4 +512,63 @@ public static class SponsorshipBoundary
 
         return baselineQuota;
     }
+
+    /// <summary>
+    /// Runs authorized search and get while accepting sponsorship status and
+    /// ignoring tier, provider, and receipt. A receipt is never an authorization input.
+    /// </summary>
+    public static async Task<SponsorshipNeutralQueryResult> AssertNonGatingSearchAsync(
+        Guid principalId,
+        IEnumerable<Person> people,
+        string? text,
+        MembershipScopedAuthorization authorization,
+        FieldPrivacyPolicy fieldPolicy,
+        SponsorshipStatus sponsorStatus,
+        Guid personId,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(people);
+        ArgumentNullException.ThrowIfNull(authorization);
+        ArgumentNullException.ThrowIfNull(fieldPolicy);
+        ArgumentNullException.ThrowIfNull(sponsorStatus);
+
+        var search = await AuthorizedFamilyQuery.SearchAsync(
+            principalId, people, text, authorization, fieldPolicy, cancellationToken);
+        var get = await AuthorizedFamilyQuery.GetAsync(
+            principalId, personId, people, authorization, fieldPolicy, cancellationToken);
+        return new SponsorshipNeutralQueryResult(search, get);
+    }
+}
+
+/// <summary>
+/// Authorized search and get results produced without consulting sponsorship.
+/// </summary>
+public sealed record SponsorshipNeutralQueryResult(
+    IReadOnlyList<AuthorizedPersonSummary> SearchResults,
+    AuthorizedPersonSummary? GetResult);
+
+file static class SponsorshipSensitiveIdentifiers
+{
+    private static readonly string[] Tokens =
+    [
+        "family", "person", "branch", "gedcom", "token", "cookie", "email", "birth", "dob",
+        "phone", "password", "session", "authorization", "photograph", "minor"
+    ];
+
+    public static bool ContainsToken(string value)
+    {
+        if (string.IsNullOrEmpty(value))
+            return false;
+
+        foreach (var token in Tokens)
+        {
+            if (value.Contains(token, StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+
+        return false;
+    }
+
+    public static bool IsToken(string segment) =>
+        Tokens.Any(token => segment.Equals(token, StringComparison.OrdinalIgnoreCase));
 }
