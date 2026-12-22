@@ -19,7 +19,10 @@ and [`.github/workflows/`](../.github/workflows/).
 Exit `0` means the expected disabled, pinned, zero-spend, read-only state is
 intact, **not** that rollout is approved: `ok: true`, `ready: false`, and
 `mutationsExecuted: 0`. Unsafe or missing wiring and invalid policy return
-nonzero. The JSON includes `command: "readiness"`,
+nonzero. The offline checker parses a strict YAML mapping subset (including
+spaces before colons); duplicate mappings, unsupported flow syntax, and
+malformed documents fail closed. Block-scalar contents are opaque and cannot
+override the actual trigger, job condition, or caller inputs. The JSON includes `command: "readiness"`,
 `repository: "Jamula/FamilyTree"`, `policy` (disabled mode, kill switch, spend
 cap, checks and coverage), `workflows` (each has `enabled: false` and
 `pinned: true`), and `blockers`. The checked-in policy has `mode: "disabled"`,

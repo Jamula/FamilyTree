@@ -105,74 +105,110 @@ function readFailure(error) {
   return ['ENOENT', 'EACCES', 'EPERM', 'EISDIR', 'ENOTDIR'].includes(error?.code) ? error.code : 'READ_FAILED';
 }
 
-function yamlValue(text) {
+const INVALID_YAML = Symbol('invalid yaml');
+const BLOCK_SCALAR = Symbol('block scalar');
+
+function yamlScalar(text) {
   const value = text.trim();
-  if (value.startsWith('"') && value.endsWith('"')) return value.slice(1, -1);
-  if (value.startsWith("'") && value.endsWith("'")) return value.slice(1, -1);
-  return value;
+  if (value.startsWith('"') || value.startsWith("'")) {
+    const quote = value[0];
+    const match = quote === '"' ? /^"((?:\\.|[^"\\])*)"\s*(?:#.*)?$/ : /^'((?:''|[^'])*)'\s*(?:#.*)?$/;
+    const parts = match.exec(value);
+    if (!parts) return INVALID_YAML;
+    const content = quote === '"' ? parts[1].replace(/\\(["\\])/g, '$1') : parts[1].replace(/''/g, "'");
+    return quote === '"' && /\\(?!["\\])/.test(parts[1]) ? INVALID_YAML : { quoted: content };
+  }
+  const plain = value.replace(/\s+#.*$/, '').trim();
+  if (/^[!&*[\]{}|>]/.test(plain) || plain.includes(': ')) return INVALID_YAML;
+  return plain;
 }
 
-function yamlEntries(text, parentIndent, parentKey) {
+function yamlMapping(text) {
   const lines = text.split(/\r?\n/);
-  const entries = new Map();
-  let indent = null;
-  for (const line of lines) {
-    if (!line.trim() || line.trim().startsWith('#')) continue;
-    const match = /^(\s*)(['"]?)([A-Za-z0-9_-]+)\2:\s*(.*)$/.exec(line);
-    if (!match) continue;
-    const currentIndent = match[1].length;
-    if (indent === null && currentIndent === parentIndent && match[3] === parentKey) {
-      indent = currentIndent;
-    } else if (indent !== null) {
-      if (currentIndent <= indent) break;
-      if (currentIndent === indent + 2) {
-        if (!entries.has(match[3])) entries.set(match[3], []);
-        entries.get(match[3]).push(yamlValue(match[4]));
+  let cursor = 0;
+  let documentStarted = false;
+  const mapping = indent => {
+    const result = new Map();
+    while (cursor < lines.length) {
+      const line = lines[cursor];
+      if (!line.trim() || line.trim().startsWith('#')) { cursor += 1; continue; }
+      if (indent === 0 && !documentStarted && line.trim() === '---') {
+        documentStarted = true;
+        cursor += 1;
+        continue;
       }
+      if (indent === 0 && line.trim() === '...') {
+        cursor += 1;
+        if (lines.slice(cursor).some(next => next.trim() && !next.trim().startsWith('#'))) return INVALID_YAML;
+        return result;
+      }
+      const spaces = /^ */.exec(line)[0].length;
+      if (spaces < indent) break;
+      if (spaces !== indent || line[spaces] === '\t' || line.includes('\t')) return INVALID_YAML;
+      const match = /^ *(?:(["'])([A-Za-z0-9_.-]+)\1|([A-Za-z0-9_.-]+)) *: *(.*)$/.exec(line);
+      if (!match) return INVALID_YAML;
+      const key = match[2] ?? match[3];
+      const raw = match[4];
+      if (result.has(key)) return INVALID_YAML;
+      cursor += 1;
+      let value = null;
+      if (/^[|>](?:[+-]|[1-9]|[+-][1-9]|[1-9][+-])?\s*(?:#.*)?$/.test(raw)) {
+        value = BLOCK_SCALAR;
+        while (cursor < lines.length) {
+          const next = lines[cursor];
+          if (next.trim() && /^ */.exec(next)[0].length <= indent) break;
+          cursor += 1;
+        }
+      } else if (raw.trim() && !raw.trim().startsWith('#')) {
+        value = yamlScalar(raw);
+        if (value === INVALID_YAML) return INVALID_YAML;
+      } else {
+        let next = cursor;
+        while (next < lines.length && (!lines[next].trim() || lines[next].trim().startsWith('#'))) next += 1;
+        if (next < lines.length && /^ */.exec(lines[next])[0].length > indent) {
+          if (/^ */.exec(lines[next])[0].length !== indent + 2) return INVALID_YAML;
+          value = mapping(indent + 2);
+          if (value === INVALID_YAML) return INVALID_YAML;
+        }
+      }
+      result.set(key, value);
     }
-  }
-  return entries;
+    return result;
+  };
+  const result = mapping(0);
+  return cursor === lines.length ? result : INVALID_YAML;
 }
 
-function yamlTopLevel(text) {
-  const names = [];
-  for (const line of text.split(/\r?\n/)) {
-    const match = /^(['"]?)([A-Za-z0-9_-]+)\1:\s*(.*)$/.exec(line);
-    if (match) names.push(match[2]);
-  }
-  return names;
-}
-
-function singleValue(entries, key) {
-  const values = entries.get(key);
-  return values?.length === 1 ? values[0] : null;
+function yamlMap(value) { return value instanceof Map ? value : null; }
+function yamlText(value) { return typeof value === 'string' ? value : value?.quoted ?? null; }
+function yamlCondition(value) {
+  return value === 'false' || /^\$\{\{\s*false\s*\}\}$/.test(yamlText(value) ?? '');
 }
 
 function inspectConsumerWorkflow(text, expected) {
-  const top = yamlTopLevel(text);
-  const triggers = yamlEntries(text, 0, 'on');
-  const jobs = yamlEntries(text, 0, 'jobs');
-  const job = yamlEntries(text, 2, expected.job);
-  const inputs = yamlEntries(text, 4, 'with');
-  const uses = singleValue(job, 'uses');
+  const top = yamlMapping(text);
+  const triggers = yamlMap(top instanceof Map ? top.get('on') : null);
+  const jobs = yamlMap(top instanceof Map ? top.get('jobs') : null);
+  const job = yamlMap(jobs?.get(expected.job));
+  const inputs = yamlMap(job?.get('with')) ?? new Map();
+  const uses = yamlText(job?.get('uses'));
   const prefix = `Jamula/SoftwareFactory/.github/workflows/${expected.workflow}@`;
   const ref = uses?.startsWith(prefix) ? uses.slice(prefix.length) : null;
   const pin = typeof ref === 'string' && /^[0-9a-f]{40}$/.test(ref) ? ref : null;
-  const condition = singleValue(job, 'if');
-  const disabled = condition === '${{ false }}' || condition === 'false';
-  const triggerOnly = triggers.size === 1 && singleValue(triggers, 'workflow_dispatch') === '';
+  const disabled = yamlCondition(job?.get('if'));
+  const triggerOnly = triggers?.size === 1 && triggers.has('workflow_dispatch') &&
+    triggers.get('workflow_dispatch') === null;
   const inputValues = {};
   for (const [key, expectedValue] of Object.entries(expected.inputs)) {
-    const actual = singleValue(inputs, key);
+    const actual = yamlText(inputs.get(key));
     inputValues[key] = expectedValue === 'pin' ? actual === pin && pin !== null : actual === expectedValue;
   }
   const allowedInputs = Object.keys(expected.inputs);
   const inputsValid = Object.keys(inputValues).every(key => inputValues[key]) &&
-    [...inputs.keys()].every(key => allowedInputs.includes(key));
-  const valid = top.filter(key => key === 'on').length === 1 &&
-    top.filter(key => key === 'jobs').length === 1 &&
-    triggerOnly && jobs.size === 1 && singleValue(jobs, expected.job) === '' &&
-    pin !== null && disabled && inputsValid;
+    [...inputs.keys()].every(key => allowedInputs.includes(key)) &&
+    (!job?.has('with') || yamlMap(job.get('with')) !== null);
+  const valid = top instanceof Map && triggers !== null && jobs !== null &&
+    triggerOnly && jobs.size === 1 && job !== null && pin !== null && disabled && inputsValid;
   return {
     job: expected.job,
     ref: pin,

@@ -206,6 +206,61 @@ test('CLI readiness reports exact unsafe policy and workflow contracts without m
   assert.ok(JSON.parse(mismatched.out.join('\n')).blockers.some(entry => entry.id === 'WORKFLOW_PINS_MISMATCH'));
 });
 
+test('CLI readiness parses workflow mappings without confusing whitespace or block-scalar decoys', async () => {
+  const replay = workflowNames[0];
+  const unsafe = [
+    ['spaced automatic trigger', text => text.replace('  workflow_dispatch:', '  workflow_dispatch :\n  push :')],
+    ['spaced duplicate trigger', text => text.replace('on:', 'on :\n  workflow_dispatch:\non:')],
+    ['spaced extra job', text => `${text}  live :\n    if: \${{ true }}\n`],
+    ['spaced duplicate job', text => `${text}  replay :\n    if: \${{ false }}\n`],
+    ['block-scalar disabled job decoy', text => text.replace('    if: ${{ false }}', '    run: |\n      if: ${{ false }}\n      uses: fake')],
+    ['block-scalar enabled job decoy', text => text.replace('    if: ${{ false }}', '    if: ${{ true }}\n    run: |\n      if: ${{ false }}')],
+    ['root block scalar fake jobs', text => text.replace('jobs:', 'notes: |\n  jobs:\n    replay:\n      if: ${{ false }}')],
+    ['block scalar fake input', text => text.replace('    if: ${{ false }}', '    if: ${{ false }}\n    with: |\n      enabled: false')],
+    ['flow mapping', text => text.replace('  workflow_dispatch:', '  workflow_dispatch: {}')],
+    ['flow trigger list', text => text.replace('  workflow_dispatch:', '  [push, workflow_dispatch]')],
+    ['ambiguous quoted boolean', text => text.replace('if: ${{ false }}', 'if: "false"')]
+  ];
+  for (const [name, transform] of unsafe) {
+    const run = await readinessFixture({ workflow: { [replay]: transform } });
+    assert.equal(await runCli(['readiness'], run.io), 1, name);
+    const report = JSON.parse(run.out.join('\n'));
+    assert.equal(report.ok, false, name);
+    assert.equal(report.workflows[replay].ok, false, name);
+    assert.equal(report.mutationsExecuted, 0, name);
+  }
+
+  const valid = await readinessFixture({
+    workflow: {
+      [replay]: text => text.replace('on:', 'on :').replace('jobs:', 'jobs :').replace('  replay:', '  replay :')
+        .replace('if: ${{ false }}', 'if : "${{ false }}" # explicitly disabled')
+        .replace('  workflow_dispatch:', '  workflow_dispatch : # manual')
+        .replace('name: SoftwareFactory synthetic replay', 'name: SoftwareFactory synthetic replay\nnotes: |\n  on:\n    push:\n  jobs:\n    live:\n      if: ${{ true }}')
+    }
+  });
+  assert.equal(await runCli(['readiness'], valid.io), 0);
+  const safe = JSON.parse(valid.out.join('\n'));
+  assert.equal(safe.workflows[replay].ok, true);
+  assert.equal(safe.workflows[replay].manualOnly, true);
+
+  const nested = await readinessFixture({
+    workflow: {
+      [workflowNames[1]]: text => text.replace('    with:', '    notes: |\n      with:\n        enabled: true\n    with:')
+    }
+  });
+  assert.equal(await runCli(['readiness'], nested.io), 0);
+  assert.equal(JSON.parse(nested.out.join('\n')).workflows[workflowNames[1]].inputsValid, true);
+
+  const realInput = await readinessFixture({
+    workflow: {
+      [workflowNames[1]]: text => text.replace('    with:', '    notes: |\n      with:\n        enabled: false\n    with:')
+        .replace(/^      enabled: false$/m, '      enabled: true')
+    }
+  });
+  assert.equal(await runCli(['readiness'], realInput.io), 1);
+  assert.equal(JSON.parse(realInput.out.join('\n')).workflows[workflowNames[1]].inputsValid, false);
+});
+
 test('CLI readiness fails closed for missing, unexpected, or unreadable wiring and invalid flags', async () => {
   const missing = await readinessFixture({ files: workflowNames.slice(1) });
   assert.equal(await runCli(['readiness'], missing.io), 1);

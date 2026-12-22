@@ -45,6 +45,8 @@ Run offline FamilyTree consumer readiness (no network, mutations, or new depende
 Readiness checks checked-in consumer wiring statically. Exit 0 means the
 expected disabled, pinned, zero-spend, read-only state (ok=true, ready=false,
 mutationsExecuted=0); unsafe/missing wiring or invalid policy returns nonzero.
+The strict YAML mapping subset handles spaces before colons and rejects duplicate
+or unsupported flow mappings. Block-scalar contents cannot override real wiring.
 The JSON also reports command="readiness", repository="Jamula/FamilyTree",
 policy (mode, kill switch, spend cap, checks and coverage), workflows (each
 reports enabled=false and pinned=true), and blockers. The checked-in policy is
