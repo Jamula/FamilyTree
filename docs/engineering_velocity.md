@@ -7,6 +7,7 @@ This document records measured CI, review, and PR throughput metrics for FamilyT
 Every change to `.github/workflows/ci.yml` keeps all binding FamilyTree quality and security gates intact:
 
 - **Stable required check context:** `build-test` remains the single required GitHub Actions check.
+- **Merge queue compatibility:** If the owner enables the Squash Merge Queue separately, `merge_group: checks_requested` runs the same `build-test` job on the queue commit, with the same coverage gates. Dependency review remains on `pull_request`; queued runs are not subject to PR supersession cancellation. Verify that `build-test` is reported on the exact merge-group SHA before relying on the queue for onboarding.
 - **Per-PR-only cancellation:** `concurrency` uses `group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}` with `cancel-in-progress: ${{ github.event_name == 'pull_request' }}`, so superseded PR runs cancel automatically while `main` push runs and release workflows are never cancelled.
 - **No skipped checks:** Draft PRs and docs-only changes execute the full `build-test` suite.
 - **Security and policy checks preserved:** Full 40-character SHA-pinned Actions, `actions/dependency-review-action` (`fail-on-severity: high`), `.NET 11` SDK/TFM enforcement, `0.1.0` version freeze, Markdown case-sensitive link validator + negative tests, `$0` workflow policy check, process-level private API acceptance baseline, HTTP smoke, Aspire AppHost smoke, and local fictional MCP stdio handshake.
