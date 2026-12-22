@@ -439,6 +439,7 @@ internal static class PrivateApiMutationEndpoints
     private static void RecordMutationModeration(
         Activity? activity, ModerationOutcome outcome, TimeSpan elapsed, long auditEvents)
     {
+        activity?.SetTag("familytree.moderation_outcome", ModerationLabel(outcome));
         var workflowOutcome = outcome switch
         {
             ModerationOutcome.Approved or ModerationOutcome.Rejected or ModerationOutcome.Reverted
@@ -449,6 +450,15 @@ internal static class PrivateApiMutationEndpoints
         FamilyTelemetry.CompleteWorkflowSpan(activity, workflowOutcome);
         FamilyTelemetry.RecordModeration(outcome, elapsed, auditEvents);
     }
+
+    private static string ModerationLabel(ModerationOutcome outcome) => outcome switch
+    {
+        ModerationOutcome.Approved => "approved",
+        ModerationOutcome.Rejected => "rejected",
+        ModerationOutcome.Reverted => "reverted",
+        ModerationOutcome.Denied => "denied",
+        _ => "failed"
+    };
 
     private static RelationshipProvenanceResponse ToProvenanceResponse(
         RelationshipProvenance provenance) =>

@@ -485,9 +485,16 @@ internal static class WebPrivateEditingAndCoverageAssertions
             recorded.Any(tag => tag.Contains("familytree.outcome=allowed", StringComparison.Ordinal)) &&
             recorded.Any(tag => tag.Contains("familytree.outcome=denied", StringComparison.Ordinal)) &&
             recorded.Any(tag => tag.Contains("familytree.outcome=failed", StringComparison.Ordinal)) &&
-            recorded.Any(tag => tag.Contains("familytree.moderation_outcome=approved", StringComparison.Ordinal)) &&
-            recorded.Any(tag => tag.Contains("familytree.moderation_outcome=rejected", StringComparison.Ordinal)) &&
-            recorded.Any(tag => tag.Contains("familytree.moderation_outcome=reverted", StringComparison.Ordinal)) &&
+            recorded.Any(tag => tag.StartsWith("span|", StringComparison.Ordinal) &&
+                tag.Contains("familytree.moderation_outcome=approved", StringComparison.Ordinal)) &&
+            recorded.Any(tag => tag.StartsWith("span|", StringComparison.Ordinal) &&
+                tag.Contains("familytree.moderation_outcome=rejected", StringComparison.Ordinal)) &&
+            recorded.Any(tag => tag.StartsWith("span|", StringComparison.Ordinal) &&
+                tag.Contains("familytree.moderation_outcome=reverted", StringComparison.Ordinal)) &&
+            recorded.Any(tag => tag.StartsWith("span|", StringComparison.Ordinal) &&
+                tag.Contains("familytree.moderation_outcome=denied", StringComparison.Ordinal)) &&
+            recorded.Any(tag => tag.StartsWith("span|", StringComparison.Ordinal) &&
+                tag.Contains("familytree.moderation_outcome=failed", StringComparison.Ordinal)) &&
             recorded.Contains("familytree.moderation.audit_events"),
             "mutation permission, visibility, review, quarantine, and undo emit bounded workflow labels");
         Check(recorded.All(tag => !tag.Contains(secret, StringComparison.Ordinal) &&
