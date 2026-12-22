@@ -36,6 +36,36 @@ test('explorer preserves tree settings when recentering and reloading', async ({
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
 });
 
+test('explorer keyboard skip and recenter survive reload', async ({ page }) => {
+  await page.goto('/demo');
+  const skip = page.getByRole('link', { name: 'Skip to visible people' });
+  const heading = page.getByRole('heading', { name: 'Visible fictional people' });
+  const people = page.getByRole('table', { name: 'Keyboard-accessible generation list' });
+  const personLinks = people.getByRole('link', { name: /^Center on / });
+  const firstPerson = personLinks.first();
+  const firstPersonLabel = await firstPerson.textContent();
+  const centeredPerson = people.locator('tr[aria-current="true"]').getByRole('link', {
+    name: firstPersonLabel,
+    exact: true,
+  });
+
+  await page.keyboard.press('Tab');
+  await expect(skip).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(heading).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(firstPerson).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(personLinks.nth(1)).toBeFocused();
+  await page.keyboard.press('Shift+Tab');
+  await expect(firstPerson).toBeFocused();
+  await expect(centeredPerson).toHaveCount(0);
+  await page.keyboard.press('Enter');
+  await expect(centeredPerson).toBeVisible();
+  await page.reload();
+  await expect(centeredPerson).toBeVisible();
+});
+
 test('fictional review requires a proposal before rejection', async ({ page }) => {
   await page.goto('/demo/workbench');
   const propose = page.getByRole('button', { name: '1. Propose invented person' });
