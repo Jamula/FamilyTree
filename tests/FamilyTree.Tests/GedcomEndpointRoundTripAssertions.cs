@@ -133,6 +133,20 @@ internal static class GedcomEndpointRoundTripAssertions
         Check(PrivateApiGedcomEndpoints.ExportEchoes(request, "https://example.test/private") &&
             PrivateApiGedcomEndpoints.ExportEchoes(request, "C:\\media\\fictional-hidden.jpg"),
             "relationship labels and media paths are forbidden export echoes");
+
+        var benign = new Relationship(Guid.NewGuid(), from, to, RelationKind.Friend, "Friend/colleague");
+        var benignRequest = request with
+        {
+            Relationships = [new GedcomExportRelationship(benign)]
+        };
+        Check(!PrivateApiGedcomEndpoints.ExportEchoes(benignRequest, "Friend/colleague"),
+            "ordinary slash-bearing relationship text is not a locator");
+        var benignExport = RoundTripResult(ValidGedcom.Replace("\r\n", "\n", StringComparison.Ordinal)
+            .Replace("1 SEX F\n", "1 SEX F\n1 NOTE Friend/colleague\n", StringComparison.Ordinal));
+        Check(PrivateApiGedcomEndpoints.EnsureExportRoundTrips(
+            benignExport, [], CancellationToken.None).GedcomText.Contains(
+                "Friend/colleague", StringComparison.Ordinal),
+            "benign relationship text still round-trips");
         Console.WriteLine("PASS GEDCOM endpoint round-trip and telemetry classification");
     }
 

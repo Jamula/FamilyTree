@@ -522,7 +522,7 @@ internal static class PrivateApiGedcomEndpoints
         if (string.IsNullOrWhiteSpace(value))
             return;
         var trimmed = value.Trim();
-        if (ContainsSensitiveLocator(trimmed) || ContainsContactInfo(trimmed))
+        if (IsExportLocator(trimmed) || ContainsContactInfo(trimmed))
             echoes.Add(trimmed);
     }
 
@@ -805,6 +805,14 @@ internal static class PrivateApiGedcomEndpoints
 
     private static bool ContainsSensitiveEcho(string value) =>
         ContainsSensitiveLocator(value) || ContainsContactInfo(value) || ContainsRawGedcomLine(value);
+
+    private static bool IsExportLocator(string value) =>
+        value.Contains("://", StringComparison.OrdinalIgnoreCase) ||
+        value.Contains('\\') ||
+        value.Contains("..", StringComparison.Ordinal) ||
+        value.Contains("www.", StringComparison.OrdinalIgnoreCase) ||
+        value.StartsWith('/') ||
+        value.Contains(":/", StringComparison.Ordinal);
 
     private static bool ContainsSensitiveLocator(string value) =>
         value.Contains("://", StringComparison.OrdinalIgnoreCase) ||
