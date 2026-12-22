@@ -181,10 +181,22 @@ internal static class TenantIsolationAssertions
         Check(ok.Allowed && ok.Reason == QuotaDenialReason.None && !ok.OveragesBilled,
             "within-limit usage allowed with zero overage billing");
 
-        // Inactive tenant denied.
+        // Inactive tenant denied. Non-active statuses cannot consume quota or accrue charges.
         var inactive = TenantQuotaEnforcer.Evaluate(suspended, limits, baseline, new TenantQuotaDelta());
-        Check(!inactive.Allowed && inactive.Reason == QuotaDenialReason.TenantInactive,
+        Check(!inactive.Allowed && inactive.Reason == QuotaDenialReason.TenantInactive && !inactive.OveragesBilled,
             "inactive tenant denied by quota enforcer");
+        foreach (var inactiveStatus in new[] { TenantStatus.DeletionPending, TenantStatus.Deleted })
+        {
+            var inactiveTenant = new TenantRecord(
+                Guid.NewGuid(), inactiveStatus, TenantPlanTier.HostedFreeAlpha, $"quota-{inactiveStatus}");
+            var denied = TenantQuotaEnforcer.Evaluate(
+                inactiveTenant, limits, baseline, new TenantQuotaDelta(AddedStorageBytes: limits.MaxStorageBytes));
+            Check(!denied.Allowed &&
+                  denied.Reason == QuotaDenialReason.TenantInactive &&
+                  denied.ExceededDimension is null &&
+                  !denied.OveragesBilled,
+                $"{inactiveStatus} tenant cannot consume quota and is not billed");
+        }
 
         // Every dimension hard-stops without overage billing.
         CheckExceeded(TenantQuotaEnforcer.Evaluate(tenantA, limits, baseline, new TenantQuotaDelta(AddedMembers: 16)),
@@ -255,6 +267,7 @@ internal static class TenantIsolationAssertions
             "zero-fee portability rule accepted");
         ExpectThrows<InvalidOperationException>(() => PortableExportPolicy.ValidatePortabilityFee(1.00m, false));
         ExpectThrows<InvalidOperationException>(() => PortableExportPolicy.ValidatePortabilityFee(-1.00m, false));
+        ExpectThrows<InvalidOperationException>(() => PortableExportPolicy.ValidatePortabilityFee(0.0001m, false));
         ExpectThrows<InvalidOperationException>(() => PortableExportPolicy.ValidatePortabilityFee(0m, true));
 
         var tenantId = Guid.NewGuid();
@@ -300,6 +313,30 @@ internal static class TenantIsolationAssertions
             }
         }
 
+        // SelfHosted and HostedSupporter stay fee-free for every billing status and format.
+        // HostedFreeAlpha is locked by the billing/format loop above.
+        foreach (var tier in Enum.GetValues<TenantPlanTier>())
+        {
+            if (tier == TenantPlanTier.HostedFreeAlpha)
+                continue;
+
+            var tierTenant = new TenantRecord(tenantId, TenantStatus.Active, tier, $"exp-tier-{tier}");
+            foreach (var billing in Enum.GetValues<AccountBillingStatus>())
+            {
+                foreach (var format in Enum.GetValues<ExportFormat>())
+                {
+                    var decision = PortableExportPolicy.Evaluate(
+                        tierTenant, activeMember, billing, validRequest with { Format = format });
+                    Check(decision.Allowed &&
+                          decision.DenialReason == ExportDenialReason.None &&
+                          decision.FeeAmountUsd == 0m &&
+                          decision.RequiresFieldPrivacyFilter &&
+                          decision.AuditWithoutExportedContent,
+                        $"fee-free export guaranteed for {tier}/{billing}/{format}");
+                }
+            }
+        }
+
         // Suspended, DeletionPending tenants and Paused members retain fee-free portability!
         Check(PortableExportPolicy.Evaluate(suspendedTenant, activeMember, AccountBillingStatus.PastDue, validRequest).Allowed,
             "suspended tenant retains fee-free export");
@@ -331,6 +368,15 @@ internal static class TenantIsolationAssertions
             validRequest), ExportDenialReason.TenantAlreadyDeleted);
         CheckExportDenied(PortableExportPolicy.Evaluate(activeTenant, leftMember, AccountBillingStatus.FreeTier,
             validRequest), ExportDenialReason.MembershipNotEligible);
+        foreach (var state in new[] { MembershipState.Invited, MembershipState.PendingApproval })
+        {
+            foreach (var billing in new[] { AccountBillingStatus.PastDue, AccountBillingStatus.QuotaExceeded })
+            {
+                CheckExportDenied(PortableExportPolicy.Evaluate(activeTenant,
+                    new TenantMembershipBinding(principalId, tenantId, state),
+                    billing, validRequest), ExportDenialReason.MembershipNotEligible);
+            }
+        }
         CheckExportDenied(PortableExportPolicy.Evaluate(activeTenant,
             new TenantMembershipBinding(Guid.NewGuid(), tenantId, MembershipState.Active),
             AccountBillingStatus.FreeTier, validRequest), ExportDenialReason.MembershipNotEligible);

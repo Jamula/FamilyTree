@@ -126,8 +126,9 @@ family data, all five gates must remain verified:
 Domain contracts in `src/FamilyTree.Domain/TenantIsolationPolicy.cs` and
 `src/FamilyTree.Domain/AccountPortabilityContract.cs` (verified by adversarial
 assertions in `tests/FamilyTree.Tests/TenantIsolationAssertions.cs`) define the
-enforceable invariants below. Live hosted HTTP/persistence wiring and cloud
-deployment remain gated on M02 and explicit owner approval.
+enforceable invariants below. These checks run locally with no cloud
+credentials via the `FamilyTree.Tests` executable. Live hosted HTTP/persistence
+wiring and cloud deployment remain gated on M02 and explicit owner approval.
 
 | Threat | Domain contract & required verification |
 |---|---|
