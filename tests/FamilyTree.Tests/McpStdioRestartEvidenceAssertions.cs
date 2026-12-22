@@ -376,7 +376,7 @@ internal static class McpStdioRestartEvidenceAssertions
                 "MCP stdio response timed out. " + StderrHint());
         }
 
-        private string StderrHint()
+        internal string StderrHint()
         {
             lock (_stderr)
             {
