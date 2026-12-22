@@ -43,9 +43,12 @@ internal static class WebRequestTelemetryAssertions
         await app.StartAsync();
         using var client = app.GetTestClient();
         Check((await client.GetAsync("/health?name=synthetic-secret")).StatusCode == HttpStatusCode.OK, "success");
+        var healthSpan = spans[^1];
         Check((await client.GetAsync("/denied/synthetic-secret")).StatusCode == HttpStatusCode.NotFound, "unknown path");
         Check((await client.GetAsync("/denied")).StatusCode == HttpStatusCode.Forbidden, "denial");
+        var deniedSpan = spans[^1];
         Check((await client.GetAsync("/failure")).StatusCode == HttpStatusCode.ServiceUnavailable, "failure");
+        var failureSpan = spans[^1];
         var exceptionObserved = false;
         try
         {
@@ -57,15 +60,21 @@ internal static class WebRequestTelemetryAssertions
             exceptionObserved = true;
         }
         Check(exceptionObserved, "exception propagated");
+        var exceptionSpan = spans[^1];
 
         Check(measurements.Count == 5 && measurements.Count(x => x.Contains("server_error", StringComparison.Ordinal)) == 2 &&
             measurements.Count(x => x.Contains("client_error", StringComparison.Ordinal)) == 2 &&
             measurements.Count(x => x.Contains("success", StringComparison.Ordinal)) == 1, "bounded outcomes");
         Check(spans.Count == 5 && spans.All(span => span.TagObjects.Count() == 1 &&
             span.TagObjects.Single().Key == "familytree.operation"), "bounded span tags");
-        Check(measurements.All(value => !value.Contains("synthetic-secret", StringComparison.Ordinal)) &&
-            spans.All(span => !span.DisplayName.Contains("synthetic-secret", StringComparison.Ordinal) &&
-                span.TagObjects.All(tag => !tag.Value!.ToString()!.Contains("synthetic-secret", StringComparison.Ordinal))),
+        Check(healthSpan.Status != ActivityStatusCode.Error && string.IsNullOrEmpty(healthSpan.StatusDescription), "health span status");
+        Check(deniedSpan.Status != ActivityStatusCode.Error && string.IsNullOrEmpty(deniedSpan.StatusDescription), "denial span status");
+        Check(failureSpan.Status == ActivityStatusCode.Error && string.IsNullOrEmpty(failureSpan.StatusDescription), "failure span status");
+        Check(exceptionSpan.Status == ActivityStatusCode.Error && string.IsNullOrEmpty(exceptionSpan.StatusDescription), "exception span status");
+        Check(measurements.All(value => !ContainsSensitiveText(value)) &&
+            spans.All(span => !ContainsSensitiveText(span.DisplayName) &&
+                !ContainsSensitiveText(span.StatusDescription) &&
+                span.TagObjects.All(tag => !ContainsSensitiveText(tag.Value?.ToString()))),
             "request and exception data excluded");
         Console.WriteLine("PASS Web request telemetry outcomes and privacy");
     }
@@ -74,4 +83,8 @@ internal static class WebRequestTelemetryAssertions
     {
         if (!condition) throw new InvalidOperationException(message);
     }
+
+    private static bool ContainsSensitiveText(string? value) =>
+        value?.Contains("synthetic-secret-message", StringComparison.Ordinal) == true ||
+        value?.Contains("synthetic-secret", StringComparison.Ordinal) == true;
 }
