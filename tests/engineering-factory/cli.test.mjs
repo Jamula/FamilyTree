@@ -438,6 +438,9 @@ jobs:
     ['flow job', `on: push\njobs:\n  live: { uses: "${path}", with: { enabled: true } }\n`],
     ['multiline flow job', `on: push\njobs:\n  live: {\n    uses: '${path}',\n    with: { enabled: true }\n  }\n`],
     ['root flow jobs', `on: push\njobs: { live: { uses: '${path}', with: { enabled: true } } }\n`],
+    ['jobs continuation flow', `on: push\njobs:\n  { live: { uses: '${path}', with: { enabled: true } } }\n`],
+    ['job continuation flow', `on: push\njobs:\n  live:\n    { uses: '${path}', with: { enabled: true } }\n`],
+    ['multiline job continuation flow', `on: push\njobs:\n  live: # value follows\n    # caller\n    {\n      uses: '${path}',\n      with: { enabled: true }\n    }\n`],
     ['root multiline flow jobs', `on: push\njobs: {\n  # caller\n  live: { uses: '${path}', with: { enabled: true } }\n}\n`],
     ['escaped quoted reference', `on: push\njobs:\n  live:\n    uses: "\\u004aamula/SoftwareFactory/.github/workflows/reusable-automode-enqueue.yml@${ref}"\n`],
     ['escaped flow reference', `on: push\njobs:\n  live: { uses: "\\u004aamula/SoftwareFactory/.github/workflows/reusable-automode-enqueue.yml@${ref}" }\n`],
@@ -476,6 +479,8 @@ jobs:
   for (const text of [
     'jobs:\n  local: { uses: actions/checkout@main, with: { uses: Jamula/SoftwareFactory/.github/workflows/fake.yml@main } }\n',
     'jobs: { local: { uses: actions/checkout@main, with: { uses: Jamula/SoftwareFactory/.github/workflows/fake.yml@main } } }\n',
+    'jobs:\n  { local: { uses: actions/checkout@main } }\n',
+    'jobs:\n  local:\n    { uses: actions/checkout@main }\n',
     'jobs:\n  local: { uses: actions/checkout@main, with: { note: "quoted # value" } }\n',
     'jobs:\n  local:\n    steps:\n      - run: |\n          ? uses\n          : ignored\n',
     'jobs:\n  local:\n    uses: >-\n      actions/checkout@main\n'

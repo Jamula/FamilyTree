@@ -363,6 +363,17 @@ function continuedScalar(lines, index, indent) {
   return parts.join(' ');
 }
 
+function continuedFlow(lines, index, indent) {
+  for (let cursor = index + 1; cursor < lines.length; cursor += 1) {
+    const line = lines[cursor];
+    if (!line.trim() || line.trim().startsWith('#')) continue;
+    if (/^ */.exec(line)[0].length <= indent) break;
+    if (line.trim().startsWith('{')) return flowText(lines, cursor, indent);
+    return null;
+  }
+  return null;
+}
+
 function callsSoftwareFactory(text) {
   const keys = [];
   const lines = text.split(/\r?\n/);
@@ -420,15 +431,17 @@ function callsSoftwareFactory(text) {
       keys[keys.length - 3]?.indent > rootIndent && keys[keys.length - 4]?.key === 'jobs';
     if (indent === rootIndent && key === 'jobs' && yamlNodeProperty(raw)) return true;
     if (parent?.key === 'jobs' && parent.indent === rootIndent && yamlNodeProperty(raw)) return true;
-    if (indent === rootIndent && key === 'jobs' && raw.trim().startsWith('{')) {
-      const fields = flowFields(flowText([raw, ...lines.slice(index + 1)], 0, indent));
+    const empty = !raw.trim() || raw.trim().startsWith('#');
+    const continuation = empty ? continuedFlow(lines, index, keyIndent) : null;
+    if (indent === rootIndent && key === 'jobs' && (raw.trim().startsWith('{') || continuation !== null)) {
+      const fields = flowFields(continuation ?? flowText([raw, ...lines.slice(index + 1)], 0, indent));
       if (!fields) return true;
       for (const job of fields.values()) {
         if (yamlNodeProperty(job) || (job.trim().startsWith('{') && flowJobCaller(job) !== false)) return true;
       }
     }
-    if (parent?.key === 'jobs' && parent.indent === rootIndent && raw.trim().startsWith('{')) {
-      const caller = flowJobCaller(flowText([raw, ...lines.slice(index + 1)], 0, keyIndent));
+    if (parent?.key === 'jobs' && parent.indent === rootIndent && (raw.trim().startsWith('{') || continuation !== null)) {
+      const caller = flowJobCaller(continuation ?? flowText([raw, ...lines.slice(index + 1)], 0, keyIndent));
       if (caller !== false) return true;
     }
     if (/^[|>](?:[+-]|[1-9]|[+-][1-9]|[1-9][+-])?\s*(?:#.*)?$/.test(raw)) {
