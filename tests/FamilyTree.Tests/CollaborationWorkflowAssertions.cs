@@ -218,6 +218,7 @@ internal static class CollaborationWorkflowAssertions
         var fullPhotoConsent = partialConsent.UpdateConsent(moderator, family, branch, true, true, true, false);
         Check(fullPhotoConsent.RevealPayload(viewer, family, branch, false, true, true).Media == media,
             "approved photo with full consent is viewable");
+        VerifyPhotoMediaConsentWithdrawal(fullPhotoConsent, media, family, branch, moderator, contributor, viewer);
 
         // Revocation by contributor and by moderator
         Expect<UnauthorizedAccessException>(() => fullPhotoConsent.Revoke(Guid.Empty, family, branch, true, BaseTime), "empty revoker");
@@ -271,6 +272,19 @@ internal static class CollaborationWorkflowAssertions
             Guid.NewGuid(), family, branch, contributor, subject, MemberContributionKind.Photo,
             Visibility.PersonAndRecipient, CollaborationContributionStatus.PendingReview, null,
             new ContributionConsentState(false, false, false, false), null, BaseTime, null, "ok", "src", null), "photo missing media rehydrate");
+    }
+
+    private static void VerifyPhotoMediaConsentWithdrawal(
+        SourcedContribution approvedPhoto, SourcedMediaDescriptor media,
+        Guid family, Guid branch, Guid moderator, Guid contributor, Guid viewer)
+    {
+        var withdrawn = approvedPhoto.UpdateConsent(moderator, family, branch, isAuthorizedConsentAuthority: true,
+            subjectConsentVerified: true, mediaOwnerConsentVerified: false, guardianConsentVerified: false);
+
+        Expect<UnauthorizedAccessException>(() => withdrawn.RevealPayload(viewer, family, branch, false, true, true),
+            "withdrawing media-owner consent blocks an otherwise authorized branch viewer");
+        Check(withdrawn.RevealPayload(contributor, family, branch, false, false, false).Media == media,
+            "withdrawing media-owner consent preserves contributor access");
     }
 
     private static void VerifyGratitudeWorkflow()
