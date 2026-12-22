@@ -433,6 +433,26 @@ jobs:
   assert.equal(await runCli(['readiness'], step.io), 1);
   assert.ok(JSON.parse(step.out.join('\n')).blockers.some(blocker => blocker.id === 'UNEXPECTED_WORKFLOW'));
 
+  const path = `Jamula/SoftwareFactory/.github/workflows/reusable-automode-enqueue.yml@${ref}`;
+  for (const [name, text] of [
+    ['flow job', `on: push\njobs:\n  live: { uses: "${path}", with: { enabled: true } }\n`],
+    ['multiline flow job', `on: push\njobs:\n  live: {\n    uses: '${path}',\n    with: { enabled: true }\n  }\n`],
+    ['folded job', `on: push\njobs:\n  live:\n    uses: >-\n      ${path}\n`],
+    ['folded step', `jobs:\n  local:\n    steps:\n      - uses: >-\n          ${path}\n`]
+  ]) {
+    const run = await readinessFixture({ files: [...workflowNames, 'factory-live.yml'], workflow: { 'factory-live.yml': text } });
+    assert.equal(await runCli(['readiness'], run.io), 1, name);
+    assert.ok(JSON.parse(run.out.join('\n')).blockers.some(blocker => blocker.id === 'UNEXPECTED_WORKFLOW'), name);
+  }
+
+  for (const text of [
+    'jobs:\n  local: { uses: actions/checkout@main, with: { uses: Jamula/SoftwareFactory/.github/workflows/fake.yml@main } }\n',
+    'jobs:\n  local:\n    uses: >-\n      actions/checkout@main\n'
+  ]) {
+    const run = await readinessFixture({ files: [...workflowNames, 'factory-safe.yml'], workflow: { 'factory-safe.yml': text } });
+    assert.equal(await runCli(['readiness'], run.io), 0);
+  }
+
   const unrelated = `name: Jamula/SoftwareFactory
 on: push
 env:

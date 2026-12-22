@@ -35,6 +35,9 @@ mode, kill switch, spend cap, checks and coverage), `workflows` (each has `enabl
 coverage targets `95` lines / `90` branches. The four callers remain
 full-SHA-pinned, `if: ${{ false }}`, and manual-only (`workflow_dispatch`):
 
+All other workflow YAML is inspected for SoftwareFactory job or step callers,
+regardless of filename, including flow mappings and folded `uses` scalars.
+
 | Caller | Checked-in state |
 |---|---|
 | `softwarefactory-shadow-replay` | No automatic PR trigger; no enablement input |

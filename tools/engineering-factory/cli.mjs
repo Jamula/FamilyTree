@@ -237,6 +237,47 @@ function inspectConsumerWorkflow(text, expected) {
   };
 }
 
+function softwareFactoryReference(value) {
+  return /^Jamula\/SoftwareFactory\/\.github\/workflows\/[^@\s]+(?:@.*)?$/i.test(value);
+}
+
+function flowUseReference(raw) {
+  const fields = [];
+  let field = '';
+  let quote = null;
+  let depth = 0;
+  for (const char of raw.slice(1)) {
+    if (quote) {
+      field += char;
+      if (char === quote) quote = null;
+    } else if (char === '"' || char === "'") {
+      field += char;
+      quote = char;
+    } else if (char === '{' || char === '[') {
+      field += char;
+      depth += 1;
+    } else if (char === '}' || char === ']') {
+      if (char === '}' && depth === 0) { fields.push(field); break; }
+      field += char;
+      depth -= 1;
+    } else if (char === ',' && depth === 0) {
+      fields.push(field);
+      field = '';
+    } else {
+      field += char;
+    }
+  }
+  for (const entry of fields) {
+    const match = /^\s*(?:"uses"|'uses'|uses)\s*:\s*(.*?)\s*$/.exec(entry);
+    if (match) {
+      const value = match[1];
+      const quoted = /^(?:"([^"]+)"|'([^']+)')$/.exec(value);
+      return quoted ? (quoted[1] ?? quoted[2]) : value;
+    }
+  }
+  return null;
+}
+
 function callsSoftwareFactory(text) {
   const keys = [];
   const lines = text.split(/\r?\n/);
@@ -244,7 +285,7 @@ function callsSoftwareFactory(text) {
     !/^\s*(?:---|\.\.\.)(?:\s+#.*)?\s*$/.test(line))
     .reduce((indent, line) => Math.min(indent, /^ */.exec(line)[0].length), Infinity);
   let blockIndent = null;
-  for (const line of lines) {
+  for (const [index, line] of lines.entries()) {
     if (!line.trim() || line.trim().startsWith('#')) continue;
     const indent = /^ */.exec(line)[0].length;
     if (blockIndent !== null) {
@@ -265,19 +306,36 @@ function callsSoftwareFactory(text) {
     if (!match) continue;
     const key = match[2] ?? match[3];
     const raw = match[4];
-    if (/^[|>](?:[+-]|[1-9]|[+-][1-9]|[1-9][+-])?\s*(?:#.*)?$/.test(raw)) {
-      blockIndent = keyIndent;
-      continue;
-    }
     const parent = keys[keys.length - 1];
     const grandparent = keys[keys.length - 2];
     const directJobUse = grandparent?.key === 'jobs' && grandparent.indent === rootIndent && key === 'uses';
     const stepUse = parent?.key === '-' && grandparent?.key === 'steps' &&
       keys[keys.length - 3]?.indent > rootIndent && keys[keys.length - 4]?.key === 'jobs';
+    if (parent?.key === 'jobs' && parent.indent === rootIndent && raw.trim().startsWith('{')) {
+      const flow = [raw];
+      for (const next of lines.slice(index + 1)) {
+        if (/^ */.exec(next)[0].length <= keyIndent && next.trim()) break;
+        flow.push(next.trim());
+      }
+      const value = flowUseReference(flow.join(' '));
+      if (value !== null && softwareFactoryReference(value)) return true;
+    }
+    if (/^[|>](?:[+-]|[1-9]|[+-][1-9]|[1-9][+-])?\s*(?:#.*)?$/.test(raw)) {
+      blockIndent = keyIndent;
+      if (key === 'uses' && (directJobUse || stepUse)) {
+        const value = [];
+        for (const next of lines.slice(index + 1)) {
+          if (next.trim() && /^ */.exec(next)[0].length <= keyIndent) break;
+          if (next.trim()) value.push(next.trim());
+        }
+        if (softwareFactoryReference(value.join(' '))) return true;
+      }
+      continue;
+    }
     if (key === 'uses' && (directJobUse || stepUse)) {
       const scalar = /^(?:"([^"]+)"|'([^']+)')\s*(?:#.*)?$/.exec(raw);
       const value = scalar ? (scalar[1] ?? scalar[2]) : raw.replace(/\s+#.*$/, '').trim();
-      if (/^Jamula\/SoftwareFactory\/\.github\/workflows\/[^@\s]+(?:@.*)?$/i.test(value)) return true;
+      if (softwareFactoryReference(value)) return true;
     }
     if (!raw.trim() || raw.trim().startsWith('#')) keys.push({ key, indent: keyIndent });
   }
