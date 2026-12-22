@@ -41,7 +41,8 @@ jobs and folded `uses` scalars. Flow comments are ignored without altering
 quoted content. Quoted Unicode escapes are decoded; continuation values are
 inspected and caller-position anchors or unresolved references fail closed.
 Flow and block mapping keys also decode quoted escapes, including whole-document
-flow mappings; duplicate decoded keys fail closed.
+flow mappings with optional document prefixes; duplicate decoded keys fail
+closed. Tabs are accepted between keys and colons in caller discovery.
 
 | Caller | Checked-in state |
 |---|---|

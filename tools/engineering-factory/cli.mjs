@@ -368,6 +368,10 @@ function callsSoftwareFactory(text) {
   const lines = text.split(/\r?\n/);
   const significant = lines.findIndex(line => line.trim() && !line.trim().startsWith('#') &&
     !/^\s*(?:---|\.\.\.)(?:\s+#.*)?\s*$/.test(line));
+  if (significant !== -1) {
+    const prefix = /^---[ \t]+(?=\{)/.exec(lines[significant].trim());
+    if (prefix) lines[significant] = lines[significant].trim().slice(prefix[0].length);
+  }
   if (significant !== -1 && lines[significant].trim().startsWith('{')) {
     const fields = flowFields(flowText(lines, significant, /^ */.exec(lines[significant])[0].length));
     if (!fields) return true;
@@ -393,7 +397,7 @@ function callsSoftwareFactory(text) {
       blockIndent = null;
     }
     const sequence = /^ *-(?: +|$)/.test(line);
-    const match = /^ *(?:- +)?(?:"((?:\\.|[^"\\])*)"|'((?:''|[^'])*)'|([A-Za-z0-9_.-]+)) *: *(.*)$/.exec(line);
+    const match = /^ *(?:-[ \t]+)?(?:"((?:\\.|[^"\\])*)"|'((?:''|[^'])*)'|([A-Za-z0-9_.-]+))[ \t]*:[ \t]*(.*)$/.exec(line);
     const keyIndent = indent + (sequence ? 2 : 0);
     while (keys.length && keys[keys.length - 1].indent >= keyIndent) keys.pop();
     if (sequence) {
