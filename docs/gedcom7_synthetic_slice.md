@@ -50,23 +50,21 @@ that application-specific and unsupported semantics are not preserved.
 
 Verified identity and persisted membership (#9), privacy and revocation (#10),
 durable reviewed edits (#12), and the complete local acceptance contract (#90)
-must precede real-data integration. Independent GEDCOM 7/5.5.1 conformance,
-complex family and adoption semantics, media, lossless application-specific
-sidecars, external round-trips and privacy regression tests remain open. Do not
-deploy a private GEDCOM endpoint or treat this slice as a backup.
+must precede real-data integration. External Gramps/webtrees round-trips
+and owner acceptance remain open. Do not treat this slice as a backup or as
+authorization to export dates, events, sources, or media.
 
-The in-flight private API composition in #107 does not expose GEDCOM routes.
-The merged read foundation in #100 checks persisted membership, branch,
-person and display-name grants, but currently returns an isolated person
-without relationship or date/source grants. The relationship review work in
-#94 does not provide a transactional GEDCOM import. Neither foundation can
-yet construct a complete authorized GEDCOM projection or apply an approved
-reconciliation atomically.
+Private GEDCOM routes now exist and stay behind verified membership. This
+slice still does not authorize dates, events, sources, links, or media. The
+separate interoperability preview surfaces those fields from the upload only.
+Live export still cannot reload imported dates, events, or sources: the
+snapshot reader grants display names only, and approved import stores the
+rest in encrypted import metadata. That is not a full round-trip.
 
-The scoped typed-link review work in #117 does not establish persisted
-relationship read grants or atomic GEDCOM import; those remain dependencies.
 Tests using explicit synthetic in-memory relationship and field grants exercise
-the domain projection only, not a persisted-grant or production GEDCOM adapter.
+the domain projection only. They are not a substitute for the persisted-grant
+export reader, which still supplies display names without imported dates,
+events, or sources.
 
 The local `GedcomAuthorizedPersonSlice` provides a narrower synthetic
 building block, not a private route or approval mechanism. Its viewer ID must
@@ -89,6 +87,6 @@ authorized approval. Caller-supplied grants and the synthetic projection
 wrapper are not authorization. Tests must
 prove pending, rejected, self-approved, revoked and cross-family imports
 produce no writes, and that hidden people, links, dates, sources and media
-never leave the export boundary. Current loopback tests verify prospective
-import preview, proposal and approval paths remain 501 for all verbs; they
-do not establish approved writes or authorized GEDCOM export.
+never leave the export boundary. Loopback coverage of the live routes is not
+owner acceptance, and this slice still does not export dates, events, sources,
+or media.

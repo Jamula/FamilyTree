@@ -155,27 +155,16 @@ internal static class PrivateApiGedcomEndpoints
                                 valid = false,
                                 sourceVersion = (string?)null,
                                 matches = Array.Empty<GedcomReconciliationMatch>(),
-                                warnings = preview.Warnings,
-                                errors = preview.Errors
+                                warnings = SanitizePreviewWarnings(preview.Warnings),
+                                errors = SanitizePreviewErrors(preview.Errors)
                             });
                         }
 
                         RecordGedcomTelemetry(activity, FamilyWorkload.GedcomImport,
                             FamilyOutcome.Allowed, GedcomFailureCategory.None, timer.Elapsed);
-                        var doc = preview.Document;
-                        return Results.Ok(new
-                        {
-                            valid = true,
-                            sourceVersion = doc.SourceVersion.ToString(),
-                            peopleCount = doc.People.Count,
-                            familiesCount = doc.Families.Count,
-                            sourcesCount = doc.Sources.Count,
-                            people = doc.People.Select(p => new GedcomPreviewPersonSummary(
-                                p.Pointer, p.DisplayName, p.Sex, p.Events.Count)).ToArray(),
-                            matches = preview.Matches,
-                            warnings = preview.Warnings,
-                            errors = preview.Errors
-                        });
+                        var doc = preview.Document!;
+                        return Results.Ok(MapImportPreview(
+                            doc, preview.Matches, preview.Warnings, preview.Errors));
                     })).WithMetadata(PrivateApiBoundary.EnabledPrivateEndpoint.Instance);
 
         app.MapPost($"{gedcomPath}/import/proposals",
@@ -429,5 +418,329 @@ internal static class PrivateApiGedcomEndpoints
         };
         FamilyTelemetry.CompleteWorkflowSpan(activity, workflowOutcome);
         FamilyTelemetry.RecordModeration(outcome, elapsed, auditEvents);
+    }
+
+    // Upload preview only. Does not read or write persistence, and does not copy
+    // existing-tree candidate fields, media, notes, contact details, or raw lines.
+    internal static object MapImportPreview(
+        GedcomDocument document,
+        IReadOnlyList<GedcomReconciliationMatch> matches,
+        IReadOnlyList<string> warnings,
+        IReadOnlyList<string> errors)
+    {
+        ArgumentNullException.ThrowIfNull(document);
+        ArgumentNullException.ThrowIfNull(matches);
+        ArgumentNullException.ThrowIfNull(warnings);
+        ArgumentNullException.ThrowIfNull(errors);
+        return new
+        {
+            valid = true,
+            sourceVersion = document.SourceVersion.ToString(),
+            peopleCount = document.People.Count,
+            familiesCount = document.Families.Count,
+            sourcesCount = document.Sources.Count,
+            people = document.People.Select(MapPerson).ToArray(),
+            families = document.Families.Select(MapFamily).ToArray(),
+            sources = document.Sources.Select(MapSource).ToArray(),
+            matches,
+            warnings = SanitizePreviewWarnings(warnings),
+            errors = SanitizePreviewErrors(errors)
+        };
+    }
+
+    private static object MapPerson(GedcomPersonRecord person)
+    {
+        var summary = new GedcomPreviewPersonSummary(
+            SafePointer(person.Pointer),
+            SafeDisplayName(person.DisplayName),
+            SafeSex(person.Sex),
+            person.Events.Count);
+        return new
+        {
+            pointer = summary.Pointer,
+            displayName = summary.DisplayName,
+            sex = summary.Sex,
+            eventCount = summary.EventCount,
+            events = MapPersonEvents(person.Events),
+            citations = MapCitations(person.Citations.Concat(
+                person.Events.SelectMany(evt => evt.Citations))),
+            childOf = MapChildLinks(person.ChildOfFamilies),
+            spouseOf = MapSpouseLinks(person.SpouseOfFamilies)
+        };
+    }
+
+    private static Dictionary<string, object?>[] MapPersonEvents(IReadOnlyList<GedcomEvent> events)
+    {
+        var mapped = new List<Dictionary<string, object?>>(events.Count);
+        foreach (var evt in events)
+        {
+            if (!IsEventKind(evt.Kind))
+                continue;
+            var item = new Dictionary<string, object?> { ["kind"] = evt.Kind };
+            AddGenealogicalText(item, "dateText", evt.DateText);
+            AddGenealogicalText(item, "place", evt.Place);
+            AddGenealogicalText(item, "eventType", evt.EventType);
+            mapped.Add(item);
+        }
+        return mapped.ToArray();
+    }
+
+    private static object MapFamily(GedcomFamilyRecord family) => new
+    {
+        pointer = SafePointer(family.Pointer),
+        parents = family.Parents
+            .Where(parent => IsParentRole(parent.Role) && IsPreviewPointer(parent.PersonPointer))
+            .Select(parent => new Dictionary<string, object?>
+            {
+                ["role"] = parent.Role,
+                ["personPointer"] = parent.PersonPointer
+            })
+            .ToArray(),
+        children = family.Children
+            .Where(child => IsPreviewPointer(child.PersonPointer))
+            .Select(child => new Dictionary<string, object?>
+            {
+                ["personPointer"] = child.PersonPointer,
+                ["pedigree"] = child.Pedigree.ToString()
+            })
+            .ToArray(),
+        events = MapFamilyEvents(family.Events)
+    };
+
+    private static Dictionary<string, object?>[] MapFamilyEvents(IReadOnlyList<GedcomEvent> events)
+    {
+        var mapped = new List<Dictionary<string, object?>>(events.Count);
+        foreach (var evt in events)
+        {
+            if (!IsEventKind(evt.Kind))
+                continue;
+            var item = new Dictionary<string, object?> { ["kind"] = evt.Kind };
+            AddGenealogicalText(item, "dateText", evt.DateText);
+            mapped.Add(item);
+        }
+        return mapped.ToArray();
+    }
+
+    private static Dictionary<string, object?> MapSource(GedcomSourceRecord source)
+    {
+        var item = new Dictionary<string, object?> { ["pointer"] = SafePointer(source.Pointer) };
+        AddGenealogicalText(item, "title", source.Title);
+        return item;
+    }
+
+    private static Dictionary<string, object?>[] MapCitations(IEnumerable<GedcomSourceCitation> citations)
+    {
+        var mapped = new List<Dictionary<string, object?>>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var citation in citations)
+        {
+            if (!IsPreviewPointer(citation.SourcePointer))
+                continue;
+            var page = SafeGenealogicalText(citation.Page);
+            if (!seen.Add(page is null ? citation.SourcePointer : citation.SourcePointer + "\n" + page))
+                continue;
+            var item = new Dictionary<string, object?> { ["sourcePointer"] = citation.SourcePointer };
+            if (page is not null)
+                item["page"] = page;
+            mapped.Add(item);
+        }
+        return mapped.ToArray();
+    }
+
+    private static Dictionary<string, object?>[] MapChildLinks(IReadOnlyList<GedcomFamilyChildLink> links)
+    {
+        var mapped = new List<Dictionary<string, object?>>(links.Count);
+        foreach (var link in links)
+        {
+            if (!IsPreviewPointer(link.FamilyPointer))
+                continue;
+            mapped.Add(new Dictionary<string, object?>
+            {
+                ["familyPointer"] = link.FamilyPointer,
+                ["pedigree"] = link.Pedigree.ToString()
+            });
+        }
+        return mapped.ToArray();
+    }
+
+    private static string[] MapSpouseLinks(IReadOnlyList<string> pointers) =>
+        pointers.Where(IsPreviewPointer).ToArray();
+
+    private static void AddGenealogicalText(Dictionary<string, object?> target, string name, string? value)
+    {
+        var safe = SafeGenealogicalText(value);
+        if (safe is not null)
+            target[name] = safe;
+    }
+
+    private static string SafeDisplayName(string? name) =>
+        SafeGenealogicalText(name) ?? "Redacted";
+
+    private static string? SafeSex(string? sex) =>
+        sex is "M" or "F" or "X" or "U" ? sex : null;
+
+    private static string SafePointer(string? pointer) =>
+        IsPreviewPointer(pointer) ? pointer! : "Omitted";
+
+    private static bool IsPreviewPointer(string? value)
+    {
+        if (value is null || value.Length is < 3 or > 42 || value[0] != '@' || value[^1] != '@')
+            return false;
+        for (var i = 1; i < value.Length - 1; i++)
+        {
+            var ch = value[i];
+            if (!char.IsAsciiLetterOrDigit(ch) && ch is not ('_' or '-'))
+                return false;
+        }
+        return true;
+    }
+
+    private static bool IsEventKind(string? kind)
+    {
+        if (kind is null || kind.Length is < 1 or > 32 || kind[0] is < 'A' or > 'Z')
+            return false;
+        for (var i = 1; i < kind.Length; i++)
+        {
+            var ch = kind[i];
+            if (ch is not ((>= 'A' and <= 'Z') or (>= '0' and <= '9') or '_'))
+                return false;
+        }
+        return true;
+    }
+
+    private static bool IsParentRole(string? role) => role is "HUSB" or "WIFE";
+
+    private static string? SafeGenealogicalText(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+            return null;
+        var trimmed = value.Trim();
+        if (trimmed.Length > 500 || trimmed.Any(char.IsControl) ||
+            ContainsSensitiveLocator(trimmed) || ContainsContactInfo(trimmed))
+            return null;
+        return trimmed;
+    }
+
+    private static readonly HashSet<string> AllowedPreviewWarnings = new(StringComparer.Ordinal)
+    {
+        GedcomInteroperability.LegacyWarning,
+        GedcomInteroperability.MediaOmittedWarning,
+        GedcomInteroperability.UnsafeMediaPathWarning,
+        GedcomInteroperability.ReviewWarning,
+        GedcomInteroperability.InlineSourceWarning
+    };
+
+    private const string RedactedPreviewMessage = "Sensitive locator omitted from preview.";
+
+    private static IReadOnlyList<string> SanitizePreviewWarnings(IReadOnlyList<string>? warnings)
+    {
+        if (warnings is null || warnings.Count == 0)
+            return [];
+        var sanitized = new string[warnings.Count];
+        for (var i = 0; i < warnings.Count; i++)
+        {
+            var warning = warnings[i];
+            sanitized[i] = warning is not null && AllowedPreviewWarnings.Contains(warning)
+                ? warning
+                : RedactedPreviewMessage;
+        }
+        return sanitized;
+    }
+
+    private static IReadOnlyList<string> SanitizePreviewErrors(IReadOnlyList<string>? errors)
+    {
+        if (errors is null || errors.Count == 0)
+            return [];
+        var sanitized = new string[errors.Count];
+        for (var i = 0; i < errors.Count; i++)
+        {
+            var error = errors[i] ?? "";
+            sanitized[i] = ContainsSensitiveEcho(error) ? RedactedPreviewMessage : error;
+        }
+        return sanitized;
+    }
+
+    private static bool ContainsSensitiveEcho(string value) =>
+        ContainsSensitiveLocator(value) || ContainsContactInfo(value) || ContainsRawGedcomLine(value);
+
+    private static bool ContainsSensitiveLocator(string value)
+    {
+        if (value.Contains("://", StringComparison.OrdinalIgnoreCase) ||
+            value.Contains('\\') ||
+            value.Contains("..", StringComparison.Ordinal) ||
+            value.Contains("www.", StringComparison.OrdinalIgnoreCase))
+            return true;
+        for (var i = 0; i < value.Length - 2; i++)
+        {
+            if (char.IsAsciiLetter(value[i]) && value[i + 1] == ':' &&
+                (value[i + 2] == '\\' || value[i + 2] == '/'))
+                return true;
+        }
+        if (!value.Contains('/'))
+            return false;
+        if (value.StartsWith('/') ||
+            value.Contains("/etc/", StringComparison.Ordinal) ||
+            value.Contains("/home/", StringComparison.Ordinal) ||
+            value.Contains("/var/", StringComparison.Ordinal) ||
+            value.Contains("/tmp/", StringComparison.Ordinal) ||
+            value.Contains("/Users/", StringComparison.Ordinal) ||
+            value.Contains("/media/", StringComparison.Ordinal))
+            return true;
+        var slash = value.LastIndexOf('/');
+        var dot = value.LastIndexOf('.');
+        if (dot <= slash || dot >= value.Length - 1)
+            return false;
+        var extensionLength = value.Length - dot - 1;
+        return extensionLength is >= 1 and <= 5 && value[(dot + 1)..].All(char.IsAsciiLetter);
+    }
+
+    private static bool ContainsContactInfo(string value)
+    {
+        if (value.Contains('@'))
+            return true;
+        for (var i = 0; i < value.Length - 4; i++)
+        {
+            if (value[i] == '(' && value[i + 4] == ')' &&
+                char.IsDigit(value[i + 1]) && char.IsDigit(value[i + 2]) && char.IsDigit(value[i + 3]))
+                return true;
+        }
+        if (value.Contains('+'))
+        {
+            var digits = 0;
+            foreach (var ch in value)
+            {
+                if (char.IsDigit(ch))
+                    digits++;
+            }
+            if (digits >= 8)
+                return true;
+        }
+        var run = 0;
+        foreach (var ch in value)
+        {
+            if (char.IsDigit(ch))
+            {
+                if (++run >= 10)
+                    return true;
+            }
+            else
+            {
+                run = 0;
+            }
+        }
+        return false;
+    }
+
+    private static bool ContainsRawGedcomLine(string value)
+    {
+        if (value.Contains('\n') || value.Contains('\r'))
+            return true;
+        var start = 0;
+        while (start < value.Length && char.IsWhiteSpace(value[start]))
+            start++;
+        return start + 2 < value.Length &&
+            char.IsDigit(value[start]) &&
+            value[start + 1] == ' ' &&
+            value[start + 2] is >= 'A' and <= 'Z';
     }
 }

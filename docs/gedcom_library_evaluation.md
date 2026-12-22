@@ -88,5 +88,8 @@ fail-closed .NET 11 interoperability engine**:
      separate from that completed check.
   2. GEDZIP archive ingestion (deferred pending zip-slip, decompression-bomb,
      and media permission gates).
-  3. Full #90 private-family MVP end-to-end owner acceptance.
+  3. Live authorized export of imported dates, events, and sources. The
+     snapshot reader grants display names only and does not reload encrypted
+     import metadata. A name-and-link export is not a full round-trip.
+  4. Full #90 private-family MVP end-to-end owner acceptance.
 
