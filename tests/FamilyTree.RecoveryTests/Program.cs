@@ -132,6 +132,7 @@ static void RunRecoveryAssertions()
         RecoveryCommandAssertions.Run(databasePath, keyPath, backupKey, familyKey, familyId, memberId, person);
         RecoveryCommandAssertions.RunIsolated();
         RecoveryCommandAssertions.RunForCoverageCollection();
+ProfileFieldGrantAssertions.Run();
 
         var preservedTarget = Path.Combine(restoreDirectory, "existing.sqlite");
         var originalTarget = Encoding.UTF8.GetBytes("synthetic rollback sentinel");

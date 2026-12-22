@@ -1,3 +1,4 @@
+using FamilyTree.Domain;
 using Microsoft.Data.Sqlite;
 
 namespace FamilyTree.Persistence;
@@ -123,6 +124,60 @@ public sealed class SqliteGraphGrantStore
         tx.Commit();
     }
 
+    public void GrantProfileField(Guid familyId, Guid branchId, Guid adminId,
+        Guid recipientId, Guid personId, ProfileField field)
+    {
+        var stored = StoredField(field);
+        RequireIds(familyId, branchId, adminId, recipientId, personId);
+        using var db = Open();
+        using var tx = db.BeginTransaction();
+        EnsureFieldSchema(db, tx);
+        if (!IsActive(db, tx, familyId, adminId, true) ||
+            !IsActive(db, tx, familyId, recipientId, false) ||
+            !IsVisible(db, tx, familyId, branchId, recipientId, personId))
+            throw new UnauthorizedAccessException("Access denied.");
+        using var cmd = db.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = """
+            INSERT OR IGNORE INTO person_field_visibility
+              (family_id,branch_id,principal_id,person_id,field)
+            VALUES($family,$branch,$recipient,$person,$field);
+            """;
+        cmd.Parameters.AddWithValue("$family", familyId.ToString("D"));
+        cmd.Parameters.AddWithValue("$branch", branchId.ToString("D"));
+        cmd.Parameters.AddWithValue("$recipient", recipientId.ToString("D"));
+        cmd.Parameters.AddWithValue("$person", personId.ToString("D"));
+        cmd.Parameters.AddWithValue("$field", stored);
+        cmd.ExecuteNonQuery();
+        tx.Commit();
+    }
+
+    public void RevokeProfileField(Guid familyId, Guid branchId, Guid adminId,
+        Guid recipientId, Guid personId, ProfileField field)
+    {
+        var stored = StoredField(field);
+        RequireIds(familyId, branchId, adminId, recipientId, personId);
+        using var db = Open();
+        using var tx = db.BeginTransaction();
+        EnsureFieldSchema(db, tx);
+        if (!IsActive(db, tx, familyId, adminId, true))
+            throw new UnauthorizedAccessException("Access denied.");
+        using var cmd = db.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = """
+            DELETE FROM person_field_visibility WHERE family_id=$family
+            AND branch_id=$branch AND principal_id=$recipient
+            AND person_id=$person AND field=$field;
+            """;
+        cmd.Parameters.AddWithValue("$family", familyId.ToString("D"));
+        cmd.Parameters.AddWithValue("$branch", branchId.ToString("D"));
+        cmd.Parameters.AddWithValue("$recipient", recipientId.ToString("D"));
+        cmd.Parameters.AddWithValue("$person", personId.ToString("D"));
+        cmd.Parameters.AddWithValue("$field", stored);
+        cmd.ExecuteNonQuery();
+        tx.Commit();
+    }
+
     public IReadOnlySet<Guid> ReadVisiblePersonIds(Guid familyId, Guid branchId,
         Guid authenticatedPrincipalId)
     {
@@ -188,6 +243,42 @@ public sealed class SqliteGraphGrantStore
         cmd.Parameters.AddWithValue("$principal",principal.ToString("D"));
         cmd.Parameters.AddWithValue("$admin",administrator ? 1 : 0);
         return cmd.ExecuteScalar() is not null;
+    }
+
+    private static string StoredField(ProfileField field) => field switch
+    {
+        ProfileField.BirthDate => "BirthDate",
+        ProfileField.Contact => "Contact",
+        ProfileField.Photograph => "Photograph",
+        ProfileField.MinorDetails => "MinorDetails",
+        ProfileField.LifeEvent => "LifeEvent",
+        _ => throw new ArgumentException("That field cannot be granted.")
+    };
+
+    private static void EnsureFieldSchema(SqliteConnection db, SqliteTransaction tx)
+    {
+        using var cmd = db.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = """
+            CREATE TABLE IF NOT EXISTS person_field_visibility (
+                family_id TEXT NOT NULL, branch_id TEXT NOT NULL,
+                principal_id TEXT NOT NULL, person_id TEXT NOT NULL,
+                field TEXT NOT NULL CHECK(field IN
+                    ('BirthDate','Contact','Photograph','MinorDetails','LifeEvent')),
+                PRIMARY KEY (family_id,branch_id,principal_id,person_id,field),
+                FOREIGN KEY (family_id,branch_id,principal_id,person_id)
+                    REFERENCES person_visibility(family_id,branch_id,principal_id,person_id)
+                    ON DELETE CASCADE
+            );
+            CREATE TRIGGER IF NOT EXISTS person_field_visibility_membership_change
+            AFTER UPDATE OF state ON memberships
+            WHEN OLD.state <> NEW.state
+            BEGIN
+                DELETE FROM person_field_visibility
+                WHERE family_id=OLD.family_id AND principal_id=OLD.principal_id;
+            END;
+            """;
+        cmd.ExecuteNonQuery();
     }
 
     private static void RequireIds(params Guid[] ids)

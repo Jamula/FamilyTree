@@ -254,19 +254,19 @@ public sealed partial class SqliteFamilyStore
 
         var branchGrant = new BranchVisibilityGrant(
             viewer, family, branch, MembershipState.Active, authorizedPersonIds, authorizedLinkIds);
-        // Person and display-name visibility do not authorize dates, life events,
-        // citations, sources, or minor details. Those facts stay omitted until a
-        // persisted field grant exists. IsMinor is left unknown-denied by not
-        // copying event facts that the exporter would otherwise release.
-        var fieldGrants = visiblePeople
-            .Select(person => new FamilyFieldGrant(
-                viewer, family, person.Person.Id, MembershipState.Active,
-                new HashSet<ProfileField> { ProfileField.DisplayName }))
-            .ToArray();
+        var fieldsByPerson = visiblePeople.ToDictionary(
+            person => person.Person.Id,
+            _ => new HashSet<ProfileField> { ProfileField.DisplayName });
+        LoadPersistedFieldGrants(con, tx, family, branch, viewer, fieldsByPerson);
+        var fieldGrants = fieldsByPerson.Select(entry => new FamilyFieldGrant(
+            viewer, family, entry.Key, MembershipState.Active, entry.Value)).ToArray();
+        var policy = new FieldPrivacyPolicy(family, fieldGrants);
+        var (authorizedPeople, authorizedSources) = AttachAuthorizedImportedFacts(
+            con, tx, family, branch, viewer, visiblePeople, policy);
         tx.Commit();
         return new GedcomAuthorizedExportRequest(
-            viewer, family, branch, visiblePeople, exportLinks, [],
-            [branchGrant], new FieldPrivacyPolicy(family, fieldGrants));
+            viewer, family, branch, authorizedPeople, exportLinks, authorizedSources,
+            [branchGrant], policy);
     }
 
     public void GrantLegacyGedcomRelationshipVisibility(Guid family, Guid branch, Guid administrator,
@@ -722,6 +722,148 @@ public sealed partial class SqliteFamilyStore
 
     private static byte[] LegacyGedcomVisibilityContext(Guid branch, Guid viewer) =>
         [.."familytree.gedcom-legacy-relationship-visibility.v1"u8.ToArray(), ..branch.ToByteArray(), ..viewer.ToByteArray()];
+
+    private static void LoadPersistedFieldGrants(
+        SqliteConnection con, SqliteTransaction tx, Guid family, Guid branch, Guid viewer,
+        Dictionary<Guid, HashSet<ProfileField>> fieldsByPerson)
+    {
+        if (Scalar<long>(con, tx, """
+            SELECT COUNT(*) FROM sqlite_master
+            WHERE type='table' AND name='person_field_visibility';
+            """) != 1)
+            return;
+
+        using var cmd = Cmd(con, tx, """
+            SELECT person_id, field FROM person_field_visibility
+            WHERE family_id=$f AND branch_id=$b AND principal_id=$p
+            ORDER BY person_id, field;
+            """,
+            ("$f", family.ToString("D")), ("$b", branch.ToString("D")),
+            ("$p", viewer.ToString("D")));
+        using var reader = cmd.ExecuteReader();
+        while (reader.Read())
+        {
+            if (!Guid.TryParseExact(reader.GetString(0), "D", out var personId) ||
+                !fieldsByPerson.TryGetValue(personId, out var fields) ||
+                !Enum.TryParse<ProfileField>(reader.GetString(1), out var field) ||
+                field == ProfileField.DisplayName)
+                continue;
+            fields.Add(field);
+        }
+    }
+
+    private (IReadOnlyList<GedcomExportPerson> People, IReadOnlyList<GedcomExportSource> Sources)
+        AttachAuthorizedImportedFacts(
+        SqliteConnection con, SqliteTransaction tx, Guid family, Guid branch, Guid viewer,
+        IReadOnlyList<GedcomExportPerson> visiblePeople, FieldPrivacyPolicy policy)
+    {
+        var plans = LoadImportedPlans(con, tx, family, branch);
+        if (plans.Count == 0)
+            return (visiblePeople, []);
+
+        var eventsByPerson = new Dictionary<Guid, List<GedcomEvent>>();
+        var sourcesByPointer = new Dictionary<string, GedcomSourceRecord>(StringComparer.Ordinal);
+        foreach (var plan in plans)
+        {
+            foreach (var source in plan.Sources)
+                if (!string.IsNullOrWhiteSpace(source.Pointer))
+                    sourcesByPointer[source.Pointer] = source;
+            foreach (var person in plan.PeopleToAdd)
+                AddImportedEvents(eventsByPerson, person.PersonId, person.Events);
+            foreach (var merge in plan.PeopleToMerge)
+                AddImportedEvents(eventsByPerson, merge.ExistingPersonId, merge.IncomingEvents);
+        }
+
+        var usedSources = new Dictionary<Guid, GedcomExportSource>();
+        var people = new List<GedcomExportPerson>(visiblePeople.Count);
+        foreach (var entry in visiblePeople)
+        {
+            if (!eventsByPerson.TryGetValue(entry.Person.Id, out var events))
+            {
+                people.Add(entry);
+                continue;
+            }
+
+            var allowBirth = policy.CanRead(viewer, entry.Person.Id, ProfileField.BirthDate);
+            var allowEvents = policy.CanRead(viewer, entry.Person.Id, ProfileField.LifeEvent);
+            if (!allowBirth && !allowEvents)
+            {
+                people.Add(entry);
+                continue;
+            }
+
+            var exported = new List<GedcomExportEvent>();
+            foreach (var evt in events)
+            {
+                var dated = evt.Kind is "BIRT" or "DEAT";
+                if (dated && !allowBirth || !dated && !allowEvents)
+                    continue;
+                var citations = new List<GedcomExportCitation>();
+                foreach (var citation in evt.Citations)
+                {
+                    if (string.IsNullOrWhiteSpace(citation.SourcePointer) ||
+                        !sourcesByPointer.TryGetValue(citation.SourcePointer, out var source) ||
+                        string.IsNullOrWhiteSpace(source.Title))
+                        continue;
+                    var sourceId = ImportedSourceId(family, source.Pointer);
+                    usedSources[sourceId] = new GedcomExportSource(
+                        sourceId, source.Title, source.Author, source.Publication);
+                    citations.Add(new GedcomExportCitation(sourceId, citation.Page, citation.Quote));
+                }
+                exported.Add(new GedcomExportEvent(
+                    evt.Kind, evt.DateText, allowEvents ? evt.Place : null,
+                    allowEvents ? evt.Description : null, citations,
+                    allowEvents ? evt.EventType : null,
+                    allowEvents && evt.OccurrenceConfirmed));
+            }
+            people.Add(exported.Count == 0 ? entry : entry with { Events = exported });
+        }
+        return (people, usedSources.Values.ToArray());
+    }
+
+    private List<GedcomImportCommitPlan> LoadImportedPlans(
+        SqliteConnection con, SqliteTransaction tx, Guid family, Guid branch)
+    {
+        var plans = new List<GedcomImportCommitPlan>();
+        if (Scalar<long>(con, tx, """
+            SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='gedcom_imported_metadata';
+            """) != 1)
+            return plans;
+
+        using var cmd = Cmd(con, tx, """
+            SELECT proposal_id, encrypted_metadata
+            FROM gedcom_imported_metadata
+            WHERE family_id=$f AND branch_id=$b;
+            """, ("$f", family.ToString("D")), ("$b", branch.ToString("D")));
+        using var reader = cmd.ExecuteReader();
+        while (reader.Read())
+        {
+            var proposalId = Guid.ParseExact(reader.GetString(0), "D");
+            var json = Decrypt(family, proposalId, reader.GetFieldValue<byte[]>(1), GedcomMetadataContext(branch));
+            var plan = JsonSerializer.Deserialize<GedcomImportCommitPlan>(json, GedcomPlanJsonOptions);
+            if (plan is null || plan.FamilyId != family || plan.BranchId != branch)
+                continue;
+            plans.Add(plan);
+        }
+        return plans;
+    }
+
+    private static void AddImportedEvents(
+        Dictionary<Guid, List<GedcomEvent>> eventsByPerson, Guid personId, IReadOnlyList<GedcomEvent>? events)
+    {
+        if (personId == Guid.Empty || events is null || events.Count == 0)
+            return;
+        if (!eventsByPerson.TryGetValue(personId, out var list))
+            eventsByPerson[personId] = list = [];
+        list.AddRange(events);
+    }
+
+    private static Guid ImportedSourceId(Guid family, string pointer)
+    {
+        var hash = SHA256.HashData(Encoding.UTF8.GetBytes(
+            $"familytree.gedcom-source.v1|{family:D}|{pointer}"));
+        return new Guid(hash.AsSpan(0, 16));
+    }
 
     private Dictionary<Guid, GedcomPedigree> LoadBranchGedcomPedigreesInTx(
         SqliteConnection con, SqliteTransaction tx, Guid family, Guid branch)
