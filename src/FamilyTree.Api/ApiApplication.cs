@@ -47,6 +47,14 @@ public static class ApiApplication
             finally
             {
                 FamilyTelemetry.Record(operation, statusCode, stopwatch.Elapsed);
+                if (statusCode >= 500)
+                {
+                    var outcome = ClassifyHttpWorkflowOutcome(statusCode);
+                    using var workflow = FamilyTelemetry.StartWorkflow(FamilyWorkload.Authorization);
+                    FamilyTelemetry.CompleteWorkflowSpan(workflow, outcome);
+                    FamilyTelemetry.RecordWorkflow(FamilyWorkload.Authorization, outcome,
+                        stopwatch.Elapsed);
+                }
             }
         });
         
@@ -76,7 +84,7 @@ public static class ApiApplication
                     membershipActions = new[]
                     {
                         "invite", "accept", "decline-invitation", "approve", "decline-member",
-                        "pause", "resume", "leave", "revoke"
+                        "pause", "resume", "leave", "revoke", "promote"
                     },
                     mutationCapabilities = new[]
                     {
@@ -127,4 +135,10 @@ public static class ApiApplication
         }).WithName("Capabilities");
         return app;
     }
+
+    internal static FamilyOutcome ClassifyHttpWorkflowOutcome(int statusCode) =>
+        statusCode == StatusCodes.Status501NotImplemented ? FamilyOutcome.Denied :
+        statusCode >= 500 ? FamilyOutcome.Failed :
+        statusCode >= 400 ? FamilyOutcome.Denied :
+        FamilyOutcome.Allowed;
 }

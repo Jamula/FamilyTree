@@ -1,5 +1,7 @@
 using System.Net;
 using FamilyTree.Api;
+using FamilyTree.ServiceDefaults;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Hosting.Server;
@@ -13,6 +15,7 @@ internal static class ApiLoopbackIntegrationAssertions
 {
     internal static async Task RunAsync()
     {
+        AssertWorkflowOutcomeLabels();
         Expect<ArgumentNullException>(() => ApiApplication.Build(null!),
             "null API startup builder rejected");
 
@@ -105,6 +108,7 @@ internal static class ApiLoopbackIntegrationAssertions
             "/api/v1/tree/hidden", "/api/v1/families",
             "/api/v1/families/fake", "/api/v1/families/00000000-0000-0000-0000-000000000001/branches",
             "/api/v1/families/00000000-0000-0000-0000-000000000001/members",
+            "/api/v1/families/00000000-0000-0000-0000-000000000001/members/00000000-0000-0000-0000-000000000002/promote",
             "/api/v1/memberships/active", "/api/v1/me", "/api/v1/admin",
             "/api/v1/invitations", "/api/v1/profile-claims",
             "/api/v1/search?name=Fictional", "/api/v1/relationships/hidden",
@@ -166,6 +170,39 @@ internal static class ApiLoopbackIntegrationAssertions
 
         await app.StopAsync();
         Console.WriteLine("PASS in-process API health, OIDC errors and private route enumeration tests");
+    }
+
+    private static void AssertWorkflowOutcomeLabels()
+    {
+        Check(ApiApplication.ClassifyHttpWorkflowOutcome(StatusCodes.Status204NoContent) ==
+                FamilyOutcome.Allowed &&
+            ApiApplication.ClassifyHttpWorkflowOutcome(StatusCodes.Status404NotFound) ==
+                FamilyOutcome.Denied &&
+            ApiApplication.ClassifyHttpWorkflowOutcome(StatusCodes.Status501NotImplemented) ==
+                FamilyOutcome.Denied &&
+            ApiApplication.ClassifyHttpWorkflowOutcome(StatusCodes.Status500InternalServerError) ==
+                FamilyOutcome.Failed,
+            "HTTP workflow labels stay allowed, denied, or failed");
+        Check(PrivateApiEndpoints.OutcomeForStatus(200) == FamilyOutcome.Allowed &&
+            PrivateApiEndpoints.OutcomeForStatus(404) == FamilyOutcome.Denied &&
+            PrivateApiEndpoints.OutcomeForStatus(500) == FamilyOutcome.Failed,
+            "result workflow labels stay allowed, denied, or failed");
+        Check(PrivateApiEndpoints.StatusCodeOf(Results.NoContent()) ==
+                StatusCodes.Status204NoContent &&
+            PrivateApiEndpoints.StatusCodeOf(new BareResult()) == StatusCodes.Status200OK &&
+            PrivateApiEndpoints.StatusCodeOf(new NullStatusResult()) == StatusCodes.Status200OK,
+            "workflow status reads only the HTTP status code");
+    }
+
+    private sealed class BareResult : IResult
+    {
+        public Task ExecuteAsync(HttpContext httpContext) => Task.CompletedTask;
+    }
+
+    private sealed class NullStatusResult : IResult, IStatusCodeHttpResult
+    {
+        public int? StatusCode => null;
+        public Task ExecuteAsync(HttpContext httpContext) => Task.CompletedTask;
     }
 
     private static void Check(bool condition, string why)

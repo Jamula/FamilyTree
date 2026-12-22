@@ -373,6 +373,12 @@ internal static class PrivateApiLoopbackAssertions
                     "intended principal can accept an invitation");
             Check(!app.Services.GetRequiredService<SqliteFamilyStore>()
                 .IsActiveMember(familyId, memberId), "accepted member remains pending");
+            using (var pendingPromote = await SendWriteAsync(client, HttpMethod.Post,
+                       $"/api/v1/families/{familyId:D}/members/{memberId:D}/promote",
+                       adminCsrf, adminCookie))
+                Check(pendingPromote.StatusCode == HttpStatusCode.NotFound &&
+                    pendingPromote.Content.Headers.ContentLength == 0,
+                    "pending member cannot be promoted");
 
             var approvePath = $"/api/v1/families/{familyId:D}/members/{memberId:D}/approve";
             using (var approved = await SendWriteAsync(client, HttpMethod.Post,
@@ -493,6 +499,106 @@ internal static class PrivateApiLoopbackAssertions
                         item.GetProperty("administrator").GetBoolean()),
                     "active administrator can list bounded opaque family membership state");
             }
+            var promotePath = $"{memberPath}/promote";
+            using (var suspendedForPromotion = await SendWriteAsync(client, HttpMethod.Post,
+                       memberPath + "/pause", adminCsrf, adminCookie))
+                Check(suspendedForPromotion.StatusCode == HttpStatusCode.NoContent,
+                    "administrator can suspend a member before promotion");
+            using (var suspendedPromote = await SendWriteAsync(client, HttpMethod.Post,
+                       promotePath, adminCsrf, adminCookie))
+                Check(suspendedPromote.StatusCode == HttpStatusCode.NotFound &&
+                    suspendedPromote.Content.Headers.ContentLength == 0,
+                    "suspended member cannot be promoted");
+            using (var restoredForPromotion = await SendWriteAsync(client, HttpMethod.Post,
+                       approvePath, adminCsrf, adminCookie))
+                Check(restoredForPromotion.StatusCode == HttpStatusCode.NoContent,
+                    "administrator restores a suspended member before promotion");
+            using (var nonAdminPromote = await SendWriteAsync(client, HttpMethod.Post,
+                       $"/api/v1/families/{familyId:D}/members/{adminId:D}/promote",
+                       memberCsrf, memberCookie))
+                Check(nonAdminPromote.StatusCode == HttpStatusCode.NotFound &&
+                    nonAdminPromote.Content.Headers.ContentLength == 0,
+                    "ordinary member cannot promote an administrator");
+            using (var selfPromote = await SendWriteAsync(client, HttpMethod.Post,
+                       $"/api/v1/families/{familyId:D}/members/{adminId:D}/promote",
+                       adminCsrf, adminCookie))
+                Check(selfPromote.StatusCode == HttpStatusCode.NotFound &&
+                    selfPromote.Content.Headers.ContentLength == 0,
+                    "administrator cannot self-promote");
+            using (var crossFamilyPromote = await SendWriteAsync(client, HttpMethod.Post,
+                       $"/api/v1/families/{inaccessibleFamilyId:D}/members/{memberId:D}/promote",
+                       adminCsrf, adminCookie))
+                Check(crossFamilyPromote.StatusCode == HttpStatusCode.NotFound &&
+                    crossFamilyPromote.Content.Headers.ContentLength == 0,
+                    "cross-family promotion is denied");
+            using (var forgedPromote = await SendWriteAsync(client, HttpMethod.Post,
+                       promotePath, adminCsrf, "__Host-FamilyTreeSession=forged"))
+                Check(forgedPromote.StatusCode == HttpStatusCode.NotFound &&
+                    forgedPromote.Content.Headers.ContentLength == 0,
+                    "forged session cannot promote a member");
+            using (var promoted = await SendWriteAsync(client, HttpMethod.Post,
+                       promotePath, adminCsrf, adminCookie))
+                Check(promoted.StatusCode == HttpStatusCode.NoContent,
+                    "active administrator can promote another active member");
+            using (var replayPromote = await SendWriteAsync(client, HttpMethod.Post,
+                       promotePath, adminCsrf, adminCookie))
+                Check(replayPromote.StatusCode == HttpStatusCode.NotFound &&
+                    replayPromote.Content.Headers.ContentLength == 0,
+                    "promotion cannot be replayed onto an administrator");
+            using (var promotedMembers = await GetWithCookieAsync(client,
+                       $"/api/v1/families/{familyId:D}/members", memberCookie))
+            {
+                var members = await promotedMembers.Content.ReadFromJsonAsync<JsonElement>();
+                Check(promotedMembers.StatusCode == HttpStatusCode.OK &&
+                    members.EnumerateArray().Any(item =>
+                        item.GetProperty("principalId").GetGuid() == memberId &&
+                        item.GetProperty("state").GetString() == "Active" &&
+                        item.GetProperty("administrator").GetBoolean()),
+                    "promoted administrator can list membership without identity-provider data");
+            }
+            var inviteeCookie = await CreateCookieAsync(app, provider,
+                "synthetic-private-api-second-invitee");
+            var inviteeCsrf = await GetCsrfAsync(client, inviteeCookie);
+            Guid inviteeId;
+            using (var registeredInvitee = await SendWriteAsync(client, HttpMethod.Post,
+                       "/api/v1/me", inviteeCsrf, inviteeCookie))
+            {
+                var registered = await registeredInvitee.Content.ReadFromJsonAsync<JsonElement>();
+                inviteeId = registered.GetProperty("principalId").GetGuid();
+                Check(registeredInvitee.StatusCode == HttpStatusCode.OK &&
+                    inviteeId != Guid.Empty && inviteeId != adminId && inviteeId != memberId,
+                    "second invitee registers a distinct verified principal");
+            }
+            Guid secondInvitation;
+            using (var issued = await SendWriteAsync(client, HttpMethod.Post, invitationPath,
+                       adminCsrf, adminCookie,
+                       JsonContent.Create(new { intendedPrincipalId = inviteeId })))
+            {
+                secondInvitation = (await issued.Content.ReadFromJsonAsync<JsonElement>())
+                    .GetProperty("invitationId").GetGuid();
+                Check(issued.StatusCode == HttpStatusCode.OK && secondInvitation != Guid.Empty,
+                    "owner can invite after a second administrator exists");
+            }
+            using (var acceptedInvitee = await SendWriteAsync(client, HttpMethod.Post,
+                       $"{invitationPath}/{secondInvitation:D}/accept", inviteeCsrf, inviteeCookie))
+                Check(acceptedInvitee.StatusCode == HttpStatusCode.NoContent,
+                    "second invitee can accept a fresh invitation");
+            using (var independentApproval = await SendWriteAsync(client, HttpMethod.Post,
+                       $"/api/v1/families/{familyId:D}/members/{inviteeId:D}/approve",
+                       memberCsrf, memberCookie))
+                Check(independentApproval.StatusCode == HttpStatusCode.NoContent,
+                    "promoted administrator can approve an invitation issued by another administrator");
+            Check(app.Services.GetRequiredService<SqliteFamilyStore>()
+                .IsActiveMember(familyId, inviteeId),
+                "independently approved member is active");
+            using (var revokedInvitee = await SendWriteAsync(client, HttpMethod.Delete,
+                       $"/api/v1/families/{familyId:D}/members/{inviteeId:D}",
+                       adminCsrf, adminCookie))
+                Check(revokedInvitee.StatusCode == HttpStatusCode.NoContent,
+                    "original administrator can revoke an independently approved member");
+            Check(!app.Services.GetRequiredService<SqliteFamilyStore>()
+                .IsActiveMember(familyId, inviteeId),
+                "revocation of an independently approved member is immediate");
             using (var forbiddenBranches = await GetWithCookieAsync(client,
                        $"/api/v1/families/{inaccessibleFamilyId:D}/branches", memberCookie))
             using (var unknownBranches = await GetWithCookieAsync(client,

@@ -156,17 +156,19 @@ not evidence that the live Google callback or private workflow has passed.
 4. As the configured owner, bootstrap the fictional family. Register the
    separately signed-in invitee with `POST /api/v1/me`; the owner issues an
    invitation for that opaque principal, the invitee accepts it, and the
-   owner independently approves it. Check the invite cannot be replayed and
-   that revocation removes the invitee's family access immediately and after
-   restart with the same protected storage and keys. These checks do not
-   establish the complete privacy matrix or profile-claim acceptance.
-
-The exposed HTTP routes do not currently provide administrator promotion:
-bootstrap creates one administrator and invitation approval creates an
-ordinary member. A true two-administrator walkthrough therefore remains
-blocked; do not modify the database or mint test sessions to simulate it.
-The persistence-level promotion helper used by synthetic tests is not a live
-HTTP workflow.
+   owner approves it. Bootstrap creates one administrator, and approval
+   creates an ordinary member. After that member is active, promote them
+   with `POST /api/v1/families/{familyId}/members/{memberId}/promote`.
+   The caller must be a different active administrator. Self-promotion and
+   pending, paused, revoked, or cross-family targets return the same empty
+   denial as other membership writes. A later invitation issued by one
+   administrator can then be approved by the other. Do not modify the
+   database or mint test sessions to simulate promotion.
+5. Check the invite cannot be replayed and that revocation removes the
+   invitee's family access immediately and after restart with the same
+   protected storage and keys. These checks do not establish the complete
+   privacy matrix or profile-claim acceptance. Promotion does not grant
+   graph access and is not acceptance of #9.
 
 The [recorded Microsoft callback](https://github.com/Jamula/FamilyTree/issues/9#issuecomment-7690817342)
 used an owner-controlled registration with private mode off. It is historical

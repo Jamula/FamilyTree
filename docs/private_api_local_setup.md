@@ -116,7 +116,11 @@ database and must be backed up separately from it. Removing or rotating these
 keys invalidates existing cookies or makes encrypted records unreadable.
 
 The composed routes support verified identity registration and transactional
-invitation acceptance, approval, and revocation. A local family can be
+invitation acceptance, approval, decline, pause, resume, leave, revocation,
+and administrator promotion. Promotion is
+`POST /api/v1/families/{familyId}/members/{memberId}/promote`: an active
+administrator promotes a different active non-administrator in the same
+family. It does not grant graph access. A local family can be
 bootstrapped with `POST /api/v1/admin/bootstrap` only after all three
 `FAMILYTREE_PRIVATE_API_BOOTSTRAP_OWNER_PROVIDER`,
 `FAMILYTREE_PRIVATE_API_BOOTSTRAP_OWNER_ISSUER`, and
@@ -153,7 +157,8 @@ SQLite stores and profile-claim routes backed by #112's `ProfileClaimService`:
 
 - **Capabilities (`/api/v1/capabilities`)**: over HTTPS loopback in enabled
   private mode, advertises `privateApi: true`, `publicFamilyRecords: false`,
-  `membershipActions` (`invite`, `accept`, `approve`, `revoke`),
+  `membershipActions` (`invite`, `accept`, `decline-invitation`, `approve`,
+  `decline-member`, `pause`, `resume`, `leave`, `revoke`, `promote`),
   `mutationCapabilities` (`scoped-person-*`, `scoped-relationship-*`), and
   `profileClaimCapabilities` (`propose`, `list-pending`, `review`, `withdraw`,
   `audit`) with `Cache-Control: no-store`. Default-off mode and plain HTTP

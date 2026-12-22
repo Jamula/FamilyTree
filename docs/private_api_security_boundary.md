@@ -14,12 +14,17 @@ In explicitly opt-in local Development loopback HTTPS mode
 (`FAMILYTREE_PRIVATE_API_ENABLED=true`; see
 [private_api_local_setup.md](private_api_local_setup.md)), `PrivateApiBoundary`
 allows only explicitly marked endpoints over HTTPS from loopback hosts:
-verified-cookie session/bootstrap/membership routes, grant-filtered reads,
+verified-cookie session/bootstrap/membership routes, including administrator
+promotion, grant-filtered reads,
 branch-scoped person and relationship mutation/visibility routes (#117), and
 independently reviewed profile-claim routes (#110/#112). All unmarked routes
 (including legacy unscoped relationship paths, media, stories, gratitude,
 exports, imports, AI, and MCP) continue returning uniform empty `no-store`
 `501` responses.
+
+Membership, profile-claim, and fail-closed private requests record only bounded
+workflow outcomes (`allowed`, `denied`, or `failed`). Those records do not
+include person, family, or branch identifiers, or exception text.
 
 The release gate applies to people, tree, family, membership, media,
 search, admin, invitations, person claims, relationships, import/export,
