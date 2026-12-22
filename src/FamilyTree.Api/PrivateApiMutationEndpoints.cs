@@ -379,9 +379,15 @@ internal static class PrivateApiMutationEndpoints
             RecordAuthorization(activity, IsSuccess(result), timer.Elapsed);
             return result;
         }
-        catch (Exception exception) when (exception is not (OutOfMemoryException or AccessViolationException))
+        catch (UnauthorizedAccessException)
         {
             RecordAuthorization(activity, false, timer.Elapsed);
+            throw;
+        }
+        catch (Exception exception) when (exception is not (OutOfMemoryException or AccessViolationException))
+        {
+            FamilyTelemetry.CompleteWorkflowSpan(activity, FamilyOutcome.Failed);
+            FamilyTelemetry.RecordWorkflow(FamilyWorkload.Authorization, FamilyOutcome.Failed, timer.Elapsed);
             throw;
         }
     }

@@ -417,8 +417,13 @@ internal static class WebPrivateEditingAndCoverageAssertions
             {
                 if (recorded.Length == 0)
                     tags.Add(instrument.Name);
-                foreach (var tag in recorded)
-                    tags.Add(instrument.Name + "|" + tag.Key + "=" + tag.Value);
+                else
+                {
+                    var joined = instrument.Name;
+                    foreach (var tag in recorded)
+                        joined += "|" + tag.Key + "=" + tag.Value;
+                    tags.Add(joined);
+                }
             }
         });
         metrics.Start();
@@ -475,7 +480,9 @@ internal static class WebPrivateEditingAndCoverageAssertions
         string[] recorded;
         lock (tags)
             recorded = tags.ToArray();
-        Check(recorded.Any(tag => tag.Contains("familytree.outcome=allowed", StringComparison.Ordinal)) &&
+        Check(recorded.Any(tag => tag.Contains("familytree.workload=authorization", StringComparison.Ordinal) &&
+                tag.Contains("familytree.outcome=failed", StringComparison.Ordinal)) &&
+            recorded.Any(tag => tag.Contains("familytree.outcome=allowed", StringComparison.Ordinal)) &&
             recorded.Any(tag => tag.Contains("familytree.outcome=denied", StringComparison.Ordinal)) &&
             recorded.Any(tag => tag.Contains("familytree.outcome=failed", StringComparison.Ordinal)) &&
             recorded.Any(tag => tag.Contains("familytree.moderation_outcome=approved", StringComparison.Ordinal)) &&
