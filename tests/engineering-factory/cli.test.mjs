@@ -387,6 +387,79 @@ test('CLI readiness fails closed for missing, unexpected, or unreadable wiring a
   assert.equal(await runCli(['readiness', '--policy', 'custom/softwarefactory-policy.json', '--workflows', 'custom/workflows'], overridden.io), 0);
 });
 
+test('CLI readiness locates workflow roots after YAML directives and fails closed for unsupported directives', async () => {
+  const file = 'factory-directive.yml';
+  const ref = 'Jamula/SoftwareFactory/.github/workflows/reusable-automode-enqueue.yml@main';
+  const flow = `{ on: push, jobs: { live: { uses: '${ref}', with: { enabled: true } } } }`;
+  const multiline = `{\n  on: push,\n  jobs: { live: { uses: '${ref}' } }\n}\n`;
+  const unsafe = [
+    ['no directive', flow],
+    ['directive and document marker', `%YAML 1.2\n---\n${flow}`],
+    ['directive and BOM', `\uFEFF%YAML 1.2\n---\n${flow}`],
+    ['directive and CRLF', `%YAML 1.2\r\n---\r\n${flow}`],
+    ['directive and comments', `# header\n%YAML 1.2 # version\n# document\n--- # start\n# mapping\n${flow}`],
+    ['directive and multiline flow', `%YAML 1.2\n---\n${multiline}`],
+    ['directive and same-line flow', `%YAML 1.2\n--- ${flow}`],
+    ['1.1 directive', `%YAML 1.1\n---\n${flow}`],
+    ['indented block root', `%YAML 1.2\n---\n  jobs:\n    live:\n      uses: ${ref}\n`],
+    ['unsupported version', `%YAML 1.3\n---\n${flow}`],
+    ['unsupported tag directive', `%TAG !factory! tag:example.com,2026:\n---\n${flow}`],
+    ['unknown reserved directive', `%UNKNOWN ignored\n---\n${flow}`],
+    ['malformed version', `%YAML 1.20\n---\n${flow}`],
+    ['missing document marker', `%YAML 1.2\n${flow}`],
+    ['directive before end marker only', `%YAML 1.2\n...\n`],
+    ['duplicate directive', `%YAML 1.2\n%YAML 1.2\n---\n${flow}`],
+    ['directive after marker', `---\n%YAML 1.2\n${flow}`],
+    ['indented directive', `  %YAML 1.2\n---\n${flow}`],
+    ['directive after flow', `${flow}\n%YAML 1.2\n---\n`],
+    ['second document', `%YAML 1.2\n---\n${flow}\n---\n${flow}`],
+    ['content after end marker', `...\n${flow}`],
+    ['content after root end marker', `${flow}\n...\n${flow}`]
+  ];
+  for (const [name, text] of unsafe) {
+    const run = await readinessFixture({ files: [...workflowNames, file], workflow: { [file]: text } });
+    assert.equal(await runCli(['readiness'], run.io), 1, name);
+    const report = JSON.parse(run.out.join('\n'));
+    assert.equal(report.ok, false, name);
+    assert.equal(report.ready, false, name);
+    assert.equal(report.mutationsExecuted, 0, name);
+    assert.ok(Object.values(report.workflows).every(workflow => workflow.ok), name);
+    assert.ok(report.blockers.some(blocker => blocker.id === 'UNEXPECTED_WORKFLOW' && blocker.action.includes(file)), name);
+  }
+
+  for (const text of [
+    `%YAML 1.2\n---\n{ name: '${ref}', jobs: { local: { uses: actions/checkout@main } } }\n`,
+    `%YAML 1.1\n---\njobs:\n  local:\n    uses: actions/checkout@main\n... # end\n# trailing\n`,
+    `%YAML 1.2\n---\n{ name: '${ref}' }\n... # end\n# trailing\n`,
+    `...\n# empty document\n`
+  ]) {
+    const run = await readinessFixture({ files: [...workflowNames, file], workflow: { [file]: text } });
+    assert.equal(await runCli(['readiness'], run.io), 0);
+    assert.equal(JSON.parse(run.out.join('\n')).ok, true);
+  }
+
+  const expected = workflowNames[0];
+  const supported = await readinessFixture({
+    workflow: { [expected]: text => `%YAML 1.2 # version\n---\n${text}` }
+  });
+  assert.equal(await runCli(['readiness'], supported.io), 0);
+  assert.equal(JSON.parse(supported.out.join('\n')).workflows[expected].ok, true);
+
+  const bom = await readinessFixture({
+    workflow: { [expected]: text => `\uFEFF%YAML 1.2\n---\n${text}` }
+  });
+  assert.equal(await runCli(['readiness'], bom.io), 0);
+  assert.equal(JSON.parse(bom.out.join('\n')).workflows[expected].ok, true);
+
+  const unsupported = await readinessFixture({
+    workflow: { [expected]: text => `%YAML 1.3\n---\n${text}` }
+  });
+  assert.equal(await runCli(['readiness'], unsupported.io), 1);
+  const invalid = JSON.parse(unsupported.out.join('\n'));
+  assert.equal(invalid.workflows[expected].ok, false);
+  assert.ok(invalid.blockers.some(blocker => blocker.id === 'WORKFLOW_CONTRACT_INVALID'));
+});
+
 test('CLI readiness discovers SoftwareFactory callers in unprefixed workflow YAML only', async () => {
   const ref = 'e4f970140a047d2231da93d0417f4841b87ea589';
   const caller = `name: Factory live

@@ -147,24 +147,58 @@ function yamlScalar(text) {
   return plain;
 }
 
+function yamlDocumentMarker(line, marker) {
+  return line === marker || (line.startsWith(marker) && /^[ \t]+(?:#.*)?$/.test(line.slice(marker.length)));
+}
+
+function yamlDocumentStart(lines) {
+  let cursor = 0;
+  let directive = false;
+  let explicit = false;
+  for (; cursor < lines.length; cursor += 1) {
+    const line = lines[cursor];
+    if (!line.trim() || line.trim().startsWith('#')) continue;
+    if (/^ *%/.test(line)) {
+      if (explicit || directive || !/^%YAML[ \t]+1\.[12](?:[ \t]+(?:#.*)?)?$/.test(line)) return -1;
+      directive = true;
+      continue;
+    }
+    if (yamlDocumentMarker(line, '---')) {
+      if (explicit) return -1;
+      explicit = true;
+      continue;
+    }
+    if (yamlDocumentMarker(line, '...')) {
+      if ((directive && !explicit) || lines.slice(cursor + 1).some(next => next.trim() && !next.trim().startsWith('#'))) return -1;
+      return lines.length;
+    }
+    if (directive && !explicit) return -1;
+    return cursor;
+  }
+  return directive && !explicit ? -1 : cursor;
+}
+
 function yamlMapping(text) {
-  const lines = text.split(/\r?\n/);
+  const lines = text.replace(/^\uFEFF/, '').split(/\r?\n/);
+  const start = yamlDocumentStart(lines);
+  if (start === -1) return INVALID_YAML;
+  for (let index = 0; index < start; index += 1) {
+    if (lines[index].startsWith('%')) lines[index] = '';
+  }
   let cursor = 0;
   let documentStarted = false;
-  const marker = (line, value) => line === value ||
-    (line.startsWith(`${value} `) && /^ +(?:#.*)?$/.test(line.slice(value.length)));
   const mapping = indent => {
     const result = new Map();
     while (cursor < lines.length) {
       const line = lines[cursor];
       if (!line.trim() || line.trim().startsWith('#')) { cursor += 1; continue; }
-      if (indent === 0 && marker(line, '---')) {
+      if (indent === 0 && yamlDocumentMarker(line, '---')) {
         if (documentStarted) return INVALID_YAML;
         documentStarted = true;
         cursor += 1;
         continue;
       }
-      if (indent === 0 && marker(line, '...')) {
+      if (indent === 0 && yamlDocumentMarker(line, '...')) {
         cursor += 1;
         if (lines.slice(cursor).some(next => next.trim() && !next.trim().startsWith('#'))) return INVALID_YAML;
         cursor = lines.length;
@@ -382,13 +416,21 @@ function continuedFlow(lines, index, indent) {
 function callsSoftwareFactory(text) {
   const keys = [];
   const lines = text.replace(/^\uFEFF/, '').split(/\r?\n/);
-  const significant = lines.findIndex(line => line.trim() && !line.trim().startsWith('#') &&
-    !/^\s*(?:---|\.\.\.)(?:\s+#.*)?\s*$/.test(line));
-  if (significant !== -1) {
+  const significant = yamlDocumentStart(lines);
+  if (significant === -1) return true;
+  if (significant < lines.length) {
+    for (const [index, line] of lines.entries()) {
+      if (index <= significant) continue;
+      if (line.startsWith('%') || yamlDocumentMarker(line, '---')) return true;
+      if (yamlDocumentMarker(line, '...')) {
+        if (lines.slice(index + 1).some(next => next.trim() && !next.trim().startsWith('#'))) return true;
+        break;
+      }
+    }
     const prefix = /^---[ \t]+(?=\{)/.exec(lines[significant].trim());
     if (prefix) lines[significant] = lines[significant].trim().slice(prefix[0].length);
   }
-  if (significant !== -1 && lines[significant].trim().startsWith('{')) {
+  if (significant < lines.length && lines[significant].trim().startsWith('{')) {
     const fields = flowFields(flowText(lines, significant, /^ */.exec(lines[significant])[0].length));
     if (!fields) return true;
     const jobs = fields.get('jobs');
@@ -401,12 +443,12 @@ function callsSoftwareFactory(text) {
     }
     return false;
   }
-  const rootIndent = lines.filter(line => line.trim() && !line.trim().startsWith('#') &&
-    !/^\s*(?:---|\.\.\.)(?:\s+#.*)?\s*$/.test(line))
+  const rootIndent = lines.slice(significant).filter(line => line.trim() && !line.trim().startsWith('#') &&
+    !yamlDocumentMarker(line, '...'))
     .reduce((indent, line) => Math.min(indent, /^ */.exec(line)[0].length), Infinity);
   let blockIndent = null;
   for (const [index, line] of lines.entries()) {
-    if (!line.trim() || line.trim().startsWith('#')) continue;
+    if (index < significant || !line.trim() || line.trim().startsWith('#')) continue;
     const indent = /^ */.exec(line)[0].length;
     if (blockIndent !== null) {
       if (indent > blockIndent) continue;
