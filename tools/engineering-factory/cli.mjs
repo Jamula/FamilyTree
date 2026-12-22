@@ -12,6 +12,10 @@ import { benchmarkShadowVsHourly, computeDeliveryMetrics } from './metrics.mjs';
 import { isValidRepoName, validatePolicy } from './policy.mjs';
 
 const CONSUMER_REPOSITORY = 'Jamula/FamilyTree';
+const ISSUE_INTAKE_FILE = 'softwarefactory-issue-intake.yml';
+const ISSUE_INTAKE_PIN = '8d29d6dd428dc6f79de28663191480a712c6af9c';
+const ISSUE_INTAKE_USES = `Jamula/SoftwareFactory/.github/workflows/reusable-issue-intake.yml@${ISSUE_INTAKE_PIN}`;
+const ISSUE_INTAKE_IF = "(github.event_name != 'workflow_dispatch' || github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) && vars.FACTORY_ISSUE_INTAKE_ENABLED == 'true' && vars.FACTORY_KILL_SWITCH != 'true'";
 const CONSUMER_WORKFLOWS = Object.freeze({
   'softwarefactory-shadow-replay.yml': {
     job: 'replay',
@@ -254,6 +258,32 @@ function yamlMap(value) { return value instanceof Map ? value : null; }
 function yamlText(value) { return typeof value === 'string' ? value : value?.quoted ?? null; }
 function yamlCondition(value) {
   return value === false || /^\$\{\{\s*false\s*\}\}$/.test(yamlText(value) ?? '');
+}
+
+function workflowLineValues(text, key) {
+  return [...text.matchAll(new RegExp(`^[ \\t]*${key}:[ \\t]*(\\S+)[ \\t]*$`, 'gm'))].map(match => match[1]);
+}
+
+function inspectIssueIntakeCaller(text) {
+  const normalized = text.replace(/\r/g, '');
+  const uses = workflowLineValues(normalized, 'uses');
+  const factoryRefs = workflowLineValues(normalized, 'factory_ref');
+  const references = [...normalized.matchAll(/Jamula\/SoftwareFactory\/\.github\/workflows\/[^\s'"]+/g)].map(match => match[0]);
+  const ifLines = [...normalized.matchAll(/^[ \t]*if:[ \t]*(.*)$/gm)].map(match => match[1].trim());
+  const enabledLines = workflowLineValues(normalized, 'enabled');
+  const pinOk = uses.length === 1 && uses[0] === ISSUE_INTAKE_USES && references.length === 1;
+  const factoryOk = factoryRefs.length === 1 && factoryRefs[0] === ISSUE_INTAKE_PIN;
+  const gated = ifLines.length === 1 && ifLines[0] === ISSUE_INTAKE_IF;
+  const templateEnabled = enabledLines.length === 1 && enabledLines[0] === 'true';
+  return {
+    job: 'intake',
+    ref: pinOk ? ISSUE_INTAKE_PIN : null,
+    pinned: pinOk,
+    enabled: gated ? false : true,
+    manualOnly: false,
+    inputsValid: factoryOk && gated && templateEnabled,
+    ok: pinOk && factoryOk && gated && templateEnabled
+  };
 }
 
 function inspectConsumerWorkflow(text, expected) {
@@ -558,15 +588,16 @@ async function consumerReadiness(policyPath, workflowsDirectory, readFileImpl, r
     });
   }
   const expectedFiles = Object.keys(CONSUMER_WORKFLOWS);
+  const recognizedFiles = [...expectedFiles, ISSUE_INTAKE_FILE];
   if (files !== null) {
-    for (const file of files.filter(name => /\.ya?ml$/i.test(name) && !expectedFiles.includes(name))) {
+    for (const file of files.filter(name => /\.ya?ml$/i.test(name) && !recognizedFiles.includes(name))) {
       try {
         const text = await readFileImpl(join(workflowsDirectory, file), 'utf8');
         if (callsSoftwareFactory(text)) {
           blockers.push({
             id: 'UNEXPECTED_WORKFLOW',
             owner: 'Jamula/FamilyTree owner',
-            action: `Review unexpected SoftwareFactory caller ${file}; the readiness check recognizes only the four disabled callers.`
+            action: `Review unexpected SoftwareFactory caller ${file}; the readiness check recognizes only the four disabled shadow callers and the disabled-at-rest issue-intake caller.`
           });
         }
       } catch (error) {
@@ -611,6 +642,32 @@ async function consumerReadiness(policyPath, workflowsDirectory, readFileImpl, r
       workflows[file] = { job: expected.job, ref: null, pinned: false, enabled: null, manualOnly: false, inputsValid: false, ok: false };
     }
   }
+  let issueIntake = { job: 'intake', ref: null, pinned: false, enabled: null, manualOnly: false, inputsValid: false, ok: false };
+  if (files !== null && !files.includes(ISSUE_INTAKE_FILE)) {
+    blockers.push({
+      id: 'WORKFLOW_MISSING',
+      owner: 'Jamula/FamilyTree owner',
+      action: `Restore the disabled-at-rest, full-SHA-pinned issue-intake caller ${ISSUE_INTAKE_FILE}.`
+    });
+  } else if (files !== null) {
+    try {
+      const text = await readFileImpl(join(workflowsDirectory, ISSUE_INTAKE_FILE), 'utf8');
+      issueIntake = inspectIssueIntakeCaller(text);
+      if (!issueIntake.ok) {
+        blockers.push({
+          id: 'WORKFLOW_CONTRACT_INVALID',
+          owner: 'Jamula/FamilyTree owner',
+          action: `Restore the variable-gated, full-SHA-pinned issue-intake caller ${ISSUE_INTAKE_FILE}; do not activate it.`
+        });
+      }
+    } catch (error) {
+      blockers.push({
+        id: 'WORKFLOW_READ_FAILED',
+        owner: 'Jamula/FamilyTree owner',
+        action: `Restore a readable disabled-at-rest issue-intake caller ${ISSUE_INTAKE_FILE} (${readFailure(error)}).`
+      });
+    }
+  }
   const refs = Object.values(workflows).map(workflow => workflow.ref).filter(Boolean);
   if (refs.length === expectedFiles.length && new Set(refs).size !== 1) {
     blockers.push({
@@ -633,6 +690,7 @@ async function consumerReadiness(policyPath, workflowsDirectory, readFileImpl, r
       coverage: policyValidation?.ok ? policy.coverage : null
     },
     workflows,
+    issueIntake,
     blockers: [...blockers, ...CONSUMER_BLOCKERS]
   };
 }

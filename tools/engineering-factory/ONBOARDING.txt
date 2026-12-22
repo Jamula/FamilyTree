@@ -1,8 +1,9 @@
 Engineering factory shadow delivery controller (issue #128)
 
 Status: READ-ONLY SHADOW PILOT. No live GitHub mutation, dispatch, review
-approval, or merge is executed by this package. No scheduling is added; the
-existing hourly coordinator remains unchanged as supervisor. Example policies
+approval, or merge is executed by this package. The issue-intake caller includes
+a template schedule, but its job does not start while FACTORY_ISSUE_INTAKE_ENABLED
+is unset. The existing hourly coordinator remains unchanged as supervisor. Example policies
 in example-policies.json are fictional and disabled (mode="disabled",
 killSwitch=true) with synthetic IDs, not production repository policies.
 
@@ -49,15 +50,22 @@ The strict YAML mapping subset handles spaces before colons and rejects duplicat
 or unsupported flow mappings. Block-scalar contents cannot override real wiring.
 The JSON also reports command="readiness", repository="Jamula/FamilyTree",
 policy (mode, kill switch, spend cap, checks and coverage), workflows (each
-reports enabled=false and pinned=true), and blockers. The checked-in policy is
+shadow caller reports enabled=false and pinned=true), issueIntake (disabled at
+rest on its own pin), and blockers. The checked-in policy is
 disabled (mode=disabled, killSwitch=true, maxSpendUsd=0), with build-test
-(appId=15368) and coverage targets of 95 lines / 90 branches. The four callers
-remain full-SHA-pinned, job-gated (if: ${{ false }}), and manual-only
-(workflow_dispatch); no automatic PR trigger:
+(appId=15368) and coverage targets of 95 lines / 90 branches. The four shadow callers
+remain full-SHA-pinned to e4f970140a047d2231da93d0417f4841b87ea589, job-gated
+(if: ${{ false }}), and manual-only (workflow_dispatch); no automatic PR trigger:
   - softwarefactory-shadow-replay: no enablement input
   - softwarefactory-automode-enqueue: enabled=false
   - softwarefactory-kpi-telemetry: enabled=false; share_with_software_factory=false
   - softwarefactory-board-pages: enabled=false
+softwarefactory-issue-intake.yml is a separate disabled-at-rest caller. Its uses
+and factory_ref pin 8d29d6dd428dc6f79de28663191480a712c6af9c, the reviewed commit
+that contains reusable-issue-intake.yml. Readiness reports issueIntake.enabled=false
+because the job if requires FACTORY_ISSUE_INTAKE_ENABLED=true and
+FACTORY_KILL_SWITCH!=true. The repository variable stays unset. Do not dispatch
+or copy the evaluator. This does not activate intake or accept a milestone.
 
 Readiness is not permission or a live-settings audit. Repository ruleset
 27853141 was observed with 0 approvals and no Merge Queue; it was not modified.
